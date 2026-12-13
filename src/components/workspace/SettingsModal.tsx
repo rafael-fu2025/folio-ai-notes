@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Database, Loader2, RefreshCw, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { AiConfig } from '@/lib/types';
-import { CustomSelect } from '@/components/ui/CustomSelect';
+import { CustomSelect, SelectOption } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 interface Props {
@@ -12,6 +12,40 @@ interface Props {
   initialTab?: 'ai' | 'recipes' | 'mcp' | 'privacy';
   onClose: () => void;
   onToast: (msg: string) => void;
+}
+
+const MODELS_CACHE_KEY = 'folio:fetched-models:v1';
+
+function normalizeEndpointKey(url: string): string {
+  return url.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function loadCachedModels(endpointUrl: string): string[] {
+  if (typeof window === 'undefined') return [];
+  const key = normalizeEndpointKey(endpointUrl);
+  if (!key) return [];
+  try {
+    const raw = window.localStorage.getItem(MODELS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, string[]>;
+    const list = parsed?.[key];
+    return Array.isArray(list) ? list.filter((m) => typeof m === 'string' && m.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedModels(endpointUrl: string, models: string[]): void {
+  if (typeof window === 'undefined') return;
+  const key = normalizeEndpointKey(endpointUrl);
+  if (!key) return;
+  try {
+    const raw = window.localStorage.getItem(MODELS_CACHE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    window.localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify({ ...parsed, [key]: models }));
+  } catch {
+    // ignore storage quota or private mode errors
+  }
 }
 
 export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Props) {
@@ -45,13 +79,34 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
 
   useEffect(() => {
     if (open) {
+      setTab(initialTab);
       setDraft(aiConfig);
       setTestState(null);
       setConfirmClear(false);
       setPendingDeleteRecipe(null);
       setModelsNotice(null);
+      const cached = loadCachedModels(aiConfig.endpointUrl);
+      setFetchedModels(cached);
+      setManualModelInput(false);
     }
-  }, [open, aiConfig]);
+  }, [open, aiConfig, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const cached = loadCachedModels(draft.endpointUrl);
+    setFetchedModels(cached);
+    if (cached.length === 0) {
+      setManualModelInput(false);
+    }
+  }, [open, draft.endpointUrl]);
+
+  const modelOptions = useMemo<SelectOption[]>(() => {
+    const opts: SelectOption[] = fetchedModels.map((m) => ({ value: m, label: m }));
+    if (draft.model && !fetchedModels.includes(draft.model)) {
+      opts.unshift({ value: draft.model, label: draft.model, badge: 'Current' });
+    }
+    return opts;
+  }, [fetchedModels, draft.model]);
 
   if (!open) return null;
 
@@ -138,6 +193,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
       });
       const data = (await res.json()) as { ok: boolean; models: string[]; message: string };
       if (data.ok && data.models.length > 0) {
+        saveCachedModels(draft.endpointUrl, data.models);
         setFetchedModels(data.models);
         setManualModelInput(false);
         if (!draft.model || !data.models.includes(draft.model)) {
@@ -317,18 +373,20 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                       {fetchedModels.length > 0 && !manualModelInput ? (
                         <CustomSelect
                           value={draft.model}
-                          onChange={(v) => setDraft({ ...draft, model: v })}
+                          onChange={(v) => setDraft((prev) => ({ ...prev, model: v }))}
                           size="md"
                           fullWidth
+                          searchable={modelOptions.length > 8}
+                          searchPlaceholder="Filter models..."
                           ariaLabel="Select AI model"
-                          options={fetchedModels.map((m) => ({ value: m, label: m }))}
+                          options={modelOptions}
                         />
                       ) : (
                         <input
                           type="text"
                           required
                           value={draft.model}
-                          onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, model: e.target.value }))}
                           placeholder="llama3.2 or gpt-4o-mini"
                           className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none"
                         />
@@ -418,12 +476,12 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                     <button
                       type="button"
                       onClick={handleTest}
-                    disabled={testing}
-                    aria-busy={testing}
-                    className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-                  >
-                    {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>{testing ? 'Testing' : 'Test Connection'}</span>
+                      disabled={testing}
+                      aria-busy={testing}
+                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{testing ? 'Testing' : 'Test Connection'}</span>
                     </button>
                     <button
                       type="button"
@@ -622,7 +680,6 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
           if (!pendingDeleteRecipe) return;
           const target = pendingDeleteRecipe;
           setPendingDeleteRecipe(null);
-      setModelsNotice(null);
           await deleteRecipe(target.id);
           onToast(`Deleted recipe "${target.name}"`);
         }}

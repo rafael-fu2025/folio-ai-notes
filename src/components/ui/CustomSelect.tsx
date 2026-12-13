@@ -1,7 +1,7 @@
 'use client';
 
-import { ReactNode, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Search } from 'lucide-react';
 
 export interface SelectOption {
   value: string;
@@ -22,6 +22,8 @@ interface Props {
   size?: 'sm' | 'md';
   fullWidth?: boolean;
   menuWidthClass?: string;
+  searchable?: boolean;
+  searchPlaceholder?: string;
   footerAction?: {
     label: string;
     icon?: ReactNode;
@@ -41,17 +43,38 @@ export function CustomSelect({
   size = 'sm',
   fullWidth = false,
   menuWidthClass = 'min-w-[176px]',
+  searchable = false,
+  searchPlaceholder = 'Filter options...',
   footerAction,
   ariaLabel,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
+  const [query, setQuery] = useState('');
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const selected = options.find((o) => o.value === value) ?? null;
 
+  const filteredOptions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!searchable || !q) return options;
+    return options.filter(
+      (o) =>
+        o.label.toLowerCase().includes(q) ||
+        o.value.toLowerCase().includes(q) ||
+        (o.description?.toLowerCase().includes(q) ?? false)
+    );
+  }, [options, query, searchable]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery('');
+      return;
+    }
+    if (searchable) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
     const onDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -68,7 +91,7 @@ export function CustomSelect({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, searchable]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!open) {
@@ -82,13 +105,13 @@ export function CustomSelect({
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setHighlighted((i) => (i + 1) % Math.max(1, options.length));
+      setHighlighted((i) => (i + 1) % Math.max(1, filteredOptions.length));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setHighlighted((i) => (i <= 0 ? options.length - 1 : i - 1));
+      setHighlighted((i) => (i <= 0 ? Math.max(0, filteredOptions.length - 1) : i - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const pick = options[highlighted];
+      const pick = filteredOptions[highlighted] ?? filteredOptions[0];
       if (pick) {
         onChange(pick.value);
         setOpen(false);
@@ -144,48 +167,72 @@ export function CustomSelect({
             fullWidth ? 'w-full' : menuWidthClass
           } r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 max-h-64 overflow-y-auto animate-menu-in`}
         >
-          {options.map((opt, idx) => {
-            const isSelected = opt.value === value;
-            const isHighlighted = idx === highlighted;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                onMouseEnter={() => setHighlighted(idx)}
-                onClick={() => {
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-                className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
-                  isHighlighted
-                    ? 'bg-paper-100 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
-                    : 'text-ink-700 dark:text-paper-200'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {opt.icon && <span className="text-ink-400 shrink-0">{opt.icon}</span>}
-                  <div className="min-w-0">
-                    <div className={`truncate ${isSelected ? 'font-semibold' : 'font-medium'}`}>
-                      {opt.label}
+          {searchable && (
+            <div className="sticky top-0 z-10 px-1.5 pb-1 pt-0.5 bg-white dark:bg-ink-900 border-b border-paper-200 dark:border-ink-800 mb-1">
+              <div className="relative flex items-center">
+                <Search className="w-3 h-3 text-ink-400 absolute left-2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setHighlighted(0);
+                  }}
+                  onKeyDown={handleKeyDown}
+                  placeholder={searchPlaceholder}
+                  className="w-full h-7 pl-6 pr-2 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-700 text-[11px] focus:outline-none focus:border-accent-600"
+                />
+              </div>
+            </div>
+          )}
+
+          {filteredOptions.length === 0 ? (
+            <div className="px-2.5 py-2 text-[11px] text-ink-400 text-center">No matching options</div>
+          ) : (
+            filteredOptions.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isHighlighted = idx === highlighted;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseEnter={() => setHighlighted(idx)}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                  className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                    isHighlighted
+                      ? 'bg-paper-100 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                      : 'text-ink-700 dark:text-paper-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {opt.icon && <span className="text-ink-400 shrink-0">{opt.icon}</span>}
+                    <div className="min-w-0">
+                      <div className={`truncate ${isSelected ? 'font-semibold' : 'font-medium'}`}>
+                        {opt.label}
+                      </div>
+                      {opt.description && (
+                        <div className="text-[10px] text-ink-400 truncate">{opt.description}</div>
+                      )}
                     </div>
-                    {opt.description && (
-                      <div className="text-[10px] text-ink-400 truncate">{opt.description}</div>
-                    )}
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {opt.badge && (
-                    <span className="r-tag px-1.5 py-0.5 text-[10px] tabular-nums bg-paper-100 dark:bg-ink-800 text-ink-500">
-                      {opt.badge}
-                    </span>
-                  )}
-                  {isSelected && <Check className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />}
-                </div>
-              </button>
-            );
-          })}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {opt.badge && (
+                      <span className="r-tag px-1.5 py-0.5 text-[10px] tabular-nums bg-paper-100 dark:bg-ink-800 text-ink-500">
+                        {opt.badge}
+                      </span>
+                    )}
+                    {isSelected && <Check className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />}
+                  </div>
+                </button>
+              );
+            })
+          )}
 
           {footerAction && (
             <div className="mt-1 pt-1 border-t border-paper-200 dark:border-ink-800 px-1">
