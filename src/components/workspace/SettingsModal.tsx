@@ -1,0 +1,369 @@
+'use client';
+
+import { useState } from 'react';
+import { Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+import { AiConfig } from '@/lib/types';
+
+interface Props {
+  open: boolean;
+  initialTab?: 'ai' | 'recipes' | 'mcp' | 'privacy';
+  onClose: () => void;
+  onToast: (msg: string) => void;
+}
+
+export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Props) {
+  const { aiConfig, setAiConfig, recipes, addRecipe, deleteRecipe, resetDemo } = useWorkspaceStore();
+  const [tab, setTab] = useState<'ai' | 'recipes' | 'mcp' | 'privacy'>(initialTab);
+  const [draft, setDraft] = useState<AiConfig>(aiConfig);
+  const [testState, setTestState] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [recipeName, setRecipeName] = useState('');
+  const [recipePrompt, setRecipePrompt] = useState('');
+
+  if (!open) return null;
+
+  const applyPreset = (preset: 'openai' | 'openrouter' | 'ollama' | 'lmstudio') => {
+    if (preset === 'openai') {
+      setDraft({ ...draft, provider: 'custom', endpointUrl: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini' });
+    } else if (preset === 'openrouter') {
+      setDraft({ ...draft, provider: 'custom', endpointUrl: 'https://openrouter.ai/api/v1/chat/completions', model: 'anthropic/claude-3.5-sonnet' });
+    } else if (preset === 'ollama') {
+      setDraft({ ...draft, provider: 'local', endpointUrl: 'http://localhost:11434/v1/chat/completions', model: 'llama3.2' });
+    } else {
+      setDraft({ ...draft, provider: 'local', endpointUrl: 'http://localhost:1234/v1/chat/completions', model: 'local-model' });
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestState(null);
+    try {
+      const res = await fetch('/api/ai/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aiConfig: draft }),
+      });
+      const data = (await res.json()) as { ok: boolean; message: string };
+      setTestState({ ok: data.ok, msg: data.message });
+    } catch {
+      setTestState({ ok: false, msg: 'Failed to reach /api/ai/test.' });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const mcpJson = JSON.stringify(
+    {
+      mcpServers: {
+        'folio-notes': {
+          command: 'npx',
+          args: ['-y', 'folio-mcp-server', '--vault', './folio-workspace.json'],
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45">
+      <div className="w-full max-w-2xl max-h-[86vh] flex flex-col r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden">
+        <div className="h-12 px-5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
+          <div className="flex items-center gap-2">
+            <Settings className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+            <h3 className="text-sm font-semibold">Workspace &amp; AI Settings</h3>
+          </div>
+          <button onClick={onClose} className="p-1 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800" aria-label="Close settings">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
+          <div className="sm:w-44 shrink-0 p-2.5 border-b sm:border-b-0 sm:border-r border-paper-200 dark:border-ink-800 bg-paper-50 dark:bg-ink-950/60 flex sm:flex-col gap-1 overflow-x-auto">
+            {([
+              ['ai', 'AI & Endpoints'],
+              ['recipes', 'AI Recipes'],
+              ['mcp', 'MCP & Integrations'],
+              ['privacy', 'Privacy & Data'],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setTab(key)}
+                className={`px-2.5 py-1.5 r-control text-left text-xs font-medium whitespace-nowrap ${
+                  tab === key
+                    ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                    : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-5 text-xs space-y-4">
+            {tab === 'ai' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAiConfig(draft);
+                  onClose();
+                  onToast('AI settings saved');
+                }}
+                className="space-y-4"
+              >
+                <div>
+                  <label className="block font-semibold mb-1.5">AI Provider Mode</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {([
+                      ['builtin', 'Built-in Engine', 'Zero-setup local heuristics'],
+                      ['custom', 'Custom HTTPS', 'OpenAI-compatible API'],
+                      ['local', 'Local Endpoint', 'Ollama / LM Studio / vLLM'],
+                    ] as const).map(([val, title, desc]) => (
+                      <label
+                        key={val}
+                        className={`cursor-pointer r-control border p-2.5 flex items-start gap-2 ${
+                          draft.provider === val
+                            ? 'border-accent-600 bg-accent-50/60 dark:bg-accent-900/30'
+                            : 'border-paper-200 dark:border-ink-800'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          checked={draft.provider === val}
+                          onChange={() => setDraft({ ...draft, provider: val })}
+                          className="mt-0.5 accent-[#2F5D50]"
+                        />
+                        <div>
+                          <div className="font-medium">{title}</div>
+                          <div className="text-[11px] text-ink-500 dark:text-ink-400">{desc}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className={`space-y-3 ${draft.provider === 'builtin' ? 'opacity-50' : ''}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold">Chat Completions Endpoint URL</label>
+                    <div className="flex items-center gap-1">
+                      {(['openai', 'openrouter', 'ollama', 'lmstudio'] as const).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => applyPreset(p)}
+                          className="r-tag px-2 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 capitalize"
+                        >
+                          {p === 'lmstudio' ? 'LM Studio' : p === 'openrouter' ? 'OpenRouter' : p === 'openai' ? 'OpenAI' : 'Ollama'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={draft.endpointUrl}
+                    onChange={(e) => setDraft({ ...draft, endpointUrl: e.target.value })}
+                    placeholder="http://localhost:11434/v1/chat/completions"
+                    className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none"
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">Model Identifier</label>
+                      <input
+                        type="text"
+                        value={draft.model}
+                        onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                        placeholder="llama3.2 or gpt-4o-mini"
+                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">API Key (optional for local)</label>
+                      <input
+                        type="password"
+                        value={draft.apiKey}
+                        onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
+                        placeholder="sk-..."
+                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between mb-1">
+                      <label className="font-semibold">Temperature</label>
+                      <span className="font-mono tabular-nums text-ink-500">{draft.temperature}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      value={draft.temperature}
+                      onChange={(e) => setDraft({ ...draft, temperature: Number(e.target.value) })}
+                      className="w-full accent-[#2F5D50]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Response Style</label>
+                    <select
+                      value={draft.tone}
+                      onChange={(e) => setDraft({ ...draft, tone: e.target.value as AiConfig['tone'] })}
+                      className="w-full h-9 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700"
+                    >
+                      <option value="concise">Concise &amp; Editorial</option>
+                      <option value="executive">Executive Brief</option>
+                      <option value="detailed">Detailed Technical</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold mb-1">Custom System Prompt</label>
+                  <textarea
+                    rows={3}
+                    value={draft.systemPrompt}
+                    onChange={(e) => setDraft({ ...draft, systemPrompt: e.target.value })}
+                    className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 leading-relaxed focus:outline-none"
+                  />
+                </div>
+
+                {testState && (
+                  <div
+                    className={`p-2.5 r-control border text-[11px] ${
+                      testState.ok
+                        ? 'border-accent-600/30 bg-accent-50 dark:bg-accent-900/30 text-accent-700 dark:text-emerald-300'
+                        : 'border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    {testState.msg}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <button
+                    type="button"
+                    onClick={handleTest}
+                    disabled={testing}
+                    className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium"
+                  >
+                    {testing ? 'Testing...' : 'Test Connection'}
+                  </button>
+                  <button type="submit" className="h-8 px-4 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium">
+                    Save AI Settings
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {tab === 'recipes' && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  {recipes.map((r) => (
+                    <div key={r.id} className="p-3 r-control border border-paper-200 dark:border-ink-800 flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">{r.name}</div>
+                        <div className="text-[11px] text-ink-500 dark:text-ink-400 mt-0.5">{r.prompt}</div>
+                      </div>
+                      <button onClick={() => deleteRecipe(r.id)} className="p-1 r-control text-ink-400 hover:text-red-600" aria-label="Delete recipe">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!recipeName.trim() || !recipePrompt.trim()) return;
+                    addRecipe(recipeName.trim(), recipePrompt.trim());
+                    setRecipeName('');
+                    setRecipePrompt('');
+                    onToast('Recipe added');
+                  }}
+                  className="p-3.5 r-panel bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-2.5"
+                >
+                  <div className="font-semibold">Add Custom Recipe</div>
+                  <input
+                    type="text"
+                    required
+                    value={recipeName}
+                    onChange={(e) => setRecipeName(e.target.value)}
+                    placeholder="Recipe name (e.g. Sprint Retro)"
+                    className="w-full h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                  />
+                  <textarea
+                    rows={2}
+                    required
+                    value={recipePrompt}
+                    onChange={(e) => setRecipePrompt(e.target.value)}
+                    placeholder="Instruction prompt..."
+                    className="w-full p-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                  />
+                  <button type="submit" className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium">
+                    Add Recipe
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {tab === 'mcp' && (
+              <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">MCP Server Configuration</span>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(mcpJson);
+                      onToast('MCP JSON copied');
+                    }}
+                    className="text-[11px] font-medium text-accent-600 dark:text-emerald-400 hover:underline"
+                  >
+                    Copy JSON
+                  </button>
+                </div>
+                <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                  Expose your Folio vault to Claude Desktop, Cursor, or custom MCP agents.
+                </p>
+                <pre className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
+                  {mcpJson}
+                </pre>
+              </div>
+            )}
+
+            {tab === 'privacy' && (
+              <div className="space-y-4">
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                    Local-First Privacy Posture
+                  </div>
+                  <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
+                    Notes persist locally in your browser and can connect to your own PostgreSQL + pgvector instance and local Ollama/LM Studio models via server-side API routes.
+                  </p>
+                </div>
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 flex items-center justify-between">
+                  <div>
+                    <div className="font-semibold">Reset Workspace Demo Data</div>
+                    <div className="text-[11px] text-ink-500 dark:text-ink-400">Restore original sample notes and recipes.</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      resetDemo();
+                      onClose();
+                      onToast('Demo data restored');
+                    }}
+                    className="h-8 px-3 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
+                  >
+                    Reset Demo
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

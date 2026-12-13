@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --r-tag: 4px;
+  --r-control: 6px;
+  --r-panel: 10px;
+}
+
+.r-tag { border-radius: var(--r-tag); }
+.r-control { border-radius: var(--r-control); }
+.r-panel { border-radius: var(--r-panel); }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(111, 109, 102, 0.22); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(111, 109, 102, 0.38); }
+
+.tabular-nums { font-variant-numeric: tabular-nums; }

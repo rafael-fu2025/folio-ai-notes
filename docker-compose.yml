@@ -1,0 +1,28 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: folio-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: folio
+      POSTGRES_PASSWORD: folio_dev_password
+      POSTGRES_DB: folio
+    ports:
+      - "5432:5432"
+    volumes:
+      - folio_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: folio-ollama
+    profiles: ["local-ai"]
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - folio_ollama:/root/.ollama
+
+volumes:
+  folio_pgdata:
+  folio_ollama:
