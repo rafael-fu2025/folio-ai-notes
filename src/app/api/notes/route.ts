@@ -1,7 +1,85 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, withTransaction } from '@/lib/db';
+import { DEFAULT_USER_ID, ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { Note, NoteType } from '@/lib/types';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(req: Request) {
+  try {
+    await ensureDatabaseReady();
+    const { searchParams } = new URL(req.url);
+    const page = Math.max(1, Number(searchParams.get('page') || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(searchParams.get('limit') || 20)));
+    const offset = (page - 1) * pageSize;
+    const archived = searchParams.get('archived') === 'true';
+
+    const pool = getPool();
+    const [countRes, rowsRes] = await Promise.all([
+      pool.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM notes WHERE user_id = $1 AND is_archived = $2`,
+        [DEFAULT_USER_ID, archived]
+      ),
+      pool.query<{
+        id: string;
+        notebook_id: string | null;
+        notebook_name: string | null;
+        title: string;
+        note_type: NoteType;
+        content_md: string;
+        properties: Record<string, string> | null;
+        tags: string[] | null;
+        is_pinned: boolean;
+        is_archived: boolean;
+        created_at: Date;
+        updated_at: Date;
+      }>(
+        `SELECT n.id, n.notebook_id, nb.name AS notebook_name, n.title, n.note_type, n.content_md,
+                n.properties, n.tags, n.is_pinned, n.is_archived, n.created_at, n.updated_at
+         FROM notes n
+         LEFT JOIN notebooks nb ON nb.id = n.notebook_id
+         WHERE n.user_id = $1 AND n.is_archived = $2
+         ORDER BY n.is_pinned DESC, n.updated_at DESC
+         LIMIT $3 OFFSET $4`,
+        [DEFAULT_USER_ID, archived, pageSize, offset]
+      ),
+    ]);
+
+    const total = Number(countRes.rows[0]?.total || 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const notes: Note[] = rowsRes.rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      notebookId: r.notebook_id,
+      folder: r.notebook_name || 'Unfiled',
+      type: r.note_type,
+      properties: r.properties ?? {},
+      tags: r.tags ?? [],
+      pinned: r.is_pinned,
+      archived: r.is_archived,
+      hasTranscript: false,
+      transcript: [],
+      snapshots: [],
+      createdAt: new Date(r.created_at).getTime(),
+      updatedAt: new Date(r.updated_at).getTime(),
+      content: r.content_md,
+    }));
+
+    return NextResponse.json({
+      notes,
+      pagination: {
+        page,
+        pageSize,
+        total,
+        totalPages,
+        hasMore: page < totalPages,
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to list notes';
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
 
 export async function POST(req: Request) {
   try {

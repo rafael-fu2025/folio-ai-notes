@@ -12,6 +12,8 @@ import {
   BookOpen,
   CalendarDays,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Feather,
@@ -69,6 +71,7 @@ import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, ContextMenuState } from '@/components/ui/ContextMenu';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { CardSkeleton, WorkspaceSkeleton } from '@/components/workspace/WorkspaceSkeleton';
 
 const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
   { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
@@ -95,6 +98,11 @@ export function FolioWorkspace() {
   const [recipeLoadingId, setRecipeLoadingId] = useState<string | null>(null);
   const [proposalLoading, setProposalLoading] = useState(false);
   const [transcriptUploading, setTranscriptUploading] = useState(false);
+  const [creatingNote, setCreatingNote] = useState(false);
+  const [savingNotebook, setSavingNotebook] = useState(false);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [notePage, setNotePage] = useState(1);
+  const NOTES_PER_PAGE = 12;
 
   const [activeCitation, setActiveCitation] = useState<AiCitation | null>(null);
   const [recipeOutput, setRecipeOutput] = useState<{ title: string; text: string } | null>(null);
@@ -247,6 +255,17 @@ export function FolioWorkspace() {
       return b.updatedAt - a.updatedAt;
     });
   }, [store.notes, store.view, store.activeTag, store.searchQuery, store.sortBy]);
+
+  useEffect(() => {
+    setNotePage(1);
+  }, [store.view, store.activeTag, store.searchQuery, store.sortBy]);
+
+  const totalNotePages = Math.max(1, Math.ceil(filteredNotes.length / NOTES_PER_PAGE));
+  const safeNotePage = Math.min(notePage, totalNotePages);
+  const paginatedNotes = useMemo(() => {
+    const start = (safeNotePage - 1) * NOTES_PER_PAGE;
+    return filteredNotes.slice(start, start + NOTES_PER_PAGE);
+  }, [filteredNotes, safeNotePage]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -709,12 +728,7 @@ export function FolioWorkspace() {
   };
 
   if (store.loading) {
-    return (
-      <div className="h-full w-full flex items-center justify-center bg-paper-50 dark:bg-ink-950 text-xs text-ink-500 gap-2">
-        <Loader2 className="w-4 h-4 animate-spin" />
-        <span>Loading your workspace...</span>
-      </div>
-    );
+    return <WorkspaceSkeleton />;
   }
 
   if (!store.dbConnected) {
@@ -785,15 +799,20 @@ export function FolioWorkspace() {
 
         <div className="p-2.5 space-y-1.5 shrink-0">
           <button
+            disabled={creatingNote}
+            aria-busy={creatingNote}
             onClick={async () => {
+              if (creatingNote) return;
+              setCreatingNote(true);
               const created = await store.createNote();
+              setCreatingNote(false);
               setLeftDrawer(false);
               if (created) showToast('New note created');
               else showToast('Failed to create note');
             }}
-            className="w-full flex items-center justify-center gap-1.5 h-8 px-2.5 r-control bg-ink-900 hover:bg-ink-800 dark:bg-paper-100 dark:hover:bg-paper-200 text-paper-50 dark:text-ink-950 text-xs font-medium"
+            className="w-full flex items-center justify-center gap-1.5 h-8 px-2.5 r-control bg-ink-900 hover:bg-ink-800 dark:bg-paper-100 dark:hover:bg-paper-200 text-paper-50 dark:text-ink-950 text-xs font-medium disabled:opacity-60"
           >
-            <Plus className="w-3.5 h-3.5" />
+            {creatingNote ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
             <span>New Note</span>
           </button>
           <button
@@ -862,8 +881,10 @@ export function FolioWorkspace() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   const clean = newNotebookName.trim();
-                  if (!clean) return;
+                  if (!clean || savingNotebook) return;
+                  setSavingNotebook(true);
                   const nb = await store.addNotebook(clean);
+                  setSavingNotebook(false);
                   if (nb) {
                     setNewNotebookName('');
                     setAddingNotebook(false);
@@ -881,9 +902,11 @@ export function FolioWorkspace() {
                 />
                 <button
                   type="submit"
-                  className="h-7 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px]"
+                  disabled={savingNotebook}
+                  aria-busy={savingNotebook}
+                  className="h-7 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] inline-flex items-center gap-1 disabled:opacity-60"
                 >
-                  Add
+                  {savingNotebook ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Add'}
                 </button>
               </form>
             )}
@@ -1085,7 +1108,7 @@ export function FolioWorkspace() {
               </button>
             </div>
           ) : (
-            filteredNotes.map((note) => {
+            paginatedNotes.map((note) => {
               const selected = note.id === store.activeNoteId && store.view !== 'tasks' && store.view !== 'graph';
               const openCount = extractTasks(note.content).filter((t) => !t.done).length;
               return (
@@ -1185,6 +1208,39 @@ export function FolioWorkspace() {
             })
           )}
         </div>
+
+        {filteredNotes.length > 0 && (
+          <div className="h-10 px-3 border-t border-paper-200 dark:border-ink-800 flex items-center justify-between text-[11px] text-ink-500 shrink-0">
+            <span className="tabular-nums">
+              {(safeNotePage - 1) * NOTES_PER_PAGE + 1}–{Math.min(safeNotePage * NOTES_PER_PAGE, filteredNotes.length)} of {filteredNotes.length}
+            </span>
+            {totalNotePages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safeNotePage <= 1}
+                  onClick={() => setNotePage((p) => Math.max(1, p - 1))}
+                  aria-label="Previous page"
+                  className="h-6 w-6 flex items-center justify-center r-control border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-35"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="px-1.5 tabular-nums font-medium">
+                  {safeNotePage}/{totalNotePages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeNotePage >= totalNotePages}
+                  onClick={() => setNotePage((p) => Math.min(totalNotePages, p + 1))}
+                  aria-label="Next page"
+                  className="h-6 w-6 flex items-center justify-center r-control border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-35"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* MAIN CANVAS */}
@@ -2078,14 +2134,18 @@ export function FolioWorkspace() {
                 <button
                   onClick={handleGenerateBrief}
                   disabled={!activeNote || briefLoading}
-                  className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium disabled:opacity-50"
+                  aria-busy={briefLoading}
+                  className="h-6 px-2.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
                 >
-                  {briefLoading ? 'Generating...' : 'Generate'}
+                  {briefLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>{briefLoading ? 'Generating' : 'Generate'}</span>
                 </button>
               </div>
               {briefError && <p className="text-[11px] text-amber-700 dark:text-amber-300">{briefError}</p>}
-              {briefBullets.length === 0 && !briefError ? (
-                <p className="text-ink-400">Click Generate to summarize the active note with your configured AI model.</p>
+              {briefLoading ? (
+                <CardSkeleton lines={3} />
+              ) : briefBullets.length === 0 && !briefError ? (
+                <p className="text-ink-400">Click Generate to summarize the active note.</p>
               ) : (
                 briefBullets.map((pt, i) => (
                   <p key={i} className="text-ink-600 dark:text-ink-300">• {pt}</p>
@@ -2108,10 +2168,12 @@ export function FolioWorkspace() {
                     <button
                       key={r.id}
                       disabled={!activeNote || recipeLoadingId !== null}
+                      aria-busy={recipeLoadingId === r.id}
                       onClick={() => runRecipe(r.id)}
-                      className="px-2 py-2 r-control border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-left text-[11px] font-medium truncate disabled:opacity-50"
+                      className="px-2 py-2 r-control border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-left text-[11px] font-medium flex items-center gap-1.5 min-w-0 disabled:opacity-50"
                     >
-                      {recipeLoadingId === r.id ? 'Running...' : r.name}
+                      {recipeLoadingId === r.id && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                      <span className="truncate">{r.name}</span>
                     </button>
                   ))}
                 </div>
@@ -2149,12 +2211,19 @@ export function FolioWorkspace() {
               <button
                 onClick={handleDraftProposals}
                 disabled={!activeNote || proposalLoading}
-                className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium disabled:opacity-50"
+                aria-busy={proposalLoading}
+                className="h-6 px-2.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
               >
-                {proposalLoading ? 'Drafting...' : 'Draft from Note'}
+                {proposalLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>{proposalLoading ? 'Drafting' : 'Draft from Note'}</span>
               </button>
             </div>
-            {noteProposals.length === 0 ? (
+            {proposalLoading && (
+              <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3">
+                <CardSkeleton lines={3} />
+              </div>
+            )}
+            {!proposalLoading && noteProposals.length === 0 ? (
               <div className="p-3 r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-ink-400">
                 No proposals for this note yet. Click &ldquo;Draft from Note&rdquo; to generate follow-up drafts with your AI model.
               </div>
@@ -2238,13 +2307,19 @@ export function FolioWorkspace() {
               <button onClick={() => setHistoryOpen(false)}><X className="w-4 h-4" /></button>
             </div>
             <button
+              disabled={savingSnapshot}
+              aria-busy={savingSnapshot}
               onClick={async () => {
+                if (savingSnapshot) return;
+                setSavingSnapshot(true);
                 const ok = await store.saveSnapshot(activeNote.id, 'Manual snapshot');
+                setSavingSnapshot(false);
                 showToast(ok ? 'Version saved' : 'Could not save version');
               }}
-              className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+              className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
             >
-              Save Current Snapshot
+              {savingSnapshot && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>Save Current Version</span>
             </button>
             <div className="space-y-2 max-h-60 overflow-y-auto">
               {activeNote.snapshots.length === 0 ? (

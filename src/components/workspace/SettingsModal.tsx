@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Database, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Database, Loader2, RefreshCw, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { AiConfig } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
@@ -33,6 +33,11 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
   const [saving, setSaving] = useState(false);
   const [recipeName, setRecipeName] = useState('');
   const [recipePrompt, setRecipePrompt] = useState('');
+  const [addingRecipe, setAddingRecipe] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelsNotice, setModelsNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [manualModelInput, setManualModelInput] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<{ id: string; name: string } | null>(null);
 
@@ -42,6 +47,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
       setTestState(null);
       setConfirmClear(false);
       setPendingDeleteRecipe(null);
+      setModelsNotice(null);
     }
   }, [open, aiConfig]);
 
@@ -96,6 +102,33 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
       setTestState({ ok: false, msg: 'Failed to reach /api/ai/test.' });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setModelsNotice(null);
+    try {
+      const res = await fetch('/api/ai/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aiConfig: draft }),
+      });
+      const data = (await res.json()) as { ok: boolean; models: string[]; message: string };
+      if (data.ok && data.models.length > 0) {
+        setFetchedModels(data.models);
+        setManualModelInput(false);
+        if (!draft.model || !data.models.includes(draft.model)) {
+          setDraft((prev) => ({ ...prev, model: data.models[0] }));
+        }
+        setModelsNotice({ ok: true, msg: data.message });
+      } else {
+        setModelsNotice({ ok: false, msg: data.message || 'No models found.' });
+      }
+    } catch {
+      setModelsNotice({ ok: false, msg: 'Could not reach model list endpoint.' });
+    } finally {
+      setFetchingModels(false);
     }
   };
 
@@ -231,15 +264,58 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-semibold mb-1">Model Identifier</label>
-                      <input
-                        type="text"
-                        required
-                        value={draft.model}
-                        onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                        placeholder="llama3.2 or gpt-4o-mini"
-                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none"
-                      />
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="font-semibold">Model</label>
+                        <div className="flex items-center gap-2">
+                          {fetchedModels.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setManualModelInput((v) => !v)}
+                              className="text-[10px] text-ink-500 hover:text-ink-900 dark:hover:text-paper-100 underline"
+                            >
+                              {manualModelInput ? 'Pick from list' : 'Type manually'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={fetchingModels}
+                            aria-busy={fetchingModels}
+                            onClick={handleFetchModels}
+                            className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-700 dark:text-paper-200 disabled:opacity-50"
+                          >
+                            {fetchingModels ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3 h-3" />
+                            )}
+                            <span>Fetch Models</span>
+                          </button>
+                        </div>
+                      </div>
+                      {fetchedModels.length > 0 && !manualModelInput ? (
+                        <CustomSelect
+                          value={draft.model}
+                          onChange={(v) => setDraft({ ...draft, model: v })}
+                          size="md"
+                          fullWidth
+                          ariaLabel="Select AI model"
+                          options={fetchedModels.map((m) => ({ value: m, label: m }))}
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          required
+                          value={draft.model}
+                          onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                          placeholder="llama3.2 or gpt-4o-mini"
+                          className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none"
+                        />
+                      )}
+                      {modelsNotice && (
+                        <p className={`mt-1 text-[10px] ${modelsNotice.ok ? 'text-accent-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
+                          {modelsNotice.msg}
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">API Key (optional for local)</label>
@@ -314,16 +390,20 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                     type="button"
                     onClick={handleTest}
                     disabled={testing}
-                    className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium"
+                    aria-busy={testing}
+                    className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
                   >
-                    {testing ? 'Testing...' : 'Test Connection'}
+                    {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{testing ? 'Testing' : 'Test Connection'}</span>
                   </button>
                   <button
                     type="submit"
                     disabled={saving}
-                    className="h-8 px-4 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+                    aria-busy={saving}
+                    className="h-8 px-4 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
                   >
-                    {saving ? 'Saving...' : 'Save AI Settings'}
+                    {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{saving ? 'Saving' : 'Save AI Settings'}</span>
                   </button>
                 </div>
               </form>
@@ -361,8 +441,10 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    if (!recipeName.trim() || !recipePrompt.trim()) return;
+                    if (!recipeName.trim() || !recipePrompt.trim() || addingRecipe) return;
+                    setAddingRecipe(true);
                     const ok = await addRecipe(recipeName.trim(), recipePrompt.trim());
+                    setAddingRecipe(false);
                     if (ok) {
                       setRecipeName('');
                       setRecipePrompt('');
@@ -392,9 +474,12 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   />
                   <button
                     type="submit"
-                    className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+                    disabled={addingRecipe}
+                    aria-busy={addingRecipe}
+                    className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
                   >
-                    Add Recipe
+                    {addingRecipe && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Add Recipe</span>
                   </button>
                 </form>
               </div>
@@ -497,6 +582,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
           if (!pendingDeleteRecipe) return;
           const target = pendingDeleteRecipe;
           setPendingDeleteRecipe(null);
+      setModelsNotice(null);
           await deleteRecipe(target.id);
           onToast(`Deleted recipe "${target.name}"`);
         }}
