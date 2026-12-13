@@ -73,7 +73,7 @@ export async function POST(req: Request) {
           `INSERT INTO action_proposals (user_id, note_id, target_app, title, payload, status)
            VALUES ($1, $2, $3, $4, $5::jsonb, 'pending')
            RETURNING id, note_id, target_app, title, status, created_at`,
-          [note.id, target, title, JSON.stringify({ text: payloadText })]
+          [userId, note.id, target, title, JSON.stringify({ text: payloadText })]
         );
         const r = rowRes.rows[0];
         out.push({

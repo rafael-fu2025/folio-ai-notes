@@ -16,7 +16,7 @@ export async function POST(req: Request) {
        VALUES ($1, $2)
        ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name
        RETURNING id, name, created_at`,
-      [clean]
+      [userId, clean]
     );
     const row = res.rows[0];
     return NextResponse.json({

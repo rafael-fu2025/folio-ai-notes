@@ -11,7 +11,8 @@ export async function DELETE(
     await ensureDatabaseReady();
     await getPool().query(`DELETE FROM ai_recipes WHERE id = $1 AND user_id = $2`, [
       context.params.id,
-      ]);
+      userId,
+    ]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to delete recipe';

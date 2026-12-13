@@ -16,7 +16,7 @@ export async function POST(req: Request) {
       `INSERT INTO ai_recipes (user_id, name, prompt)
        VALUES ($1, $2, $3)
        RETURNING id, name, prompt`,
-      [cleanName, cleanPrompt]
+      [userId, cleanName, cleanPrompt]
     );
     return NextResponse.json(res.rows[0], { status: 201 });
   } catch (err) {

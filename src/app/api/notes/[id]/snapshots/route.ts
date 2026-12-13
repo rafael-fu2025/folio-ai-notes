@@ -31,7 +31,7 @@ export async function POST(
       `INSERT INTO note_snapshots (user_id, note_id, reason, title, content_md)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, reason, title, content_md, created_at`,
-      [noteId, (reason || 'Manual snapshot').trim(), note.title, note.content_md]
+      [userId, noteId, (reason || 'Manual snapshot').trim(), note.title, note.content_md]
     );
 
     const row = snapRes.rows[0];

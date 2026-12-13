@@ -32,7 +32,7 @@ export async function PATCH(
         params.push(body.title);
       }
       if (body.folder !== undefined) {
-        const notebookId = await resolveNotebookIdByName(client, body.folder);
+        const notebookId = await resolveNotebookIdByName(client, body.folder, userId);
         sets.push(`notebook_id = $${idx++}`);
         params.push(notebookId);
       }
@@ -76,7 +76,7 @@ export async function PATCH(
       }
 
       if (body.content !== undefined) {
-        await syncNoteDerivedTables(client, noteId, res.rows[0].content_md);
+        await syncNoteDerivedTables(client, noteId, res.rows[0].content_md, undefined, userId);
       }
 
       return {
@@ -104,7 +104,8 @@ export async function DELETE(
     await ensureDatabaseReady();
     await getPool().query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [
       context.params.id,
-      ]);
+      userId,
+    ]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to delete note';

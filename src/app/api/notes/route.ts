@@ -20,7 +20,7 @@ export async function GET(req: Request) {
     const [countRes, rowsRes] = await Promise.all([
       pool.query<{ total: string }>(
         `SELECT COUNT(*)::text AS total FROM notes WHERE user_id = $1 AND is_archived = $2`,
-        [archived]
+        [userId, archived]
       ),
       pool.query<{
         id: string;
@@ -43,7 +43,7 @@ export async function GET(req: Request) {
          WHERE n.user_id = $1 AND n.is_archived = $2
          ORDER BY n.is_pinned DESC, n.updated_at DESC
          LIMIT $3 OFFSET $4`,
-        [archived, pageSize, offset]
+        [userId, archived, pageSize, offset]
       ),
     ]);
 
@@ -97,7 +97,7 @@ export async function POST(req: Request) {
     };
 
     const created = await withTransaction<Note>(async (client) => {
-      const notebookId = await resolveNotebookIdByName(client, body.folder);
+      const notebookId = await resolveNotebookIdByName(client, body.folder, userId);
       const res = await client.query<{
         id: string;
         notebook_id: string | null;
@@ -115,6 +115,7 @@ export async function POST(req: Request) {
          VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::text[], $8)
          RETURNING id, notebook_id, title, note_type, content_md, properties, tags, is_pinned, is_archived, created_at, updated_at`,
         [
+          userId,
           notebookId,
           body.title ?? '',
           body.type ?? 'Note',
@@ -125,7 +126,7 @@ export async function POST(req: Request) {
         ]
       );
       const row = res.rows[0];
-      await syncNoteDerivedTables(client, row.id, row.content_md);
+      await syncNoteDerivedTables(client, row.id, row.content_md, row.title, userId);
 
       return {
         id: row.id,
