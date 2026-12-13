@@ -30,6 +30,27 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 export type AudioSourceMode = 'mic' | 'meeting';
 
+export const SPEECH_LANGUAGES = [
+  { value: 'en-US', label: 'English (US)' },
+  { value: 'fil-PH', label: 'Filipino' },
+  { value: 'es-ES', label: 'Spanish' },
+  { value: 'ja-JP', label: 'Japanese' },
+  { value: 'fr-FR', label: 'French' },
+  { value: 'de-DE', label: 'German' },
+  { value: 'ko-KR', label: 'Korean' },
+  { value: 'zh-CN', label: 'Chinese' },
+];
+
+function cleanFillerWords(input: string): string {
+  const cleaned = input
+    .replace(/\b(um+|uh+|erm+|hmm+)\b[,.]?\s*/gi, '')
+    .replace(/\b(you know|i mean)\b[,.]?\s*/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
 interface Options {
   noteId: string | null;
   speakerLabel?: string;
@@ -42,11 +63,15 @@ export function useLiveTranscription({
   noteId,
   speakerLabel = 'You',
   onSegmentsSaved,
+  onAudioSaved,
   onToast,
 }: Options) {
   const [recording, setRecording] = useState(false);
   const [mode, setMode] = useState<'speech' | 'audio' | null>(null);
   const [audioSource, setAudioSource] = useState<AudioSourceMode>('mic');
+  const [language, setLanguage] = useState<string>('en-US');
+  const [stripFillers, setStripFillers] = useState<boolean>(true);
+  const [noiseCleanup, setNoiseCleanup] = useState<boolean>(true);
   const [interimText, setInterimText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [uploading, setUploading] = useState(false);
@@ -65,6 +90,8 @@ export function useLiveTranscription({
   const activeNoteIdRef = useRef<string | null>(noteId);
   const shouldKeepRecordingRef = useRef(false);
   const speakerRef = useRef<string>(speakerLabel);
+  const languageRef = useRef<string>(language);
+  const stripFillersRef = useRef<boolean>(stripFillers);
 
   useEffect(() => {
     activeNoteIdRef.current = noteId;
@@ -73,6 +100,14 @@ export function useLiveTranscription({
   useEffect(() => {
     speakerRef.current = speakerLabel || 'You';
   }, [speakerLabel]);
+
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    stripFillersRef.current = stripFillers;
+  }, [stripFillers]);
 
   const stopTimer = useCallback(() => {
     if (timerRef.current) {
@@ -101,16 +136,16 @@ export function useLiveTranscription({
 
   const persistSegment = useCallback(
     async (targetNoteId: string, text: string, startMs: number) => {
-      const clean = text.trim();
-      if (!clean) return;
+      const processed = stripFillersRef.current ? cleanFillerWords(text) : text.trim();
+      if (!processed) return;
       const now = Date.now();
       if (
-        lastSavedRef.current.text.toLowerCase() === clean.toLowerCase() &&
+        lastSavedRef.current.text.toLowerCase() === processed.toLowerCase() &&
         now - lastSavedRef.current.at < 2000
       ) {
         return;
       }
-      lastSavedRef.current = { text: clean, at: now };
+      lastSavedRef.current = { text: processed, at: now };
 
       try {
         const res = await fetch(`/api/notes/${targetNoteId}/transcript`, {
@@ -121,7 +156,7 @@ export function useLiveTranscription({
               {
                 speaker: speakerRef.current || 'You',
                 startMs,
-                text: clean,
+                text: processed,
               },
             ],
           }),
@@ -139,9 +174,27 @@ export function useLiveTranscription({
   );
 
   const transcribeMeetingBlob = useCallback(
-    async (targetNoteId: string, blob: Blob) => {
+    async (targetNoteId: string, blob: Blob, durationMs: number) => {
       setUploading(true);
       try {
+        const autoDeleteRaw =
+          typeof window !== 'undefined'
+            ? window.localStorage.getItem('folio:auto-delete-audio') !== 'false'
+            : true;
+
+        if (!autoDeleteRaw) {
+          const audioForm = new FormData();
+          audioForm.append('audio', blob, 'meeting.webm');
+          audioForm.append('durationMs', String(durationMs));
+          const audioRes = await fetch(`/api/notes/${targetNoteId}/audio`, {
+            method: 'POST',
+            body: audioForm,
+          });
+          if (audioRes.ok) {
+            onAudioSaved?.(targetNoteId);
+          }
+        }
+
         const form = new FormData();
         form.append('file', blob, 'meeting.webm');
         form.append('speaker', speakerRef.current || 'Meeting');
@@ -153,11 +206,15 @@ export function useLiveTranscription({
         if (!res.ok) {
           onToast(
             data.error ||
-              'Could not transcribe meeting audio. Check that your AI endpoint supports /audio/transcriptions.'
+              'Could not transcribe meeting audio. Ask your admin to configure an audio-capable AI endpoint.'
           );
         } else if (data.segments?.length) {
           onSegmentsSaved(targetNoteId, data.segments);
-          onToast(`Transcribed ${data.segments.length} meeting segment(s).`);
+          onToast(
+            autoDeleteRaw
+              ? `Transcribed ${data.segments.length} segment(s) and cleared raw audio.`
+              : `Saved audio and transcribed ${data.segments.length} segment(s).`
+          );
         }
       } catch {
         onToast('Could not reach transcription endpoint.');
@@ -165,7 +222,7 @@ export function useLiveTranscription({
         setUploading(false);
       }
     },
-    [onSegmentsSaved, onToast]
+    [onAudioSaved, onSegmentsSaved, onToast]
   );
 
   const stop = useCallback(() => {
@@ -199,6 +256,7 @@ export function useLiveTranscription({
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       try {
+        mediaRecorderRef.current.requestData();
         mediaRecorderRef.current.stop();
       } catch {
         cleanupStreams();
@@ -216,7 +274,7 @@ export function useLiveTranscription({
       const recognition = new SpeechCtor();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.lang = languageRef.current || navigator.language || 'en-US';
 
       recognition.onresult = (event) => {
         consecutiveErrorsRef.current = 0;
@@ -244,18 +302,18 @@ export function useLiveTranscription({
           return;
         }
         if (err === 'no-speech' || err === 'aborted') {
-          // Normal silence timeout or browser reset — onend will restart cleanly
           return;
         }
         consecutiveErrorsRef.current += 1;
         if (consecutiveErrorsRef.current >= 5) {
-          onToast(`Live transcription interrupted (${err || 'speech service unavailable'}). Click Transcribe to resume.`);
+          onToast(
+            `Live transcription interrupted (${err || 'speech service unavailable'}). Click Transcribe to resume.`
+          );
           stop();
         }
       };
 
       recognition.onend = () => {
-        // Flush any unfinalized interim text before restarting
         const leftover = latestInterimRef.current.trim();
         if (leftover) {
           latestInterimRef.current = '';
@@ -268,7 +326,6 @@ export function useLiveTranscription({
           return;
         }
 
-        // Create a fresh recognition instance after a short delay to avoid Chrome InvalidStateError
         const delayMs = consecutiveErrorsRef.current > 0 ? 1000 : 180;
         clearRestartTimer();
         restartTimerRef.current = setTimeout(() => {
@@ -314,7 +371,6 @@ export function useLiveTranscription({
       setInterimText('');
       shouldKeepRecordingRef.current = true;
 
-      // Meeting / Tab Audio capture (transcribes via configured Whisper endpoint without saving raw audio)
       if (chosenSource === 'meeting') {
         try {
           const displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -332,7 +388,15 @@ export function useLiveTranscription({
           }
 
           try {
-            const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const micStream = await navigator.mediaDevices.getUserMedia({
+              audio: noiseCleanup
+                ? {
+                    noiseSuppression: true,
+                    echoCancellation: true,
+                    autoGainControl: true,
+                  }
+                : true,
+            });
             streamsRef.current.push(micStream);
             audioCtx.createMediaStreamSource(micStream).connect(dest);
           } catch {
@@ -345,10 +409,11 @@ export function useLiveTranscription({
             if (ev.data.size > 0) chunksRef.current.push(ev.data);
           };
           recorder.onstop = () => {
+            const durationMs = Math.max(0, Date.now() - startedAtRef.current);
             cleanupStreams();
             const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
             if (blob.size > 0) {
-              void transcribeMeetingBlob(targetNoteId, blob);
+              void transcribeMeetingBlob(targetNoteId, blob, durationMs);
             }
           };
 
@@ -363,7 +428,7 @@ export function useLiveTranscription({
           timerRef.current = setInterval(() => {
             setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
           }, 1000);
-          onToast('Capturing meeting tab audio — click Stop when finished to transcribe.');
+          onToast('Quietly capturing meeting tab audio — click Stop when finished to transcribe.');
         } catch {
           shouldKeepRecordingRef.current = false;
           cleanupStreams();
@@ -372,7 +437,6 @@ export function useLiveTranscription({
         return;
       }
 
-      // Mic mode: pure live speech-to-text (no competing MediaRecorder, no saved audio file)
       const win = window as unknown as {
         SpeechRecognition?: SpeechRecognitionCtor;
         webkitSpeechRecognition?: SpeechRecognitionCtor;
@@ -395,7 +459,16 @@ export function useLiveTranscription({
       spawnSpeechRecognition(SpeechCtor, targetNoteId);
       onToast('Live transcription started — speak into your microphone.');
     },
-    [audioSource, cleanupStreams, onToast, recording, spawnSpeechRecognition, stop, transcribeMeetingBlob]
+    [
+      audioSource,
+      cleanupStreams,
+      noiseCleanup,
+      onToast,
+      recording,
+      spawnSpeechRecognition,
+      stop,
+      transcribeMeetingBlob,
+    ]
   );
 
   useEffect(() => {
@@ -433,6 +506,12 @@ export function useLiveTranscription({
     mode,
     audioSource,
     setAudioSource,
+    language,
+    setLanguage,
+    stripFillers,
+    setStripFillers,
+    noiseCleanup,
+    setNoiseCleanup,
     interimText,
     elapsedSec,
     uploading,

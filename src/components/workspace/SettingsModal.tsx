@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Database, Loader2, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Database, Loader2, Lock, MicOff, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
@@ -18,6 +19,7 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
     addRecipe,
     deleteRecipe,
     clearWorkspace,
+    user,
     dbConnected,
     dbError,
   } = useWorkspaceStore();
@@ -28,12 +30,17 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
   const [addingRecipe, setAddingRecipe] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<{ id: string; name: string } | null>(null);
+  const [autoDeleteAudio, setAutoDeleteAudio] = useState<boolean>(true);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setConfirmClear(false);
       setPendingDeleteRecipe(null);
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem('folio:auto-delete-audio');
+        setAutoDeleteAudio(raw === null ? true : raw === 'true');
+      }
     }
   }, [open, initialTab]);
 
@@ -205,12 +212,61 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                 </div>
 
                 <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
-                  <div className="font-semibold flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
-                    Managed AI Configuration
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                      Managed AI &amp; Workspace Tier
+                    </div>
+                    <span className="r-tag px-2 py-0.5 text-[10px] font-semibold bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                      {WORKSPACE_TIERS[normalizeTier(user?.tier)].label} Plan
+                    </span>
                   </div>
                   <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
-                    AI providers and models are configured centrally by your workspace administrator. Your notes stay isolated to your account.
+                    AI providers and models are configured centrally by your workspace administrator. {WORKSPACE_TIERS[normalizeTier(user?.tier)].description}
+                  </p>
+                </div>
+
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <MicOff className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                      Auto-Delete Raw Meeting Audio
+                    </div>
+                    <div className="text-[11px] text-ink-500 dark:text-ink-400 mt-0.5">
+                      Automatically discard raw audio recordings after live transcription is saved to your note.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoDeleteAudio}
+                    onClick={() => {
+                      const next = !autoDeleteAudio;
+                      setAutoDeleteAudio(next);
+                      if (typeof window !== 'undefined') {
+                        window.localStorage.setItem('folio:auto-delete-audio', String(next));
+                      }
+                      onToast(next ? 'Raw meeting audio will auto-delete after transcription' : 'Raw meeting audio will be kept for playback');
+                    }}
+                    className={`w-10 h-5 rounded-full shrink-0 transition-colors p-0.5 ${
+                      autoDeleteAudio ? 'bg-accent-600' : 'bg-paper-300 dark:bg-ink-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        autoDeleteAudio ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-1.5">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                    Per-Note Privacy Locks
+                  </div>
+                  <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
+                    Click the lock icon in any note header to exclude that note from AI chat, summaries, and semantic search indexing.
                   </p>
                 </div>
 

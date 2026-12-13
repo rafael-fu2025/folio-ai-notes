@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from './db';
 import { AuthUser, UserRole } from './types';
+import { normalizeTier } from './tiers';
 
 export const SESSION_COOKIE = 'folio_session';
 const SESSION_TTL_DAYS = 30;
@@ -62,8 +63,8 @@ export async function getCurrentUser(): Promise<AuthUser> {
       await ensureDatabaseReady();
       const pool = getPool();
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-      const res = await pool.query<{ id: string; email: string; name: string; role: string }>(
-        `SELECT u.id, u.email, u.name, u.role
+      const res = await pool.query<{ id: string; email: string; name: string; role: string; tier: string }>(
+        `SELECT u.id, u.email, u.name, u.role, u.tier
          FROM user_sessions s
          JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.expires_at > now()
@@ -77,6 +78,7 @@ export async function getCurrentUser(): Promise<AuthUser> {
           email: res.rows[0].email,
           name: res.rows[0].name,
           role,
+          tier: normalizeTier(res.rows[0].tier),
           isAdmin: isAdminRole(role),
           isDefaultLocal: false,
         };
@@ -91,6 +93,7 @@ export async function getCurrentUser(): Promise<AuthUser> {
     email: 'local@folio.workspace',
     name: 'Local Owner',
     role: 'owner',
+    tier: 'team',
     isAdmin: true,
     isDefaultLocal: true,
   };

@@ -20,7 +20,7 @@ export async function POST() {
       user_id: string;
       title: string;
       content_md: string;
-    }>(`SELECT id, user_id, title, content_md FROM notes WHERE is_archived = false`);
+    }>(`SELECT id, user_id, title, content_md FROM notes WHERE is_archived = false AND is_private = false`);
 
     let chunksCreated = 0;
 

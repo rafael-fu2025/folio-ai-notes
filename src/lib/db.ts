@@ -41,6 +41,7 @@ export async function ensureDatabaseReady(): Promise<void> {
             created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
           );
           ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
+          ALTER TABLE users ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT 'personal';
           CREATE TABLE IF NOT EXISTS user_sessions (
             id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -62,7 +63,7 @@ export async function ensureDatabaseReady(): Promise<void> {
             notebook_id   UUID REFERENCES notebooks(id) ON DELETE SET NULL,
             title         TEXT NOT NULL DEFAULT '',
             note_type     TEXT NOT NULL DEFAULT 'Note'
-                          CHECK (note_type IN ('Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip')),
+                          CHECK (note_type IN ('Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip', 'Person', 'Book', 'Project')),
             content_md    TEXT NOT NULL DEFAULT '',
             content_json  JSONB,
             properties    JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -203,6 +204,23 @@ export async function ensureDatabaseReady(): Promise<void> {
           ORDER BY updated_at DESC
           LIMIT 1
           ON CONFLICT (id) DO NOTHING;
+          ALTER TABLE notes ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT false;
+          ALTER TABLE notes ADD COLUMN IF NOT EXISTS share_token TEXT;
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_share_token ON notes (share_token) WHERE share_token IS NOT NULL;
+          ALTER TABLE notes DROP CONSTRAINT IF EXISTS notes_note_type_check;
+          ALTER TABLE notes ADD CONSTRAINT notes_note_type_check CHECK (note_type IN ('Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip', 'Person', 'Book', 'Project'));
+          CREATE TABLE IF NOT EXISTS flashcards (
+            id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id        UUID NOT NULL,
+            note_id        UUID REFERENCES notes(id) ON DELETE SET NULL,
+            front          TEXT NOT NULL,
+            back           TEXT NOT NULL,
+            ease_factor    REAL NOT NULL DEFAULT 2.5,
+            interval_days  INT NOT NULL DEFAULT 1,
+            next_review_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS idx_flashcards_user_review ON flashcards (user_id, next_review_at);
           UPDATE users
           SET role = 'owner'
           WHERE id = (

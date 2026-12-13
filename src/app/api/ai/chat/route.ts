@@ -44,12 +44,19 @@ export async function POST(req: Request) {
     const globalAiConfig = await getAiConfigFromDb();
     const body = (await req.json()) as {
       question: string;
-      scope: 'note' | 'all';
+      scope: 'note' | 'meetings' | 'all';
       scopeNotes: Note[];
       aiConfig: AiConfig;
       history?: ChatTurn[];
       stream?: boolean;
     };
+
+    if (body.scope === 'note' && body.scopeNotes?.[0]?.isPrivate) {
+      return NextResponse.json(
+        { error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header to ask questions about it.' },
+        { status: 403 }
+      );
+    }
 
     const question = (body.question || '').trim();
     if (!question) {
@@ -63,9 +70,9 @@ export async function POST(req: Request) {
     let sources: ContextSource[] = [];
     let retrievalMode: 'note' | 'rag' | 'fallback' = 'note';
 
-    if (body.scope === 'all') {
+    if (body.scope === 'all' || body.scope === 'meetings') {
       try {
-        const chunks = await retrieveRelevantChunks(userId, question, globalAiConfig, 8);
+        const chunks = await retrieveRelevantChunks(userId, question, globalAiConfig, 8, body.scope === 'meetings');
         if (chunks.length > 0) {
           retrievalMode = 'rag';
           sources = chunks.map((c) => ({

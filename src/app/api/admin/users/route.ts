@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { hashPassword, normalizeRole, requireAdminUser } from '@/lib/auth';
+import { normalizeTier } from '@/lib/tiers';
 
 export async function POST(req: Request) {
   try {
@@ -15,11 +16,13 @@ export async function POST(req: Request) {
       name?: string;
       password?: string;
       role?: string;
+      tier?: string;
     };
     const email = (body.email || '').trim().toLowerCase();
     const password = body.password || '';
     const name = (body.name || '').trim() || email.split('@')[0] || 'User';
     const role = body.role === 'admin' ? 'admin' : 'member';
+    const tier = normalizeTier(body.tier);
 
     if (!email || !email.includes('@')) {
       return NextResponse.json({ error: 'Enter a valid email address.' }, { status: 400 });
@@ -40,11 +43,12 @@ export async function POST(req: Request) {
       email: string;
       name: string;
       role: string;
+      tier: string;
       created_at: Date;
     }>(
-      `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4)
-       RETURNING id, email, name, role, created_at`,
-      [email, name, passwordHash, role]
+      `INSERT INTO users (email, name, password_hash, role, tier) VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, email, name, role, tier, created_at`,
+      [email, name, passwordHash, role, tier]
     );
 
     const u = created.rows[0];
@@ -55,6 +59,7 @@ export async function POST(req: Request) {
           email: u.email,
           name: u.name,
           role: normalizeRole(u.role, u.email),
+          tier: normalizeTier(u.tier),
           noteCount: 0,
           createdAt: new Date(u.created_at).getTime(),
         },

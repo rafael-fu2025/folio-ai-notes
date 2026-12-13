@@ -11,7 +11,7 @@ export async function POST() {
 
     const summary = await withTransaction(async (client) => {
       const notesRes = await client.query<{ id: string; title: string; content_md: string }>(
-        `SELECT id, title, content_md FROM notes WHERE user_id = $1 AND is_archived = false`,
+        `SELECT id, title, content_md FROM notes WHERE user_id = $1 AND is_archived = false AND is_private = false`,
         [userId]
       );
 

@@ -2,10 +2,13 @@
 
 import {
   Bold,
+  ChevronDown,
   Code2,
+  GraduationCap,
   Heading2,
   ImagePlus,
   Italic,
+  Languages,
   Link2,
   List,
   ListTodo,
@@ -14,9 +17,13 @@ import {
   Quote,
   Redo2,
   Sparkles,
+  SpellCheck,
   Undo2,
+  Wand2,
 } from 'lucide-react';
+import { AiRecipe } from '@/lib/types';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { DropdownMenu, DropdownMenuItem } from '@/components/ui/DropdownMenu';
 
 export type FormatAction =
   | 'h2'
@@ -29,7 +36,17 @@ export type FormatAction =
   | 'code'
   | 'hr';
 
-export type QuickAiAction = 'enhance' | 'summarize' | 'tasks' | 'tighten';
+export type QuickAiAction =
+  | 'enhance'
+  | 'summarize'
+  | 'tasks'
+  | 'tighten'
+  | 'fix'
+  | 'tone-friendly'
+  | 'tone-professional'
+  | 'tone-concise'
+  | 'translate'
+  | 'custom';
 
 interface Props {
   disabled?: boolean;
@@ -37,12 +54,19 @@ interface Props {
   canRedo: boolean;
   aiBusyAction: QuickAiAction | null;
   uploadingAttachment?: boolean;
+  recipes?: AiRecipe[];
   onUndo: () => void;
   onRedo: () => void;
   onFormat: (action: FormatAction) => void;
-  onAiAction: (action: QuickAiAction) => void;
+  onAiAction: (
+    action: QuickAiAction,
+    opts?: { targetLanguage?: string; customPrompt?: string; label?: string }
+  ) => void;
   onUploadAttachment?: () => void;
+  onCreateFlashcard?: () => void;
 }
+
+const TRANSLATE_LANGUAGES = ['Spanish', 'French', 'German', 'Japanese', 'Filipino'];
 
 export function EditorToolbar({
   disabled,
@@ -50,18 +74,75 @@ export function EditorToolbar({
   canRedo,
   aiBusyAction,
   uploadingAttachment,
+  recipes = [],
   onUndo,
   onRedo,
   onFormat,
   onAiAction,
   onUploadAttachment,
+  onCreateFlashcard,
 }: Props) {
   const formatBtnClass =
     'h-7 w-7 flex items-center justify-center r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 transition-colors disabled:opacity-35 disabled:hover:bg-transparent';
 
+  const writingMenuItems: DropdownMenuItem[] = [
+    {
+      id: 'fix',
+      label: 'Fix Spelling & Grammar',
+      icon: <SpellCheck className="w-3.5 h-3.5" />,
+      onClick: () => onAiAction('fix', { label: 'Fixed spelling & grammar' }),
+    },
+    {
+      id: 'tone-friendly',
+      label: 'Tone: Friendly',
+      icon: <Wand2 className="w-3.5 h-3.5" />,
+      dividerBefore: true,
+      onClick: () => onAiAction('tone-friendly', { label: 'Shifted to friendly tone' }),
+    },
+    {
+      id: 'tone-professional',
+      label: 'Tone: Professional',
+      icon: <Wand2 className="w-3.5 h-3.5" />,
+      onClick: () => onAiAction('tone-professional', { label: 'Shifted to professional tone' }),
+    },
+    {
+      id: 'tone-concise',
+      label: 'Tone: Concise',
+      icon: <Wand2 className="w-3.5 h-3.5" />,
+      onClick: () => onAiAction('tone-concise', { label: 'Shifted to concise tone' }),
+    },
+    ...TRANSLATE_LANGUAGES.map((lang, idx) => ({
+      id: `translate-${lang.toLowerCase()}`,
+      label: `Translate to ${lang}`,
+      icon: <Languages className="w-3.5 h-3.5" />,
+      dividerBefore: idx === 0,
+      onClick: () =>
+        onAiAction('translate', { targetLanguage: lang, label: `Translated to ${lang}` }),
+    })),
+    ...recipes.slice(0, 6).map((r, idx) => ({
+      id: `recipe-${r.id}`,
+      label: `Run: ${r.name}`,
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      dividerBefore: idx === 0,
+      onClick: () =>
+        onAiAction('custom', { customPrompt: r.prompt, label: `Applied "${r.name}"` }),
+    })),
+  ];
+
+  if (onCreateFlashcard) {
+    writingMenuItems.push({
+      id: 'flashcard',
+      label: 'Create Flashcard from Selection',
+      shortcut: 'Ctrl+Shift+F',
+      icon: <GraduationCap className="w-3.5 h-3.5" />,
+      dividerBefore: true,
+      onClick: onCreateFlashcard,
+    });
+  }
+
   return (
     <div className="min-h-[40px] px-3 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950 shrink-0">
-      <div className="flex items-center gap-0.5">
+      <div className="flex items-center gap-0.5 flex-wrap">
         <Tooltip label="Undo" shortcut="Ctrl+Z" align="left">
           <button
             type="button"
@@ -208,13 +289,13 @@ export function EditorToolbar({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 flex-wrap">
         <Tooltip label="Enhance note with AI diff" align="right">
           <button
             type="button"
             disabled={disabled || aiBusyAction !== null}
             onClick={() => onAiAction('enhance')}
-            className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-100/70 dark:hover:bg-accent-900/70 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-50/80 dark:hover:bg-accent-900/70 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
             {aiBusyAction === 'enhance' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -225,9 +306,9 @@ export function EditorToolbar({
           </button>
         </Tooltip>
         {([
-          ['summarize', 'Generate executive summary'],
+          ['summarize', 'Summarize selection or note'],
           ['tasks', 'Extract tracked action items'],
-          ['tighten', 'Tighten selection or full note'],
+          ['tighten', 'Shorten selection or full note'],
         ] as const).map(([action, tip]) => (
           <Tooltip key={action} label={tip} align="right">
             <button
@@ -241,6 +322,23 @@ export function EditorToolbar({
             </button>
           </Tooltip>
         ))}
+
+        <DropdownMenu
+          ariaLabel="Writing and translation tools"
+          align="right"
+          trigger={
+            <span className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 inline-flex items-center gap-1 cursor-pointer">
+              {aiBusyAction && !['enhance', 'summarize', 'tasks', 'tighten'].includes(aiBusyAction) ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Wand2 className="w-3 h-3" />
+              )}
+              <span>Tools</span>
+              <ChevronDown className="w-3 h-3 opacity-65" />
+            </span>
+          }
+          items={writingMenuItems}
+        />
       </div>
     </div>
   );

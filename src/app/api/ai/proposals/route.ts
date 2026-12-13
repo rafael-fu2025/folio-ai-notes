@@ -18,6 +18,9 @@ export async function POST(req: Request) {
       note: Note;
       aiConfig?: AiConfig;
     };
+    if (note?.isPrivate) {
+      return NextResponse.json({ error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header first.' }, { status: 403 });
+    }
     const aiConfig = await getAiConfigFromDb();
 
     const systemOverride =

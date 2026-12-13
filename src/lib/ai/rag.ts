@@ -93,7 +93,8 @@ export async function retrieveRelevantChunks(
   userId: string,
   query: string,
   aiConfig: AiConfig,
-  limit = 8
+  limit = 8,
+  meetingsOnly = false
 ): Promise<RetrievedChunk[]> {
   await ensureDatabaseReady();
   const pool = getPool();
@@ -126,10 +127,11 @@ export async function retrieveRelevantChunks(
        FROM note_chunks c
        JOIN notes n ON n.id = c.note_id
        LEFT JOIN notebooks nb ON nb.id = n.notebook_id
-       WHERE c.user_id = $1 AND n.is_archived = false
+       WHERE c.user_id = $1 AND n.is_archived = false AND n.is_private = false
+         AND ($5::boolean = false OR n.note_type = 'Meeting' OR EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.note_id = n.id))
        ORDER BY score DESC, n.updated_at DESC
        LIMIT $4`,
-      [userId, vecLiteral, query, limit]
+      [userId, vecLiteral, query, limit, meetingsOnly]
     );
 
     if (res.rows.length > 0) {
@@ -168,6 +170,8 @@ export async function retrieveRelevantChunks(
      LEFT JOIN notebooks nb ON nb.id = n.notebook_id
      WHERE c.user_id = $1
        AND n.is_archived = false
+       AND n.is_private = false
+       AND ($4::boolean = false OR n.note_type = 'Meeting' OR EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.note_id = n.id))
        AND (
          to_tsvector('english', c.content) @@ plainto_tsquery('english', $2)
          OR c.content ILIKE '%' || $2 || '%'
@@ -175,7 +179,7 @@ export async function retrieveRelevantChunks(
        )
      ORDER BY score DESC, n.updated_at DESC
      LIMIT $3`,
-    [userId, query, limit]
+    [userId, query, limit, meetingsOnly]
   );
 
   if (ftsRes.rows.length > 0) {

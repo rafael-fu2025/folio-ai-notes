@@ -15,7 +15,7 @@ interface DatabaseViewsProps {
 }
 
 const STATUSES = ['Inbox', 'In Progress', 'Review', 'Done'] as const;
-const NOTE_TYPES: NoteType[] = ['Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip'];
+const NOTE_TYPES: NoteType[] = ['Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip', 'Person', 'Book', 'Project'];
 
 export function DatabaseViews({
   notes,

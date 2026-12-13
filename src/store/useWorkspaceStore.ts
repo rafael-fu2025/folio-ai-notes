@@ -46,7 +46,7 @@ interface WorkspaceState {
   editorMode: 'write' | 'split' | 'read';
   darkMode: boolean;
   aiMessages: AiChatMessage[];
-  aiScope: 'note' | 'all';
+  aiScope: 'note' | 'meetings' | 'all';
   enhanceDraft: EnhanceBlock[] | null;
   proposals: ActionProposal[];
 
@@ -61,7 +61,7 @@ interface WorkspaceState {
   setSortBy: (s: 'updated' | 'created' | 'title') => void;
   setEditorMode: (m: 'write' | 'split' | 'read') => void;
   toggleDarkMode: () => void;
-  setAiScope: (scope: 'note' | 'all') => void;
+  setAiScope: (scope: 'note' | 'meetings' | 'all') => void;
 
   saveAiConfig: (cfg: AiConfig) => Promise<boolean>;
   addRecipe: (name: string, prompt: string) => Promise<boolean>;
@@ -127,6 +127,7 @@ async function patchNoteOnServer(id: string, patch: Partial<Note>): Promise<bool
       properties: patch.properties,
       pinned: patch.pinned,
       archived: patch.archived,
+      isPrivate: patch.isPrivate,
     }),
   });
   return res.ok;
@@ -332,7 +333,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((s) => ({
         notes: [note, ...s.notes],
         activeNoteId: note.id,
-        view: ['tasks', 'graph', 'archive', 'calendar', 'database'].includes(s.view)
+        view: ['tasks', 'graph', 'archive', 'calendar', 'database', 'whiteboard', 'study'].includes(s.view)
           ? 'all'
           : s.view,
         enhanceDraft: null,

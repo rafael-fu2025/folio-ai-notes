@@ -23,7 +23,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { AiConfig, AuthUser, EMPTY_AI_CONFIG, UserRole } from '@/lib/types';
+import { AiConfig, AuthUser, EMPTY_AI_CONFIG, UserRole, WorkspaceTier } from '@/lib/types';
 import { CustomSelect, SelectOption } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
@@ -44,6 +44,7 @@ interface AdminUserRow {
   email: string;
   name: string;
   role: UserRole;
+  tier?: WorkspaceTier;
   noteCount: number;
   createdAt: number;
 }
@@ -114,6 +115,7 @@ export function AdminConsole() {
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<'member' | 'admin'>('member');
+  const [newTier, setNewTier] = useState<WorkspaceTier>('personal');
   const [creatingUser, setCreatingUser] = useState(false);
   const [pendingDeleteUser, setPendingDeleteUser] = useState<AdminUserRow | null>(null);
 
@@ -339,6 +341,7 @@ export function AdminConsole() {
           email: newEmail,
           password: newPassword,
           role: newRole,
+          tier: newTier,
         }),
       });
       const data = (await res.json()) as { user?: AdminUserRow; error?: string };
@@ -349,6 +352,7 @@ export function AdminConsole() {
         setNewEmail('');
         setNewPassword('');
         setNewRole('member');
+        setNewTier('personal');
         showToast(`Created account for ${data.user.email}`);
       } else {
         showToast(data.error || 'Could not create user.');
@@ -378,6 +382,27 @@ export function AdminConsole() {
       }
     } catch {
       showToast('Network error while updating role.');
+    }
+  };
+
+  const handleTierChange = async (userId: string, tier: WorkspaceTier) => {
+    try {
+      const res = await fetch(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier }),
+      });
+      const data = (await res.json()) as { user?: { tier?: WorkspaceTier }; error?: string };
+      if (res.ok && data.user) {
+        setUsers((prev) =>
+          prev.map((u) => (u.id === userId ? { ...u, tier: data.user!.tier ?? tier } : u))
+        );
+        showToast('Updated workspace tier.');
+      } else {
+        showToast(data.error || 'Could not update tier.');
+      }
+    } catch {
+      showToast('Network error while updating tier.');
     }
   };
 
@@ -1013,7 +1038,7 @@ export function AdminConsole() {
                   <UserPlus className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />
                   <span>Add Account</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   <input
                     type="text"
                     required
@@ -1039,17 +1064,31 @@ export function AdminConsole() {
                     placeholder="Password (min 6 chars)"
                     className="h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
                   />
+                  <div>
+                    <CustomSelect
+                      value={newRole}
+                      onChange={(v) => setNewRole(v as 'member' | 'admin')}
+                      size="sm"
+                      fullWidth
+                      ariaLabel="Account role"
+                      options={[
+                        { value: 'member', label: 'Member' },
+                        { value: 'admin', label: 'Admin' },
+                      ]}
+                    />
+                  </div>
                   <div className="flex items-center gap-2">
                     <div className="flex-1">
                       <CustomSelect
-                        value={newRole}
-                        onChange={(v) => setNewRole(v as 'member' | 'admin')}
+                        value={newTier}
+                        onChange={(v) => setNewTier(v as WorkspaceTier)}
                         size="sm"
                         fullWidth
-                        ariaLabel="Account role"
+                        ariaLabel="Workspace tier"
                         options={[
-                          { value: 'member', label: 'Member' },
-                          { value: 'admin', label: 'Admin' },
+                          { value: 'personal', label: 'Personal' },
+                          { value: 'pro', label: 'Expanded' },
+                          { value: 'team', label: 'Team' },
                         ]}
                       />
                     </div>
@@ -1074,8 +1113,9 @@ export function AdminConsole() {
                   <thead>
                     <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50 dark:bg-ink-950/70 text-[10px] uppercase tracking-wider text-ink-500">
                       <th className="py-2.5 px-3.5 font-semibold">Account</th>
-                      <th className="py-2.5 px-3 font-semibold w-36">Role</th>
-                      <th className="py-2.5 px-3 font-semibold w-24 text-right">Notes</th>
+                      <th className="py-2.5 px-3 font-semibold w-32">Role</th>
+                      <th className="py-2.5 px-3 font-semibold w-32">Tier</th>
+                      <th className="py-2.5 px-3 font-semibold w-20 text-right">Notes</th>
                       <th className="py-2.5 px-3 font-semibold w-32">Joined</th>
                       <th className="py-2.5 px-3.5 font-semibold w-16 text-right">Action</th>
                     </tr>
@@ -1083,7 +1123,7 @@ export function AdminConsole() {
                   <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800">
                     {users.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-10 text-center text-ink-400">
+                        <td colSpan={6} className="py-10 text-center text-ink-400">
                           No registered accounts yet. The first account you register becomes the Owner.
                         </td>
                       </tr>
@@ -1113,6 +1153,20 @@ export function AdminConsole() {
                                 ]}
                               />
                             )}
+                          </td>
+                          <td className="py-2 px-3">
+                            <CustomSelect
+                              value={u.tier || 'personal'}
+                              onChange={(val) => handleTierChange(u.id, val as WorkspaceTier)}
+                              size="sm"
+                              fullWidth
+                              ariaLabel={`Tier for ${u.email}`}
+                              options={[
+                                { value: 'personal', label: 'Personal' },
+                                { value: 'pro', label: 'Expanded' },
+                                { value: 'team', label: 'Team' },
+                              ]}
+                            />
                           </td>
                           <td className="py-2.5 px-3 text-right tabular-nums text-ink-600 dark:text-paper-300">
                             {u.noteCount}

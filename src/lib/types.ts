@@ -1,4 +1,4 @@
-export type NoteType = 'Note' | 'Meeting' | 'Spec' | 'Research' | 'Daily' | 'Web Clip';
+export type NoteType = 'Note' | 'Meeting' | 'Spec' | 'Research' | 'Daily' | 'Web Clip' | 'Person' | 'Book' | 'Project';
 
 export type WorkspaceView =
   | 'daily'
@@ -9,16 +9,25 @@ export type WorkspaceView =
   | 'tasks'
   | 'transcripts'
   | 'graph'
+  | 'whiteboard'
+  | 'study'
+  | 'smart:recent'
+  | 'smart:meetings'
+  | 'smart:tasks'
+  | 'smart:clips'
+  | 'smart:private'
   | 'archive'
   | `folder:${string}`;
 
 export type UserRole = 'owner' | 'admin' | 'member';
+export type WorkspaceTier = 'personal' | 'pro' | 'team';
 
 export interface AuthUser {
   id: string;
   email: string;
   name: string;
   role: UserRole;
+  tier?: WorkspaceTier;
   isAdmin: boolean;
   isDefaultLocal?: boolean;
 }
@@ -55,6 +64,8 @@ export interface Note {
   tags: string[];
   pinned: boolean;
   archived: boolean;
+  isPrivate?: boolean;
+  shareToken?: string | null;
   hasTranscript: boolean;
   hasAudio?: boolean;
   transcript: TranscriptSegment[];
@@ -141,4 +152,15 @@ export interface ActionProposal {
   payload: string;
   status: 'pending' | 'approved' | 'dismissed';
   createdAt?: number;
+}
+
+export interface Flashcard {
+  id: string;
+  noteId: string | null;
+  front: string;
+  back: string;
+  easeFactor: number;
+  intervalDays: number;
+  nextReviewAt: number;
+  createdAt: number;
 }

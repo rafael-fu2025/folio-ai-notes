@@ -20,6 +20,7 @@ export async function PATCH(
       properties?: Record<string, string>;
       pinned?: boolean;
       archived?: boolean;
+      isPrivate?: boolean;
     };
 
     const updated = await withTransaction(async (client) => {
@@ -60,6 +61,10 @@ export async function PATCH(
         sets.push(`is_archived = $${idx++}`);
         params.push(body.archived);
       }
+      if (body.isPrivate !== undefined) {
+        sets.push(`is_private = $${idx++}`);
+        params.push(Boolean(body.isPrivate));
+      }
 
       sets.push(`updated_at = now()`);
       params.push(noteId, userId);
@@ -75,7 +80,9 @@ export async function PATCH(
         return null;
       }
 
-      if (body.content !== undefined) {
+      if (body.isPrivate === true) {
+        await client.query(`DELETE FROM note_chunks WHERE note_id = $1 AND user_id = $2`, [noteId, userId]);
+      } else if (body.content !== undefined || body.isPrivate === false) {
         await syncNoteDerivedTables(client, noteId, res.rows[0].content_md, undefined, userId);
       }
 

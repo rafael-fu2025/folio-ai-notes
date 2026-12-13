@@ -11,6 +11,9 @@ import {
   ArrowUpDown,
   AudioLines,
   Bold,
+  BookMarked,
+  Briefcase,
+  Clock,
   BookOpen,
   Calendar,
   CalendarDays,
@@ -30,13 +33,17 @@ import {
   Folder,
   FolderPlus,
   GitFork,
+  GraduationCap,
   Heading2,
+  LayoutGrid,
   Italic,
   Link2,
   ListTodo,
   Globe,
   History,
   Loader2,
+  Lock,
+  Mail,
   Maximize2,
   Mic,
   Minimize2,
@@ -48,13 +55,16 @@ import {
   Redo2,
   RefreshCw,
   Search,
+  Send,
   Settings,
+  Share2,
   Shield,
   Sparkles,
   Square,
   Sun,
   Trash2,
   Undo2,
+  Unlock,
   Upload,
   User,
   Users,
@@ -73,7 +83,7 @@ import { ActionProposal, AiCitation, EnhanceBlock, NoteType, TranscriptSegment }
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
 import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspace/EditorToolbar';
-import { useLiveTranscription } from '@/lib/useLiveTranscription';
+import { SPEECH_LANGUAGES, useLiveTranscription } from '@/lib/useLiveTranscription';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -82,6 +92,8 @@ import { Tooltip } from '@/components/ui/Tooltip';
 import { CardSkeleton, WorkspaceSkeleton } from '@/components/workspace/WorkspaceSkeleton';
 import { CalendarView } from '@/components/workspace/CalendarView';
 import { DatabaseViews } from '@/components/workspace/DatabaseViews';
+import { WhiteboardView } from '@/components/workspace/WhiteboardView';
+import { StudyView } from '@/components/workspace/StudyView';
 import { AccountModal, ImportExportModal, WebClipModal } from '@/components/workspace/WorkspaceModals';
 
 const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
@@ -106,8 +118,10 @@ export function FolioWorkspace() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiBusyAction, setAiBusyAction] = useState<QuickAiAction | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
+  const [briefLayout, setBriefLayout] = useState<'hybrid' | 'checkin' | 'lecture' | 'interview' | 'executive'>('hybrid');
   const [briefBullets, setBriefBullets] = useState<string[]>([]);
   const [briefError, setBriefError] = useState<string | null>(null);
+  const [transcriptSearch, setTranscriptSearch] = useState('');
   const [recipeLoadingId, setRecipeLoadingId] = useState<string | null>(null);
   const [proposalLoading, setProposalLoading] = useState(false);
   const [transcriptUploading, setTranscriptUploading] = useState(false);
@@ -253,6 +267,9 @@ export function FolioWorkspace() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        void handleCreateFlashcardFromSelection();
       } else if (e.key === 'Escape') {
         setPaletteOpen(false);
         setSettingsOpen(false);
@@ -287,6 +304,11 @@ export function FolioWorkspace() {
       if (store.view === 'pinned') return n.pinned;
       if (store.view === 'transcripts') return n.hasTranscript || n.transcript.length > 0;
       if (store.view === 'daily') return n.type === 'Daily';
+      if (store.view === 'smart:recent') return Date.now() - n.updatedAt <= 7 * 86400 * 1000;
+      if (store.view === 'smart:meetings') return n.type === 'Meeting' || n.hasTranscript || n.transcript.length > 0;
+      if (store.view === 'smart:tasks') return extractTasks(n.content).some((t) => !t.done);
+      if (store.view === 'smart:clips') return n.type === 'Web Clip';
+      if (store.view === 'smart:private') return Boolean(n.isPrivate);
       if (store.view.startsWith('folder:')) return n.folder === store.view.slice(7);
       return true;
     });
@@ -357,6 +379,38 @@ export function FolioWorkspace() {
             .find((line) => line.toLowerCase().includes(`[[${targetLower}]]`)) || '';
         return { note: n, snippet: matchLine.trim().slice(0, 140) };
       });
+  }, [activeNotes, activeNote]);
+
+  const relatedNotes = useMemo(() => {
+    if (!activeNote || activeNote.isPrivate) return [];
+    const activeTags = new Set(activeNote.tags.map((t) => t.toLowerCase()));
+    const activeWords = new Set(
+      `${activeNote.title} ${activeNote.content.slice(0, 400)}`
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4)
+    );
+    const activeLinks = new Set(extractWikiLinks(activeNote.content).map((l) => l.toLowerCase()));
+    return activeNotes
+      .filter((n) => n.id !== activeNote.id && !n.isPrivate)
+      .map((n) => {
+        let score = 0;
+        for (const t of n.tags) if (activeTags.has(t.toLowerCase())) score += 3;
+        if (activeLinks.has(n.title.toLowerCase())) score += 4;
+        const words = `${n.title} ${n.content.slice(0, 300)}`
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 4);
+        const matched = new Set<string>();
+        for (const w of words) if (activeWords.has(w) && !matched.has(w)) {
+          matched.add(w);
+          score += 1;
+        }
+        return { note: n, score };
+      })
+      .filter((x) => x.score >= 3)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4);
   }, [activeNotes, activeNote]);
 
   const unlinkedMentions = useMemo(() => {
@@ -630,15 +684,84 @@ export function FolioWorkspace() {
     });
   };
 
-  const handleQuickAiAction = async (action: QuickAiAction) => {
+  const handleCreateFlashcardFromSelection = async () => {
+    const note = store.notes.find((n) => n.id === store.activeNoteId);
+    if (!note) return;
+    const el = editorRef.current;
+    let snippet = '';
+    if (el && el.selectionEnd > el.selectionStart) {
+      snippet = note.content.slice(el.selectionStart, el.selectionEnd).trim();
+    } else if (el) {
+      const pos = el.selectionStart;
+      const lineStart = note.content.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+      const lineEndIdx = note.content.indexOf('\n', pos);
+      snippet = note.content.slice(lineStart, lineEndIdx === -1 ? note.content.length : lineEndIdx).trim();
+    }
+    const clean = snippet.replace(/^[-*]\s+(\[[ xX]\]\s+)?/, '').trim();
+    if (!clean) {
+      showToast('Select text or place cursor on a bullet line first');
+      return;
+    }
+    const parts = clean.split(/\s*(?:[:—–]|->|::)\s*/);
+    const front = parts.length >= 2 ? parts[0].trim() : `Key concept from "${note.title || 'Untitled'}"`;
+    const back = parts.length >= 2 ? parts.slice(1).join(' — ').trim() : clean;
+    try {
+      const res = await fetch('/api/flashcards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ noteId: note.id, front, back }),
+      });
+      if (res.ok) {
+        showToast('Flashcard added to Study Mode');
+      } else {
+        showToast('Could not create flashcard');
+      }
+    } catch {
+      showToast('Network error creating flashcard');
+    }
+  };
+
+  const handleShareNote = async (revoke = false) => {
+    if (!activeNote) return;
+    try {
+      const res = await fetch(`/api/notes/${activeNote.id}/share`, {
+        method: revoke ? 'DELETE' : 'POST',
+      });
+      const data = (await res.json()) as { token?: string; error?: string };
+      if (!res.ok) {
+        showToast(data.error || 'Could not update share link');
+        return;
+      }
+      if (revoke) {
+        store.updateNote(activeNote.id, { shareToken: null }, false);
+        showToast('Public share link revoked');
+      } else if (data.token) {
+        store.updateNote(activeNote.id, { shareToken: data.token }, false);
+        const shareUrl = `${window.location.origin}/share/${data.token}`;
+        await navigator.clipboard?.writeText(shareUrl).catch(() => {});
+        showToast('Public summary link copied to clipboard');
+      }
+    } catch {
+      showToast('Network error updating share link');
+    }
+  };
+
+  const handleQuickAiAction = async (
+    action: QuickAiAction,
+    opts?: { targetLanguage?: string; customPrompt?: string; label?: string }
+  ) => {
     if (!activeNote || aiBusyAction) return;
+    if (activeNote.isPrivate) {
+      showToast('This note is locked from AI. Unlock it in the header to run AI tools.');
+      return;
+    }
     setAiBusyAction(action);
     try {
       if (action === 'enhance') {
         const res = await fetch('/api/ai/enhance', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ note: activeNote, aiConfig: store.aiConfig }),
+          body: JSON.stringify({ note: activeNote, layout: briefLayout, aiConfig: store.aiConfig }),
         });
         const data = (await res.json()) as { blocks?: EnhanceBlock[]; error?: string };
         if (!res.ok || !data.blocks) {
@@ -662,6 +785,8 @@ export function FolioWorkspace() {
           mode: action,
           note: activeNote,
           selectedText,
+          targetLanguage: opts?.targetLanguage,
+          customPrompt: opts?.customPrompt,
           aiConfig: store.aiConfig,
         }),
       });
@@ -675,12 +800,12 @@ export function FolioWorkspace() {
         showToast(data.error || `${action} failed — ask your admin to check AI settings`);
       } else if (data.replaceSelection && data.text && el) {
         pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
-        await store.saveSnapshot(activeNote.id, 'Before tightening selection');
+        await store.saveSnapshot(activeNote.id, `Before ${opts?.label || action}`);
         const s = el.selectionStart;
         const e = el.selectionEnd;
         const updated = `${activeNote.content.slice(0, s)}${data.text}${activeNote.content.slice(e)}`;
         store.updateNote(activeNote.id, { content: updated }, true);
-        showToast('Tightened selected text', () => handleUndo());
+        showToast(opts?.label || 'Updated selected text', () => handleUndo());
       } else {
         store.setEnhanceDraft(data.blocks);
       }
@@ -708,7 +833,14 @@ export function FolioWorkspace() {
     chatAbortRef.current = controller;
 
     try {
-      const scopeNotes = store.aiScope === 'note' ? (activeNote ? [activeNote] : []) : activeNotes;
+      const scopeNotes =
+        store.aiScope === 'note'
+          ? activeNote
+            ? [activeNote]
+            : []
+          : store.aiScope === 'meetings'
+          ? activeNotes.filter((n) => !n.isPrivate && (n.type === 'Meeting' || n.hasTranscript || n.transcript.length > 0))
+          : activeNotes.filter((n) => !n.isPrivate);
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1062,6 +1194,8 @@ export function FolioWorkspace() {
               ['tasks', 'Action Items', CheckSquare, openTasksTotal],
               ['transcripts', 'Transcripts', Mic, activeNotes.filter((n) => n.hasTranscript || n.transcript.length > 0).length],
               ['graph', 'Knowledge Graph', GitFork, totalLinks],
+              ['whiteboard', 'Whiteboard', LayoutGrid, activeNotes.length],
+              ['study', 'Study Mode', GraduationCap, ''],
               ['archive', 'Archive', Archive, store.notes.filter((n) => n.archived).length],
             ] as const).map(([v, label, Icon, count]) => {
               const active = store.view === v && !store.activeTag;
@@ -1087,6 +1221,43 @@ export function FolioWorkspace() {
                 </button>
               );
             })}
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between px-2.5 mb-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">Smart Folders</span>
+            </div>
+            <div className="space-y-0.5">
+              {([
+                ['smart:recent', 'Recent (7d)', Clock, activeNotes.filter((n) => Date.now() - n.updatedAt <= 7 * 86400 * 1000).length],
+                ['smart:meetings', 'Meetings', Users, activeNotes.filter((n) => n.type === 'Meeting' || n.hasTranscript || n.transcript.length > 0).length],
+                ['smart:tasks', 'Has Open Tasks', ListTodo, activeNotes.filter((n) => extractTasks(n.content).some((t) => !t.done)).length],
+                ['smart:clips', 'Web Clips', Globe, activeNotes.filter((n) => n.type === 'Web Clip').length],
+                ['smart:private', 'Private / Locked', Lock, activeNotes.filter((n) => n.isPrivate).length],
+              ] as const).map(([v, label, Icon, count]) => {
+                const active = store.view === v && !store.activeTag;
+                return (
+                  <button
+                    key={v}
+                    onClick={() => {
+                      store.setView(v);
+                      setLeftDrawer(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 r-control text-xs font-medium ${
+                      active
+                        ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                        : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <span className="tabular-nums text-[11px] opacity-70">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div>
@@ -1511,7 +1682,7 @@ export function FolioWorkspace() {
                 <PanelLeft className="w-4 h-4" />
               </button>
             </Tooltip>
-            {activeNote && !['tasks', 'graph', 'calendar', 'database'].includes(store.view) && (
+            {activeNote && !['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
               <CustomSelect
                 value={activeNote.folder}
                 onChange={(v) => store.updateNote(activeNote.id, { folder: v }, true)}
@@ -1547,7 +1718,7 @@ export function FolioWorkspace() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            {activeNote && !['tasks', 'graph', 'calendar', 'database'].includes(store.view) && (
+            {activeNote && !['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
               <>
                 <div className="hidden sm:flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
                   {(['write', 'split', 'read'] as const).map((m) => (
@@ -1597,6 +1768,34 @@ export function FolioWorkspace() {
                     aria-label="Speaker transcript"
                   >
                     <AudioLines className="w-4 h-4" />
+                  </button>
+                </Tooltip>
+
+                <Tooltip
+                  label={
+                    activeNote.isPrivate
+                      ? 'Private lock ON (hidden from AI & search)'
+                      : 'Lock note from AI & search'
+                  }
+                >
+                  <button
+                    onClick={() => {
+                      const next = !activeNote.isPrivate;
+                      store.updateNote(activeNote.id, { isPrivate: next }, true);
+                      showToast(
+                        next
+                          ? 'Privacy lock enabled — hidden from AI & search'
+                          : 'Privacy lock removed'
+                      );
+                    }}
+                    className={`p-1.5 r-control transition-colors ${
+                      activeNote.isPrivate
+                        ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50'
+                        : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
+                    }`}
+                    aria-label={activeNote.isPrivate ? 'Unlock note' : 'Lock note from AI'}
+                  >
+                    {activeNote.isPrivate ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
                   </button>
                 </Tooltip>
 
@@ -1662,6 +1861,22 @@ export function FolioWorkspace() {
                       },
                     },
                     {
+                      id: 'share-link',
+                      label: activeNote.shareToken ? 'Copy Public Share Link' : 'Create Public Share Link',
+                      icon: <Share2 className="w-3.5 h-3.5" />,
+                      onClick: () => void handleShareNote(false),
+                    },
+                    ...(activeNote.shareToken
+                      ? [
+                          {
+                            id: 'revoke-share',
+                            label: 'Revoke Share Link',
+                            icon: <Lock className="w-3.5 h-3.5" />,
+                            onClick: () => void handleShareNote(true),
+                          },
+                        ]
+                      : []),
+                    {
                       id: 'export',
                       label: 'Export Markdown',
                       icon: <FileDown className="w-3.5 h-3.5" />,
@@ -1720,7 +1935,7 @@ export function FolioWorkspace() {
         </header>
 
         {/* ROW 2: EDITOR SHORTCUTS & QUICK AI TOOLBAR */}
-        {!['graph', 'tasks', 'calendar', 'database'].includes(store.view) && activeNote && (
+        {!['graph', 'tasks', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && activeNote && (
           <>
             <EditorToolbar
               canUndo={canUndo}
@@ -1730,8 +1945,10 @@ export function FolioWorkspace() {
               onUndo={handleUndo}
               onRedo={handleRedo}
               onFormat={applyFormat}
+              recipes={store.recipes}
               onAiAction={handleQuickAiAction}
               onUploadAttachment={() => attachmentInputRef.current?.click()}
+              onCreateFlashcard={() => void handleCreateFlashcardFromSelection()}
             />
             <input
               ref={attachmentInputRef}
@@ -1839,6 +2056,22 @@ export function FolioWorkspace() {
             }}
             onUpdateNote={store.updateNote}
             onCreateNote={store.createNote}
+          />
+        ) : store.view === 'whiteboard' ? (
+          <WhiteboardView
+            notes={store.notes}
+            onOpenNote={(id) => {
+              store.setView('all');
+              store.setActiveNoteId(id);
+            }}
+            onUpdateNote={store.updateNote}
+            onCreateNote={store.createNote}
+          />
+        ) : store.view === 'study' ? (
+          <StudyView
+            notes={store.notes}
+            activeNoteId={store.activeNoteId}
+            onToast={showToast}
           />
         ) : store.view === 'graph' ? (
           activeNotes.length === 0 ? (
@@ -1964,6 +2197,9 @@ export function FolioWorkspace() {
                     { value: 'Research', label: 'Research', icon: <BookOpen className="w-3.5 h-3.5" /> },
                     { value: 'Daily', label: 'Daily', icon: <CalendarDays className="w-3.5 h-3.5" /> },
                     { value: 'Web Clip', label: 'Web Clip', icon: <Globe className="w-3.5 h-3.5" /> },
+                    { value: 'Person', label: 'Person', icon: <User className="w-3.5 h-3.5" /> },
+                    { value: 'Book', label: 'Book', icon: <BookMarked className="w-3.5 h-3.5" /> },
+                    { value: 'Project', label: 'Project', icon: <Briefcase className="w-3.5 h-3.5" /> },
                   ]}
                 />
               </div>
@@ -2391,6 +2627,64 @@ export function FolioWorkspace() {
                     <button onClick={() => setTranscriptOpen(false)}><X className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
+                <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-900/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <CustomSelect
+                      value={transcription.language}
+                      onChange={transcription.setLanguage}
+                      size="sm"
+                      ariaLabel="Spoken language"
+                      options={SPEECH_LANGUAGES}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => transcription.setStripFillers(!transcription.stripFillers)}
+                      className={`h-6 px-2 r-tag border transition-colors ${
+                        transcription.stripFillers
+                          ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/30 font-medium'
+                          : 'bg-white dark:bg-ink-950 text-ink-500 border-paper-300 dark:border-ink-700'
+                      }`}
+                    >
+                      Strip fillers
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => transcription.setNoiseCleanup(!transcription.noiseCleanup)}
+                      className={`h-6 px-2 r-tag border transition-colors ${
+                        transcription.noiseCleanup
+                          ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/30 font-medium'
+                          : 'bg-white dark:bg-ink-950 text-ink-500 border-paper-300 dark:border-ink-700'
+                      }`}
+                    >
+                      Noise cleanup
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative">
+                      <Search className="w-3 h-3 text-ink-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        value={transcriptSearch}
+                        onChange={(e) => setTranscriptSearch(e.target.value)}
+                        placeholder="Search transcript..."
+                        className="w-36 h-6 pl-6 pr-2 r-control bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-[11px] focus:outline-none focus:border-accent-600"
+                      />
+                    </div>
+                    {activeNote.transcript.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssistantOpen(true);
+                          setAiTab('brief');
+                          void handleGenerateBrief();
+                        }}
+                        className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Summarize</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
                 {activeNote.hasAudio && (
                   <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-white/80 dark:bg-ink-950/60 flex items-center gap-2">
                     <audio
@@ -2405,7 +2699,16 @@ export function FolioWorkspace() {
                   {activeNote.transcript.length === 0 ? (
                     <div className="text-ink-400">No transcript yet. Click Transcribe to record mic or meeting tab audio, upload a file, or type a line below.</div>
                   ) : (
-                    activeNote.transcript.map((seg, i) => (
+                    activeNote.transcript
+                      .filter((seg) => {
+                        const q = transcriptSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          seg.text.toLowerCase().includes(q) ||
+                          seg.speaker.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((seg, i) => (
                       <div key={seg.id || i} className="p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
                         <div className="flex items-center gap-2">
                           {seg.id && editingSpeakerId === seg.id ? (
@@ -2459,7 +2762,21 @@ export function FolioWorkspace() {
                             {seg.time}
                           </button>
                         </div>
-                        <p className="text-ink-600 dark:text-ink-300 mt-0.5">{seg.text}</p>
+                        <p
+                          onClick={() => {
+                            if (audioPlayerRef.current && typeof seg.startMs === 'number') {
+                              audioPlayerRef.current.currentTime = seg.startMs / 1000;
+                              void audioPlayerRef.current.play().catch(() => {});
+                            }
+                          }}
+                          className={`text-ink-600 dark:text-ink-300 mt-0.5 ${
+                            activeNote.hasAudio && typeof seg.startMs === 'number'
+                              ? 'cursor-pointer hover:text-ink-950 dark:hover:text-paper-50'
+                              : ''
+                          }`}
+                        >
+                          {seg.text}
+                        </p>
                       </div>
                     ))
                   )}
@@ -2580,13 +2897,13 @@ export function FolioWorkspace() {
             <div className="px-3.5 py-2 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between text-[11px]">
               <span className="text-ink-500">Context scope</span>
               <div className="flex gap-1">
-                {(['note', 'all'] as const).map((sc) => (
+                {(['note', 'meetings', 'all'] as const).map((sc) => (
                   <button
                     key={sc}
                     onClick={() => store.setAiScope(sc)}
                     className={`px-2 py-0.5 r-tag font-medium ${store.aiScope === sc ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950' : 'text-ink-500'}`}
                   >
-                    {sc === 'note' ? 'This Note' : 'All Notes'}
+                    {sc === 'note' ? 'Note' : sc === 'meetings' ? 'Meetings' : 'All'}
                   </button>
                 ))}
               </div>
@@ -2707,7 +3024,7 @@ export function FolioWorkspace() {
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
             <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="font-semibold">Key Takeaways</span>
+                <span className="font-semibold">Summary Brief</span>
                 <button
                   onClick={handleGenerateBrief}
                   disabled={!activeNote || briefLoading}
@@ -2717,6 +3034,28 @@ export function FolioWorkspace() {
                   {briefLoading && <Loader2 className="w-3 h-3 animate-spin" />}
                   <span>{briefLoading ? 'Generating' : 'Generate'}</span>
                 </button>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {([
+                  ['hybrid', 'Hybrid'],
+                  ['checkin', 'Check-in'],
+                  ['lecture', 'Lecture'],
+                  ['interview', 'Interview'],
+                  ['executive', 'Executive'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setBriefLayout(key)}
+                    className={`px-2 py-0.5 r-tag text-[10px] font-medium border transition-colors ${
+                      briefLayout === key
+                        ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/30'
+                        : 'bg-paper-50 dark:bg-ink-900 text-ink-500 border-paper-200 dark:border-ink-800 hover:text-ink-900 dark:hover:text-paper-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               {briefError && <p className="text-[11px] text-amber-700 dark:text-amber-300">{briefError}</p>}
               {briefLoading ? (
@@ -2813,21 +3152,43 @@ export function FolioWorkspace() {
                   </div>
                   <div className="font-semibold">{p.title}</div>
                   <pre className="p-2 r-control bg-paper-50 dark:bg-ink-900 text-[11px] whitespace-pre-wrap font-sans">{p.payload}</pre>
-                  {p.status === 'pending' && (
-                    <div className="flex justify-end gap-1.5">
-                      <button onClick={() => store.dismissProposal(p.id)} className="h-6 px-2 r-control text-[11px] text-ink-500">Dismiss</button>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                    <div className="flex items-center gap-1">
                       <button
-                        onClick={async () => {
-                          await store.approveProposal(p.id);
-                          navigator.clipboard?.writeText(`${p.title}\n${p.payload}`);
-                          showToast(`Approved ${p.target} proposal`);
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(`*${p.title}*\n${p.payload}`);
+                          showToast('Formatted & copied for Slack/Chat');
                         }}
-                        className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
+                        className="h-6 px-2 r-control border border-paper-200 dark:border-ink-800 text-[10px] text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
                       >
-                        Approve &amp; Copy
+                        <Send className="w-2.5 h-2.5" />
+                        <span>Slack</span>
                       </button>
+                      <a
+                        href={`mailto:?subject=${encodeURIComponent(p.title)}&body=${encodeURIComponent(p.payload)}`}
+                        className="h-6 px-2 r-control border border-paper-200 dark:border-ink-800 text-[10px] text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
+                      >
+                        <Mail className="w-2.5 h-2.5" />
+                        <span>Email</span>
+                      </a>
                     </div>
-                  )}
+                    {p.status === 'pending' && (
+                      <div className="flex items-center gap-1.5">
+                        <button onClick={() => store.dismissProposal(p.id)} className="h-6 px-2 r-control text-[11px] text-ink-500">Dismiss</button>
+                        <button
+                          onClick={async () => {
+                            await store.approveProposal(p.id);
+                            navigator.clipboard?.writeText(`${p.title}\n${p.payload}`);
+                            showToast(`Approved ${p.target} proposal`);
+                          }}
+                          className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
+                        >
+                          Approve
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))
             )}
@@ -2859,12 +3220,38 @@ export function FolioWorkspace() {
                   <button
                     key={n.id}
                     onClick={() => store.setActiveNoteId(n.id)}
-                    className="w-full text-left p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600-600/40"
+                    className="w-full text-left p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600/40"
                   >
                     <div className="font-medium truncate">{n.title}</div>
                     {snippet && (
                       <div className="text-[11px] text-ink-500 mt-0.5 line-clamp-2">{snippet}</div>
                     )}
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className="border-t border-paper-200 dark:border-ink-800 pt-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 mb-2">
+                Related Notes ({relatedNotes.length})
+              </div>
+              {relatedNotes.length === 0 ? (
+                <div className="text-ink-400">Write more or add tags to resurface related notes.</div>
+              ) : (
+                relatedNotes.map(({ note: n }) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => store.setActiveNoteId(n.id)}
+                    className="w-full text-left p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600/40"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium truncate">{n.title || 'Untitled'}</span>
+                      <span className="text-[10px] text-ink-400 shrink-0">{n.type}</span>
+                    </div>
+                    <div className="text-[11px] text-ink-500 mt-0.5 line-clamp-2">
+                      {n.content.replace(/[#*_`>-]/g, '').trim().slice(0, 100) || 'Empty note'}
+                    </div>
                   </button>
                 ))
               )}
@@ -3207,6 +3594,7 @@ export function FolioWorkspace() {
         activeNoteId={activeNote?.id || null}
         onClose={() => setImportExportOpen(false)}
         onImport={store.importFiles}
+        onMediaImported={store.hydrate}
         onToast={showToast}
       />
 

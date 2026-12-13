@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { normalizeRole, requireAdminUser } from '@/lib/auth';
+import { normalizeTier } from '@/lib/tiers';
 
 export async function PATCH(
   req: Request,
@@ -14,11 +15,11 @@ export async function PATCH(
 
     await ensureDatabaseReady();
     const targetId = context.params.id;
-    const body = (await req.json()) as { role?: 'admin' | 'member'; name?: string };
+    const body = (await req.json()) as { role?: 'admin' | 'member'; tier?: 'personal' | 'pro' | 'team'; name?: string };
     const pool = getPool();
 
-    const found = await pool.query<{ id: string; email: string; name: string; role: string }>(
-      `SELECT id, email, name, role FROM users WHERE id = $1`,
+    const found = await pool.query<{ id: string; email: string; name: string; role: string; tier: string }>(
+      `SELECT id, email, name, role, tier FROM users WHERE id = $1`,
       [targetId]
     );
     const target = found.rows[0];
@@ -36,10 +37,11 @@ export async function PATCH(
 
     const nextRole = body.role === 'admin' || body.role === 'member' ? body.role : target.role;
     const nextName = body.name?.trim() ? body.name.trim() : target.name;
+    const nextTier = body.tier ? normalizeTier(body.tier) : normalizeTier(target.tier);
 
-    const updated = await pool.query<{ id: string; email: string; name: string; role: string }>(
-      `UPDATE users SET role = $1, name = $2 WHERE id = $3 RETURNING id, email, name, role`,
-      [nextRole, nextName, targetId]
+    const updated = await pool.query<{ id: string; email: string; name: string; role: string; tier: string }>(
+      `UPDATE users SET role = $1, name = $2, tier = $3 WHERE id = $4 RETURNING id, email, name, role, tier`,
+      [nextRole, nextName, nextTier, targetId]
     );
 
     const u = updated.rows[0];
@@ -49,6 +51,7 @@ export async function PATCH(
         email: u.email,
         name: u.name,
         role: normalizeRole(u.role, u.email),
+        tier: normalizeTier(u.tier),
       },
     });
   } catch (err) {

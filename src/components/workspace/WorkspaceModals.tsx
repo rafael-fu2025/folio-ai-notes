@@ -5,7 +5,9 @@ import {
   Archive,
   Download,
   FileText,
+  Film,
   Globe,
+  Image as ImageIcon,
   Loader2,
   LogIn,
   LogOut,
@@ -136,6 +138,7 @@ interface ImportExportModalProps {
   onImport: (
     files: Array<{ name: string; content: string }>
   ) => Promise<{ ok: boolean; count: number; error?: string }>;
+  onMediaImported?: () => Promise<void> | void;
   onToast: (msg: string) => void;
 }
 
@@ -144,10 +147,15 @@ export function ImportExportModal({
   activeNoteId,
   onClose,
   onImport,
+  onMediaImported,
   onToast,
 }: ImportExportModalProps) {
   const [importing, setImporting] = useState(false);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [videoUrl, setVideoUrl] = useState('');
+  const [videoBusy, setVideoBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
 
@@ -172,6 +180,56 @@ export function ImportExportModal({
     } finally {
       setImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleImageOcr = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setOcrBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/media/import', { method: 'POST', body: fd });
+      const data = (await res.json()) as { note?: { title: string }; error?: string };
+      if (!res.ok) {
+        onToast(data.error || 'Could not read text from image.');
+      } else {
+        onToast(`Imported text from "${file.name}"`);
+        await onMediaImported?.();
+        onClose();
+      }
+    } catch {
+      onToast('Network error while scanning image.');
+    } finally {
+      setOcrBusy(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  };
+
+  const handleVideoImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!videoUrl.trim() || videoBusy) return;
+    setVideoBusy(true);
+    try {
+      const res = await fetch('/api/media/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: videoUrl.trim() }),
+      });
+      const data = (await res.json()) as { note?: { title: string }; error?: string };
+      if (!res.ok) {
+        onToast(data.error || 'Could not import video link.');
+      } else {
+        onToast(`Imported video "${data.note?.title || 'Media Note'}"`);
+        setVideoUrl('');
+        await onMediaImported?.();
+        onClose();
+      }
+    } catch {
+      onToast('Network error while importing video.');
+    } finally {
+      setVideoBusy(false);
     }
   };
 
@@ -226,6 +284,49 @@ export function ImportExportModal({
             )}
             Choose .md, .txt, or .json Files
           </button>
+        </div>
+
+        <div className="space-y-2.5 pt-3 border-t border-paper-200 dark:border-ink-800">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
+            Scan Photo / Import Video Link
+          </div>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleImageOcr}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={ocrBusy}
+            onClick={() => imageInputRef.current?.click()}
+            className="w-full h-9 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center justify-center gap-2"
+          >
+            {ocrBusy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ImageIcon className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-300" />
+            )}
+            <span>{ocrBusy ? 'Reading text from image…' : 'Scan Photo / Whiteboard / Receipt (OCR)'}</span>
+          </button>
+          <form onSubmit={handleVideoImport} className="flex items-center gap-2">
+            <input
+              type="url"
+              value={videoUrl}
+              onChange={(e) => setVideoUrl(e.target.value)}
+              placeholder="Paste YouTube or video URL..."
+              className="flex-1 h-8 px-2.5 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
+            />
+            <button
+              type="submit"
+              disabled={videoBusy || !videoUrl.trim()}
+              className="h-8 px-3 r-control text-xs bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+            >
+              {videoBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+              <span>Import</span>
+            </button>
+          </form>
         </div>
 
         <div className="space-y-2 pt-3 border-t border-paper-200 dark:border-ink-800">

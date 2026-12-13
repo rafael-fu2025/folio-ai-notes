@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { normalizeRole, requireAdminUser } from '@/lib/auth';
+import { normalizeTier } from '@/lib/tiers';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 
 export const dynamic = 'force-dynamic';
@@ -44,10 +45,11 @@ export async function GET() {
         email: string;
         name: string;
         role: string;
+        tier: string;
         created_at: Date;
         note_count: string;
       }>(`
-        SELECT u.id, u.email, u.name, u.role, u.created_at,
+        SELECT u.id, u.email, u.name, u.role, u.tier, u.created_at,
                (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id)::text AS note_count
         FROM users u
         ORDER BY u.created_at ASC
@@ -74,6 +76,7 @@ export async function GET() {
         email: u.email,
         name: u.name,
         role: normalizeRole(u.role, u.email),
+        tier: normalizeTier(u.tier),
         noteCount: Number(u.note_count || 0),
         createdAt: new Date(u.created_at).getTime(),
       })),

@@ -57,11 +57,13 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         tags: string[] | null;
         is_pinned: boolean;
         is_archived: boolean;
+        is_private: boolean;
+        share_token: string | null;
         created_at: Date;
         updated_at: Date;
       }>(
         `SELECT n.id, n.notebook_id, nb.name AS notebook_name, n.title, n.note_type, n.content_md,
-                n.properties, n.tags, n.is_pinned, n.is_archived, n.created_at, n.updated_at
+                n.properties, n.tags, n.is_pinned, n.is_archived, n.is_private, n.share_token, n.created_at, n.updated_at
          FROM notes n
          LEFT JOIN notebooks nb ON nb.id = n.notebook_id
          WHERE n.user_id = $1
@@ -194,6 +196,8 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
       tags: r.tags ?? [],
       pinned: r.is_pinned,
       archived: r.is_archived,
+      isPrivate: Boolean(r.is_private),
+      shareToken: r.share_token ?? null,
       hasTranscript: segs.length > 0,
       hasAudio: notesWithAudio.has(r.id),
       transcript: segs,
