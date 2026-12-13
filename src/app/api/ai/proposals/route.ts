@@ -1,3 +1,4 @@
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
 import { ActionProposal, AiConfig, Note } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
@@ -13,10 +14,11 @@ interface RawProposal {
 export async function POST(req: Request) {
   try {
     const userId = await getCurrentUserId();
-    const { note, aiConfig } = (await req.json()) as {
+    const { note } = (await req.json()) as {
       note: Note;
-      aiConfig: AiConfig;
+      aiConfig?: AiConfig;
     };
+    const aiConfig = await getAiConfigFromDb();
 
     const systemOverride =
       'You are Folio Action Planner. Read the note and return a JSON array of 1 to 3 concrete follow-up action proposals (such as a follow-up Email, Slack update, Calendar invite, or Linear/Jira ticket). Return ONLY valid JSON matching: [{"target":"Email|Slack|Calendar|Ticket","title":"Short title","payload":"Ready-to-send body or details"}]. No markdown fences or commentary.';

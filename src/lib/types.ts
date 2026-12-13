@@ -12,10 +12,14 @@ export type WorkspaceView =
   | 'archive'
   | `folder:${string}`;
 
+export type UserRole = 'owner' | 'admin' | 'member';
+
 export interface AuthUser {
   id: string;
   email: string;
   name: string;
+  role: UserRole;
+  isAdmin: boolean;
   isDefaultLocal?: boolean;
 }
 

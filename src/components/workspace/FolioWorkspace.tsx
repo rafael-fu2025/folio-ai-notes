@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -47,6 +49,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Shield,
   Sparkles,
   Square,
   Sun,
@@ -122,7 +125,7 @@ export function FolioWorkspace() {
   const [manualLine, setManualLine] = useState('');
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'ai' | 'recipes' | 'mcp' | 'privacy'>('ai');
+  const [settingsTab, setSettingsTab] = useState<'recipes' | 'mcp' | 'privacy'>('recipes');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -261,7 +264,7 @@ export function FolioWorkspace() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const openSettings = (tab: 'ai' | 'recipes' | 'mcp' | 'privacy' = 'ai') => {
+  const openSettings = (tab: 'recipes' | 'mcp' | 'privacy' = 'recipes') => {
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
@@ -639,7 +642,7 @@ export function FolioWorkspace() {
         });
         const data = (await res.json()) as { blocks?: EnhanceBlock[]; error?: string };
         if (!res.ok || !data.blocks) {
-          showToast(data.error || 'Enhance failed — check AI Settings');
+          showToast(data.error || 'Enhance failed — ask your admin to check AI settings');
         } else {
           store.setEnhanceDraft(data.blocks);
         }
@@ -669,7 +672,7 @@ export function FolioWorkspace() {
         error?: string;
       };
       if (!res.ok || !data.blocks) {
-        showToast(data.error || `${action} failed — check AI Settings`);
+        showToast(data.error || `${action} failed — ask your admin to check AI settings`);
       } else if (data.replaceSelection && data.text && el) {
         pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
         await store.saveSnapshot(activeNote.id, 'Before tightening selection');
@@ -848,7 +851,7 @@ export function FolioWorkspace() {
       });
       const data = (await res.json()) as { text?: string; error?: string };
       if (!res.ok || !data.text) {
-        showToast(data.error || 'Recipe failed — check AI Settings');
+        showToast(data.error || 'Recipe failed — ask your admin to check AI settings');
       } else {
         setRecipeOutput({ title: recipe.name, text: data.text });
       }
@@ -870,7 +873,7 @@ export function FolioWorkspace() {
       });
       const data = (await res.json()) as { proposals?: ActionProposal[]; error?: string };
       if (!res.ok || !data.proposals) {
-        showToast(data.error || 'Failed to draft proposals — check AI Settings');
+        showToast(data.error || 'Failed to draft proposals — ask your admin to check AI settings');
       } else {
         store.addProposals(data.proposals);
         showToast(`Drafted ${data.proposals.length} proposal(s)`);
@@ -1240,13 +1243,26 @@ export function FolioWorkspace() {
         </nav>
 
         <div className="p-2.5 border-t border-paper-200 dark:border-ink-800 flex items-center justify-between shrink-0">
-          <button
-            onClick={() => openSettings('ai')}
-            className="flex items-center gap-1.5 px-2 py-1.5 r-control text-xs font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-200 dark:hover:bg-ink-800"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>Settings</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => openSettings('recipes')}
+              className="flex items-center gap-1.5 px-2 py-1.5 r-control text-xs font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-200 dark:hover:bg-ink-800"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Settings</span>
+            </button>
+            {store.user?.isAdmin && (
+              <Tooltip label="Admin Console" side="top">
+                <Link
+                  href="/admin"
+                  className="p-1.5 r-control text-accent-600 dark:text-emerald-400 hover:bg-accent-50 dark:hover:bg-accent-900/40"
+                  aria-label="Open Admin Console"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                </Link>
+              </Tooltip>
+            )}
+          </div>
           <div className="flex items-center gap-0.5">
             <Tooltip label={store.darkMode ? 'Light mode' : 'Dark mode'} side="top">
               <button onClick={store.toggleDarkMode} className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800" aria-label="Toggle theme">
@@ -2489,13 +2505,15 @@ export function FolioWorkspace() {
                 <Plus className="w-3.5 h-3.5" />
                 <span>Create First Note</span>
               </button>
-              <button
-                onClick={() => openSettings('ai')}
-                className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-xs font-medium inline-flex items-center gap-1.5"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>AI Settings</span>
-              </button>
+              {store.user?.isAdmin && (
+                <Link
+                  href="/admin"
+                  className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-paper-100 dark:hover:bg-ink-800"
+                >
+                  <Shield className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />
+                  <span>Admin Console</span>
+                </Link>
+              )}
             </div>
           </div>
         )}
@@ -2515,13 +2533,19 @@ export function FolioWorkspace() {
           <div className="flex items-center gap-2 min-w-0">
             <Wand2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" />
             <span className="text-sm font-semibold truncate">AI Assistant</span>
-            <button
-              onClick={() => openSettings('ai')}
-              className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[100px]"
-              title={store.aiConfig.endpointUrl || 'Configure AI endpoint'}
-            >
-              {store.aiConfig.model || 'Set model'}
-            </button>
+            {store.user?.isAdmin ? (
+              <Link
+                href="/admin"
+                className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 hover:bg-paper-300 dark:hover:bg-ink-700 truncate max-w-[110px]"
+                title="Managed in Admin Console"
+              >
+                {store.aiConfig.model || 'Configure AI'}
+              </Link>
+            ) : (
+              <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[110px]">
+                {store.aiConfig.model || 'AI Ready'}
+              </span>
+            )}
           </div>
           <button
             onClick={() => {
@@ -2569,8 +2593,10 @@ export function FolioWorkspace() {
               {store.aiMessages.length === 0 ? (
                 <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3.5 text-ink-500 space-y-2">
                   <p>Ask anything about your notes—summarize meetings, pull out decisions, or search across your workspace.</p>
-                  <p className="text-[11px] font-mono text-ink-400 truncate">
-                    {store.aiConfig.endpointUrl || 'No endpoint configured'}
+                  <p className="text-[11px] text-ink-400 truncate">
+                    {store.aiConfig.endpointUrl
+                      ? `Model: ${store.aiConfig.model || 'Configured by admin'}`
+                      : 'AI has not been configured by the admin yet.'}
                   </p>
                 </div>
               ) : (
@@ -3043,10 +3069,23 @@ export function FolioWorkspace() {
           {
             id: 'cmd-settings',
             group: 'Action',
-            label: 'Open AI Settings',
-            hint: 'Models & search index',
-            run: () => openSettings('ai'),
+            label: 'Workspace Settings',
+            hint: 'Recipes, MCP & privacy',
+            run: () => openSettings('recipes'),
           },
+          ...(store.user?.isAdmin
+            ? [
+                {
+                  id: 'cmd-admin',
+                  group: 'Action',
+                  label: 'Open Admin Console',
+                  hint: 'Global AI & user management',
+                  run: () => {
+                    window.location.href = '/admin';
+                  },
+                },
+              ]
+            : []),
           {
             id: 'cmd-account',
             group: 'Action',

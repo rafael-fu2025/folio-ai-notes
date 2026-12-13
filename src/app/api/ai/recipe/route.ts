@@ -1,14 +1,16 @@
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
 import { AiConfig, AiRecipe, Note } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
 
 export async function POST(req: Request) {
   try {
-    const { recipe, note, aiConfig } = (await req.json()) as {
+    const { recipe, note } = (await req.json()) as {
       recipe: AiRecipe;
       note: Note;
-      aiConfig: AiConfig;
+      aiConfig?: AiConfig;
     };
+    const aiConfig = await getAiConfigFromDb();
 
     const transcriptBlock =
       note.transcript && note.transcript.length > 0

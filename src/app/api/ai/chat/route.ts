@@ -1,3 +1,4 @@
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
 import { AiConfig, Note } from '@/lib/types';
 import { ChatTurn, openOpenAICompatibleStream, requestOpenAICompatible } from '@/lib/ai/provider';
@@ -40,6 +41,7 @@ function extractCitations(text: string, sources: ContextSource[]) {
 export async function POST(req: Request) {
   try {
     const userId = await getCurrentUserId();
+    const globalAiConfig = await getAiConfigFromDb();
     const body = (await req.json()) as {
       question: string;
       scope: 'note' | 'all';
@@ -63,7 +65,7 @@ export async function POST(req: Request) {
 
     if (body.scope === 'all') {
       try {
-        const chunks = await retrieveRelevantChunks(userId, question, body.aiConfig, 8);
+        const chunks = await retrieveRelevantChunks(userId, question, globalAiConfig, 8);
         if (chunks.length > 0) {
           retrievalMode = 'rag';
           sources = chunks.map((c) => ({
@@ -104,7 +106,7 @@ export async function POST(req: Request) {
     // Streaming SSE response when requested
     if (body.stream) {
       const opened = await openOpenAICompatibleStream(
-        body.aiConfig,
+        globalAiConfig,
         question,
         contextText,
         undefined,
@@ -262,7 +264,7 @@ export async function POST(req: Request) {
 
     // Standard non-streaming JSON response
     const remote = await requestOpenAICompatible(
-      body.aiConfig,
+      globalAiConfig,
       question,
       contextText,
       undefined,

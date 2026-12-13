@@ -1,3 +1,4 @@
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
 import { AiConfig, EnhanceBlock, Note } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
@@ -27,12 +28,13 @@ const PROMPTS: Record<TransformMode, { system: string; user: string; heading: st
 
 export async function POST(req: Request) {
   try {
-    const { mode, note, selectedText, aiConfig } = (await req.json()) as {
+    const { mode, note, selectedText } = (await req.json()) as {
       mode: TransformMode;
       note: Note;
       selectedText?: string;
-      aiConfig: AiConfig;
+      aiConfig?: AiConfig;
     };
+    const aiConfig = await getAiConfigFromDb();
 
     const spec = PROMPTS[mode];
     if (!spec) {

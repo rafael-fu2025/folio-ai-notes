@@ -37,8 +37,10 @@ export async function ensureDatabaseReady(): Promise<void> {
             email         TEXT NOT NULL UNIQUE,
             name          TEXT NOT NULL,
             password_hash TEXT NOT NULL,
+            role          TEXT NOT NULL DEFAULT 'member',
             created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
           );
+          ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
           CREATE TABLE IF NOT EXISTS user_sessions (
             id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -183,6 +185,31 @@ export async function ensureDatabaseReady(): Promise<void> {
             payload     JSONB NOT NULL,
             status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'dismissed')),
             created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS system_ai_settings (
+            id            INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+            provider      TEXT NOT NULL DEFAULT 'local',
+            base_url      TEXT NOT NULL DEFAULT '',
+            model         TEXT NOT NULL DEFAULT 'llama3.2',
+            api_key_enc   TEXT,
+            temperature   REAL NOT NULL DEFAULT 0.3,
+            tone          TEXT NOT NULL DEFAULT 'concise',
+            system_prompt TEXT NOT NULL DEFAULT '',
+            updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, temperature, tone, system_prompt, updated_at)
+          SELECT 1, provider, base_url, model, api_key_enc, temperature, tone, system_prompt, updated_at
+          FROM ai_settings
+          ORDER BY updated_at DESC
+          LIMIT 1
+          ON CONFLICT (id) DO NOTHING;
+          UPDATE users
+          SET role = 'owner'
+          WHERE id = (
+            SELECT id FROM users ORDER BY created_at ASC LIMIT 1
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM users WHERE role IN ('owner', 'admin')
           );
         `);
       } finally {

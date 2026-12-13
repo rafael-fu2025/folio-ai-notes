@@ -1,10 +1,23 @@
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from './db';
-import { AuthUser } from './types';
+import { AuthUser, UserRole } from './types';
 
 export const SESSION_COOKIE = 'folio_session';
 const SESSION_TTL_DAYS = 30;
+
+export function normalizeRole(role?: string | null, email?: string | null): UserRole {
+  const adminEmail = (process.env.FOLIO_ADMIN_EMAIL || '').trim().toLowerCase();
+  if (adminEmail && email && email.trim().toLowerCase() === adminEmail) {
+    return 'owner';
+  }
+  if (role === 'owner' || role === 'admin') return role;
+  return 'member';
+}
+
+export function isAdminRole(role: UserRole): boolean {
+  return role === 'owner' || role === 'admin';
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -49,8 +62,8 @@ export async function getCurrentUser(): Promise<AuthUser> {
       await ensureDatabaseReady();
       const pool = getPool();
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-      const res = await pool.query<{ id: string; email: string; name: string }>(
-        `SELECT u.id, u.email, u.name
+      const res = await pool.query<{ id: string; email: string; name: string; role: string }>(
+        `SELECT u.id, u.email, u.name, u.role
          FROM user_sessions s
          JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.expires_at > now()
@@ -58,10 +71,13 @@ export async function getCurrentUser(): Promise<AuthUser> {
         [tokenHash]
       );
       if (res.rows[0]) {
+        const role = normalizeRole(res.rows[0].role, res.rows[0].email);
         return {
           id: res.rows[0].id,
           email: res.rows[0].email,
           name: res.rows[0].name,
+          role,
+          isAdmin: isAdminRole(role),
           isDefaultLocal: false,
         };
       }
@@ -73,7 +89,9 @@ export async function getCurrentUser(): Promise<AuthUser> {
   return {
     id: DEFAULT_USER_ID,
     email: 'local@folio.workspace',
-    name: 'Local Workspace',
+    name: 'Local Owner',
+    role: 'owner',
+    isAdmin: true,
     isDefaultLocal: true,
   };
 }
@@ -81,4 +99,9 @@ export async function getCurrentUser(): Promise<AuthUser> {
 export async function getCurrentUserId(): Promise<string> {
   const user = await getCurrentUser();
   return user.id;
+}
+
+export async function requireAdminUser(): Promise<AuthUser | null> {
+  const user = await getCurrentUser();
+  return user.isAdmin ? user : null;
 }

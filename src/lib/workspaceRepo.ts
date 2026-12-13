@@ -7,7 +7,7 @@ import {
   withTransaction,
 } from '@/lib/db';
 import { getCurrentUser, getCurrentUserId } from '@/lib/auth';
-import { decryptSecret } from '@/lib/crypto';
+import { decryptSecret, encryptSecret } from '@/lib/crypto';
 import { syncNoteChunks } from '@/lib/ai/rag';
 import {
   ActionProposal,
@@ -109,9 +109,8 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         system_prompt: string;
       }>(
         `SELECT provider, base_url, model, api_key_enc, temperature, tone, system_prompt
-         FROM ai_settings
-         WHERE user_id = $1`,
-        [userId]
+         FROM system_ai_settings
+         WHERE id = 1`
       ),
       pool.query<{ id: string; name: string; prompt: string }>(
         `SELECT id, name, prompt FROM ai_recipes WHERE user_id = $1 ORDER BY created_at ASC`,
@@ -209,9 +208,9 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
   const aiConfig: AiConfig = sRow
     ? {
         provider: sRow.provider === 'custom' ? 'custom' : 'local',
-        endpointUrl: sRow.base_url || '',
+        endpointUrl: sRow.base_url ? 'configured-by-admin' : '',
         model: sRow.model || '',
-        apiKey: decryptSecret(sRow.api_key_enc),
+        apiKey: '',
         temperature: Number.isFinite(Number(sRow.temperature)) ? Number(sRow.temperature) : 0.3,
         tone:
           sRow.tone === 'executive' || sRow.tone === 'detailed' ? sRow.tone : 'concise',
@@ -335,9 +334,8 @@ export async function resolveNotebookIdByName(
   return created.rows[0].id;
 }
 
-export async function getAiConfigFromDb(userIdOverride?: string): Promise<AiConfig> {
+export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
   await ensureDatabaseReady();
-  const userId = userIdOverride || (await getCurrentUserId());
   const res = await getPool().query<{
     provider: string;
     base_url: string;
@@ -348,8 +346,7 @@ export async function getAiConfigFromDb(userIdOverride?: string): Promise<AiConf
     system_prompt: string;
   }>(
     `SELECT provider, base_url, model, api_key_enc, temperature, tone, system_prompt
-     FROM ai_settings WHERE user_id = $1`,
-    [userId]
+     FROM system_ai_settings WHERE id = 1`
   );
   const row = res.rows[0];
   if (!row) return { ...EMPTY_AI_CONFIG };
@@ -361,6 +358,44 @@ export async function getAiConfigFromDb(userIdOverride?: string): Promise<AiConf
     temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
     tone: row.tone === 'executive' || row.tone === 'detailed' ? row.tone : 'concise',
     systemPrompt: row.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
+  };
+}
+
+export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
+  await ensureDatabaseReady();
+  const provider = body.provider === 'custom' ? 'custom' : 'local';
+  const baseUrl = (body.endpointUrl || '').trim();
+  const model = (body.model || '').trim();
+  const apiKeyPlain = (body.apiKey || '').trim();
+  const apiKeyEncrypted = encryptSecret(apiKeyPlain);
+  const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.3;
+  const tone =
+    body.tone === 'executive' || body.tone === 'detailed' ? body.tone : 'concise';
+  const systemPrompt = body.systemPrompt || '';
+
+  await getPool().query(
+    `INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, temperature, tone, system_prompt, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, now())
+     ON CONFLICT (id) DO UPDATE SET
+       provider = EXCLUDED.provider,
+       base_url = EXCLUDED.base_url,
+       model = EXCLUDED.model,
+       api_key_enc = EXCLUDED.api_key_enc,
+       temperature = EXCLUDED.temperature,
+       tone = EXCLUDED.tone,
+       system_prompt = EXCLUDED.system_prompt,
+       updated_at = now()`,
+    [provider, baseUrl, model, apiKeyEncrypted, temperature, tone, systemPrompt]
+  );
+
+  return {
+    provider,
+    endpointUrl: baseUrl,
+    model,
+    apiKey: apiKeyPlain,
+    temperature,
+    tone,
+    systemPrompt,
   };
 }
 

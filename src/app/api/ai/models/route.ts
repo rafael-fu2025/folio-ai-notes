@@ -1,3 +1,4 @@
+import { requireAdminUser } from '@/lib/auth';
 import { NextResponse } from 'next/server';
 import { AiConfig } from '@/lib/types';
 
@@ -62,6 +63,10 @@ function extractModelIds(payload: unknown): string[] {
 
 export async function POST(req: Request) {
   try {
+    const admin = await requireAdminUser();
+    if (!admin) {
+      return NextResponse.json({ ok: false, error: 'Admin access required.' }, { status: 403 });
+    }
     const { aiConfig } = (await req.json()) as { aiConfig: AiConfig };
     const candidates = deriveModelsUrls(aiConfig?.endpointUrl || '');
     if (candidates.length === 0) {

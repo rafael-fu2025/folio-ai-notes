@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { createSession, hashPassword, SESSION_COOKIE } from '@/lib/auth';
+import { createSession, hashPassword, isAdminRole, normalizeRole, SESSION_COOKIE } from '@/lib/auth';
 
 export async function POST(req: Request) {
   try {
@@ -32,16 +32,28 @@ export async function POST(req: Request) {
       );
     }
 
+    const countRes = await pool.query<{ total: string }>(`SELECT COUNT(*)::text AS total FROM users`);
+    const isFirstUser = Number(countRes.rows[0]?.total || 0) === 0;
+    const initialRole = normalizeRole(isFirstUser ? 'owner' : 'member', email);
+
     const passwordHash = hashPassword(password);
-    const created = await pool.query<{ id: string; email: string; name: string }>(
-      `INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3) RETURNING id, email, name`,
-      [email, name, passwordHash]
+    const created = await pool.query<{ id: string; email: string; name: string; role: string }>(
+      `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, name, role`,
+      [email, name, passwordHash, initialRole]
     );
     const user = created.rows[0];
+    const role = normalizeRole(user.role, user.email);
     const token = await createSession(user.id);
 
     const res = NextResponse.json({
-      user: { id: user.id, email: user.email, name: user.name, isDefaultLocal: false },
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role,
+        isAdmin: isAdminRole(role),
+        isDefaultLocal: false,
+      },
     });
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,

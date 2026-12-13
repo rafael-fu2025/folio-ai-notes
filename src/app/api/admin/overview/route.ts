@@ -1,0 +1,85 @@
+import { NextResponse } from 'next/server';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { normalizeRole, requireAdminUser } from '@/lib/auth';
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  try {
+    const admin = await requireAdminUser();
+    if (!admin) {
+      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+    }
+
+    await ensureDatabaseReady();
+    const pool = getPool();
+
+    const [aiConfig, countsRes, usersRes] = await Promise.all([
+      getAiConfigFromDb(),
+      pool.query<{
+        total_users: string;
+        total_notes: string;
+        total_notebooks: string;
+        total_chunks: string;
+        total_embeddings: string;
+        total_attachments: string;
+        total_audio: string;
+        total_events: string;
+        total_recipes: string;
+      }>(`
+        SELECT
+          (SELECT COUNT(*) FROM users)::text AS total_users,
+          (SELECT COUNT(*) FROM notes)::text AS total_notes,
+          (SELECT COUNT(*) FROM notebooks)::text AS total_notebooks,
+          (SELECT COUNT(*) FROM note_chunks)::text AS total_chunks,
+          (SELECT COUNT(*) FROM note_chunks WHERE embedding IS NOT NULL)::text AS total_embeddings,
+          (SELECT COUNT(*) FROM attachments)::text AS total_attachments,
+          (SELECT COUNT(*) FROM audio_recordings)::text AS total_audio,
+          (SELECT COUNT(*) FROM calendar_events)::text AS total_events,
+          (SELECT COUNT(*) FROM ai_recipes)::text AS total_recipes
+      `),
+      pool.query<{
+        id: string;
+        email: string;
+        name: string;
+        role: string;
+        created_at: Date;
+        note_count: string;
+      }>(`
+        SELECT u.id, u.email, u.name, u.role, u.created_at,
+               (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id)::text AS note_count
+        FROM users u
+        ORDER BY u.created_at ASC
+      `),
+    ]);
+
+    const c = countsRes.rows[0];
+    return NextResponse.json({
+      admin,
+      aiConfig,
+      stats: {
+        totalUsers: Number(c?.total_users || 0),
+        totalNotes: Number(c?.total_notes || 0),
+        totalNotebooks: Number(c?.total_notebooks || 0),
+        totalChunks: Number(c?.total_chunks || 0),
+        totalEmbeddings: Number(c?.total_embeddings || 0),
+        totalAttachments: Number(c?.total_attachments || 0),
+        totalAudioRecordings: Number(c?.total_audio || 0),
+        totalCalendarEvents: Number(c?.total_events || 0),
+        totalRecipes: Number(c?.total_recipes || 0),
+      },
+      users: usersRes.rows.map((u) => ({
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        role: normalizeRole(u.role, u.email),
+        noteCount: Number(u.note_count || 0),
+        createdAt: new Date(u.created_at).getTime(),
+      })),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to load admin overview';
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
