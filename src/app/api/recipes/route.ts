@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from '@/lib/db';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 
 export async function POST(req: Request) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     const { name, prompt } = (await req.json()) as { name?: string; prompt?: string };
     const cleanName = (name || '').trim();
@@ -14,7 +16,7 @@ export async function POST(req: Request) {
       `INSERT INTO ai_recipes (user_id, name, prompt)
        VALUES ($1, $2, $3)
        RETURNING id, name, prompt`,
-      [DEFAULT_USER_ID, cleanName, cleanPrompt]
+      [cleanName, cleanPrompt]
     );
     return NextResponse.json(res.rows[0], { status: 201 });
   } catch (err) {

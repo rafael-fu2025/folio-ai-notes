@@ -4,6 +4,7 @@ import {
   Bold,
   Code2,
   Heading2,
+  ImagePlus,
   Italic,
   Link2,
   List,
@@ -35,10 +36,12 @@ interface Props {
   canUndo: boolean;
   canRedo: boolean;
   aiBusyAction: QuickAiAction | null;
+  uploadingAttachment?: boolean;
   onUndo: () => void;
   onRedo: () => void;
   onFormat: (action: FormatAction) => void;
   onAiAction: (action: QuickAiAction) => void;
+  onUploadAttachment?: () => void;
 }
 
 export function EditorToolbar({
@@ -46,10 +49,12 @@ export function EditorToolbar({
   canUndo,
   canRedo,
   aiBusyAction,
+  uploadingAttachment,
   onUndo,
   onRedo,
   onFormat,
   onAiAction,
+  onUploadAttachment,
 }: Props) {
   const formatBtnClass =
     'h-7 w-7 flex items-center justify-center r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 transition-colors disabled:opacity-35 disabled:hover:bg-transparent';
@@ -184,6 +189,23 @@ export function EditorToolbar({
             <Minus className="w-3.5 h-3.5" />
           </button>
         </Tooltip>
+        {onUploadAttachment && (
+          <Tooltip label="Attach image or file">
+            <button
+              type="button"
+              disabled={disabled || uploadingAttachment}
+              onClick={onUploadAttachment}
+              aria-label="Attach image or file"
+              className={formatBtnClass}
+            >
+              {uploadingAttachment ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </Tooltip>
+        )}
       </div>
 
       <div className="flex items-center gap-1.5">

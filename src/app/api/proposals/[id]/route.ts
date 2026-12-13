@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from '@/lib/db';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 
 export async function PATCH(
   req: Request,
   context: { params: { id: string } }
 ) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     const { status } = (await req.json()) as { status?: 'approved' | 'dismissed' };
     if (status !== 'approved' && status !== 'dismissed') {
@@ -13,7 +15,7 @@ export async function PATCH(
     }
     await getPool().query(
       `UPDATE action_proposals SET status = $1 WHERE id = $2 AND user_id = $3`,
-      [status, context.params.id, DEFAULT_USER_ID]
+      [status, context.params.id, userId]
     );
     return NextResponse.json({ ok: true, status });
   } catch (err) {

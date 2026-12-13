@@ -1,15 +1,19 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from '@/lib/db';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
+import { encryptSecret } from '@/lib/crypto';
 import { AiConfig } from '@/lib/types';
 
 export async function PUT(req: Request) {
   try {
     await ensureDatabaseReady();
+    const userId = await getCurrentUserId();
     const body = (await req.json()) as AiConfig;
     const provider = body.provider === 'custom' ? 'custom' : 'local';
     const baseUrl = (body.endpointUrl || '').trim();
     const model = (body.model || '').trim();
-    const apiKey = body.apiKey || '';
+    const apiKeyPlain = (body.apiKey || '').trim();
+    const apiKeyEncrypted = encryptSecret(apiKeyPlain);
     const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.3;
     const tone =
       body.tone === 'executive' || body.tone === 'detailed' ? body.tone : 'concise';
@@ -27,14 +31,14 @@ export async function PUT(req: Request) {
          tone = EXCLUDED.tone,
          system_prompt = EXCLUDED.system_prompt,
          updated_at = now()`,
-      [DEFAULT_USER_ID, provider, baseUrl, model, apiKey, temperature, tone, systemPrompt]
+      [userId, provider, baseUrl, model, apiKeyEncrypted, temperature, tone, systemPrompt]
     );
 
     return NextResponse.json({
       provider,
       endpointUrl: baseUrl,
       model,
-      apiKey,
+      apiKey: apiKeyPlain,
       temperature,
       tone,
       systemPrompt,

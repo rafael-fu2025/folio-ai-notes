@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, withTransaction } from '@/lib/db';
+import { withTransaction } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 import { syncNoteDerivedTables } from '@/lib/workspaceRepo';
 
 export async function POST(
@@ -7,13 +8,14 @@ export async function POST(
   context: { params: { id: string; snapshotId: string } }
 ) {
   try {
+    const userId = await getCurrentUserId();
     const { id: noteId, snapshotId } = context.params;
 
     const restored = await withTransaction(async (client) => {
       const snapRes = await client.query<{ title: string; content_md: string }>(
         `SELECT title, content_md FROM note_snapshots
          WHERE id = $1 AND note_id = $2 AND user_id = $3`,
-        [snapshotId, noteId, DEFAULT_USER_ID]
+        [snapshotId, noteId, userId]
       );
       const snap = snapRes.rows[0];
       if (!snap) return null;
@@ -22,7 +24,7 @@ export async function POST(
         `UPDATE notes SET title = $1, content_md = $2, updated_at = now()
          WHERE id = $3 AND user_id = $4
          RETURNING updated_at`,
-        [snap.title, snap.content_md, noteId, DEFAULT_USER_ID]
+        [snap.title, snap.content_md, noteId, userId]
       );
       if (!upd.rows[0]) return null;
 

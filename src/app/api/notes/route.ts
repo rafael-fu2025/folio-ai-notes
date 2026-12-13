@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { Note, NoteType } from '@/lib/types';
 
@@ -7,6 +8,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     const { searchParams } = new URL(req.url);
     const page = Math.max(1, Number(searchParams.get('page') || 1));
@@ -18,7 +20,7 @@ export async function GET(req: Request) {
     const [countRes, rowsRes] = await Promise.all([
       pool.query<{ total: string }>(
         `SELECT COUNT(*)::text AS total FROM notes WHERE user_id = $1 AND is_archived = $2`,
-        [DEFAULT_USER_ID, archived]
+        [archived]
       ),
       pool.query<{
         id: string;
@@ -41,7 +43,7 @@ export async function GET(req: Request) {
          WHERE n.user_id = $1 AND n.is_archived = $2
          ORDER BY n.is_pinned DESC, n.updated_at DESC
          LIMIT $3 OFFSET $4`,
-        [DEFAULT_USER_ID, archived, pageSize, offset]
+        [archived, pageSize, offset]
       ),
     ]);
 
@@ -83,6 +85,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const userId = await getCurrentUserId();
     const body = (await req.json()) as {
       title?: string;
       folder?: string;
@@ -112,7 +115,6 @@ export async function POST(req: Request) {
          VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::text[], $8)
          RETURNING id, notebook_id, title, note_type, content_md, properties, tags, is_pinned, is_archived, created_at, updated_at`,
         [
-          DEFAULT_USER_ID,
           notebookId,
           body.title ?? '',
           body.type ?? 'Note',

@@ -1,16 +1,17 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from '@/lib/db';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 
 export async function DELETE(
   _req: Request,
   context: { params: { id: string } }
 ) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     await getPool().query(`DELETE FROM ai_recipes WHERE id = $1 AND user_id = $2`, [
       context.params.id,
-      DEFAULT_USER_ID,
-    ]);
+      ]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to delete recipe';

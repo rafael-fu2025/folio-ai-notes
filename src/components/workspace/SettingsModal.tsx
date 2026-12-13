@@ -36,6 +36,8 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
   const [addingRecipe, setAddingRecipe] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexMsg, setReindexMsg] = useState<string | null>(null);
   const [modelsNotice, setModelsNotice] = useState<{ ok: boolean; msg: string } | null>(null);
   const [manualModelInput, setManualModelInput] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -84,6 +86,26 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
         model: 'local-model',
         apiKey: '',
       });
+    }
+  };
+
+  const handleReindex = async () => {
+    setReindexing(true);
+    setReindexMsg(null);
+    try {
+      const res = await fetch('/api/ai/reindex', { method: 'POST' });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setReindexMsg(
+          `Indexed ${data.notesIndexed} note(s) into ${data.chunksCreated} searchable chunks (${data.embeddingsCreated} vector embeddings).`
+        );
+      } else {
+        setReindexMsg(data.error || 'Could not re-index search.');
+      }
+    } catch {
+      setReindexMsg('Network error while re-indexing notes.');
+    } finally {
+      setReindexing(false);
     }
   };
 
@@ -385,17 +407,35 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   </div>
                 )}
 
-                <div className="flex items-center justify-between pt-2 border-t border-paper-200 dark:border-ink-800">
-                  <button
-                    type="button"
-                    onClick={handleTest}
+                {reindexMsg && (
+                  <div className="p-2.5 r-control border border-paper-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-[11px] text-ink-600 dark:text-paper-300">
+                    {reindexMsg}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleTest}
                     disabled={testing}
                     aria-busy={testing}
                     className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
                   >
                     {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     <span>{testing ? 'Testing' : 'Test Connection'}</span>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReindex}
+                      disabled={reindexing}
+                      aria-busy={reindexing}
+                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                    >
+                      {reindexing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{reindexing ? 'Indexing' : 'Re-index Search'}</span>
+                    </button>
+                  </div>
                   <button
                     type="submit"
                     disabled={saving}

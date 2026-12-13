@@ -6,6 +6,8 @@ import {
   AiChatMessage,
   AiConfig,
   AiRecipe,
+  AuthUser,
+  CalendarEvent,
   EMPTY_AI_CONFIG,
   EnhanceBlock,
   Note,
@@ -14,6 +16,11 @@ import {
   TranscriptSegment,
   WorkspaceView,
 } from '@/lib/types';
+import {
+  enqueueNotePatch,
+  flushOfflineQueue,
+  getOfflineQueueCount,
+} from '@/lib/offlineQueue';
 
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -22,11 +29,15 @@ interface WorkspaceState {
   dbConnected: boolean;
   dbError: string | null;
   saving: boolean;
+  isOffline: boolean;
+  offlineQueueCount: number;
 
+  user: AuthUser | null;
   notebooks: Notebook[];
   notes: Note[];
   aiConfig: AiConfig;
   recipes: AiRecipe[];
+  calendarEvents: CalendarEvent[];
   activeNoteId: string | null;
   view: WorkspaceView;
   activeTag: string | null;
@@ -40,6 +51,9 @@ interface WorkspaceState {
   proposals: ActionProposal[];
 
   hydrate: () => Promise<void>;
+  setOfflineStatus: (offline: boolean) => void;
+  syncOfflineQueue: () => Promise<number>;
+
   setView: (view: WorkspaceView) => void;
   setActiveNoteId: (id: string | null) => void;
   setActiveTag: (tag: string | null) => void;
@@ -58,15 +72,40 @@ interface WorkspaceState {
   createNote: (
     opts?: Partial<Pick<Note, 'title' | 'folder' | 'type' | 'content' | 'tags' | 'properties'>>
   ) => Promise<Note | null>;
-  openOrCreateDailyNote: () => Promise<void>;
+  openOrCreateDailyNote: (dateIso?: string) => Promise<void>;
   updateNote: (id: string, patch: Partial<Note>, immediate?: boolean) => void;
   toggleTaskInNote: (noteId: string, lineIndex: number) => void;
   saveSnapshot: (noteId: string, reason: string) => Promise<boolean>;
   restoreSnapshot: (noteId: string, snapshotId: string) => Promise<boolean>;
   addTranscriptSegments: (noteId: string, segments: TranscriptSegment[]) => void;
+  updateTranscriptSegment: (
+    noteId: string,
+    segmentId: string,
+    patch: { speaker?: string; text?: string }
+  ) => Promise<boolean>;
+  markNoteHasAudio: (noteId: string) => void;
   deleteNote: (id: string) => Promise<void>;
 
+  clipWebPage: (url: string, folder?: string) => Promise<{ ok: boolean; note?: Note; error?: string }>;
+  importFiles: (files: Array<{ name: string; content: string }>) => Promise<{ ok: boolean; count: number; error?: string }>;
+
+  addCalendarEvent: (ev: {
+    title: string;
+    startTime: string;
+    endTime?: string;
+    location?: string;
+    description?: string;
+  }) => Promise<CalendarEvent | null>;
+  importIcsCalendar: (icsText: string) => Promise<{ ok: boolean; count: number; error?: string }>;
+  linkCalendarEventToNote: (eventId: string, noteId: string) => Promise<void>;
+  deleteCalendarEvent: (eventId: string) => Promise<void>;
+
+  authRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  authLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  authLogout: () => Promise<void>;
+
   pushAiMessage: (msg: AiChatMessage) => void;
+  updateLastAiMessage: (updater: (prev: AiChatMessage) => AiChatMessage) => void;
   clearAiMessages: () => void;
   setEnhanceDraft: (draft: EnhanceBlock[] | null) => void;
   addProposals: (proposals: ActionProposal[]) => void;
@@ -75,8 +114,8 @@ interface WorkspaceState {
   clearWorkspace: () => Promise<boolean>;
 }
 
-async function patchNoteOnServer(id: string, patch: Partial<Note>) {
-  await fetch(`/api/notes/${id}`, {
+async function patchNoteOnServer(id: string, patch: Partial<Note>): Promise<boolean> {
+  const res = await fetch(`/api/notes/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -90,6 +129,7 @@ async function patchNoteOnServer(id: string, patch: Partial<Note>) {
       archived: patch.archived,
     }),
   });
+  return res.ok;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -97,11 +137,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   dbConnected: false,
   dbError: null,
   saving: false,
+  isOffline: false,
+  offlineQueueCount: 0,
 
+  user: null,
   notebooks: [],
   notes: [],
   aiConfig: { ...EMPTY_AI_CONFIG },
   recipes: [],
+  calendarEvents: [],
   activeNoteId: null,
   view: 'all',
   activeTag: null,
@@ -121,14 +165,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         typeof window !== 'undefined' ? window.localStorage.getItem('folio-theme') : null;
       const darkMode = savedTheme === 'dark';
 
+      // Flush any queued offline patches before loading fresh state
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        await flushOfflineQueue().catch(() => {});
+      }
+
       const res = await fetch('/api/workspace', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok || !data.dbConnected) {
         set({
           loading: false,
           dbConnected: false,
-          dbError: data.error || 'Could not connect to PostgreSQL.',
+          dbError: data.error || 'Could not connect to workspace storage.',
           darkMode,
+          offlineQueueCount: getOfflineQueueCount(),
         });
         return;
       }
@@ -144,21 +194,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         loading: false,
         dbConnected: true,
         dbError: null,
+        user: data.user || null,
         notebooks: data.notebooks || [],
         notes,
         aiConfig: data.aiConfig || { ...EMPTY_AI_CONFIG },
         recipes: data.recipes || [],
         proposals: data.proposals || [],
+        calendarEvents: data.calendarEvents || [],
         activeNoteId: validActive,
         darkMode,
+        isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+        offlineQueueCount: getOfflineQueueCount(),
       });
     } catch (err) {
       set({
         loading: false,
         dbConnected: false,
         dbError: err instanceof Error ? err.message : 'Failed to load workspace.',
+        isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : true,
+        offlineQueueCount: getOfflineQueueCount(),
       });
     }
+  },
+
+  setOfflineStatus: (isOffline) => set({ isOffline }),
+
+  syncOfflineQueue: async () => {
+    const result = await flushOfflineQueue();
+    set({ offlineQueueCount: result.remaining });
+    return result.flushed;
   },
 
   setView: (view) => set({ view, activeTag: null }),
@@ -268,7 +332,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set((s) => ({
         notes: [note, ...s.notes],
         activeNoteId: note.id,
-        view: ['tasks', 'graph', 'archive'].includes(s.view) ? 'all' : s.view,
+        view: ['tasks', 'graph', 'archive', 'calendar', 'database'].includes(s.view)
+          ? 'all'
+          : s.view,
         enhanceDraft: null,
       }));
       return note;
@@ -277,17 +343,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  openOrCreateDailyNote: async () => {
+  openOrCreateDailyNote: async (dateIsoOverride?: string) => {
     const state = get();
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const targetIso = dateIsoOverride || new Date().toISOString().slice(0, 10);
     const existing = state.notes.find(
-      (n) => !n.archived && n.type === 'Daily' && n.properties.date === todayIso
+      (n) => !n.archived && n.type === 'Daily' && n.properties.date === targetIso
     );
     if (existing) {
       set({ view: 'daily', activeNoteId: existing.id });
       return;
     }
-    const label = new Date().toLocaleDateString('en-US', {
+    const [y, m, d] = targetIso.split('-').map(Number);
+    const dateObj = new Date(y, (m || 1) - 1, d || 1);
+    const label = dateObj.toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -295,7 +363,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const created = await get().createNote({
       title: `Daily Note — ${label}`,
       type: 'Daily',
-      properties: { date: todayIso },
+      properties: { date: targetIso },
       tags: ['daily'],
       content: `## Focus\n- [ ] \n\n## Notes\n`,
     });
@@ -321,7 +389,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         return;
       }
       try {
-        await patchNoteOnServer(id, current);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          const count = enqueueNotePatch(id, current);
+          set({ isOffline: true, offlineQueueCount: count });
+          return;
+        }
+        const ok = await patchNoteOnServer(id, current);
+        if (!ok) {
+          const count = enqueueNotePatch(id, current);
+          set({ offlineQueueCount: count });
+        }
+      } catch {
+        const count = enqueueNotePatch(id, current);
+        set({ isOffline: true, offlineQueueCount: count });
       } finally {
         set({ saving: false });
       }
@@ -403,6 +483,36 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ),
     })),
 
+  updateTranscriptSegment: async (noteId, segmentId, patch) => {
+    set((s) => ({
+      notes: s.notes.map((n) =>
+        n.id === noteId
+          ? {
+              ...n,
+              transcript: (n.transcript || []).map((seg) =>
+                seg.id === segmentId ? { ...seg, ...patch } : seg
+              ),
+            }
+          : n
+      ),
+    }));
+    try {
+      const res = await fetch(`/api/notes/${noteId}/transcript/${segmentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  markNoteHasAudio: (noteId) =>
+    set((s) => ({
+      notes: s.notes.map((n) => (n.id === noteId ? { ...n, hasAudio: true } : n)),
+    })),
+
   deleteNote: async (id) => {
     const timer = pendingTimers.get(id);
     if (timer) {
@@ -420,7 +530,157 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await fetch(`/api/notes/${id}`, { method: 'DELETE' }).catch(() => {});
   },
 
+  clipWebPage: async (url, folder) => {
+    try {
+      const res = await fetch('/api/clip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, folder }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.note) {
+        return { ok: false, error: data.error || 'Could not clip page.' };
+      }
+      const note = data.note as Note;
+      set((s) => ({
+        notes: [note, ...s.notes],
+        activeNoteId: note.id,
+        view: 'all',
+        notebooks:
+          note.notebookId && !s.notebooks.some((nb) => nb.id === note.notebookId)
+            ? [...s.notebooks, { id: note.notebookId, name: note.folder, createdAt: Date.now() }]
+            : s.notebooks,
+      }));
+      return { ok: true, note };
+    } catch {
+      return { ok: false, error: 'Network error while clipping page.' };
+    }
+  },
+
+  importFiles: async (files) => {
+    try {
+      const res = await fetch('/api/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, count: 0, error: data.error || 'Import failed.' };
+      }
+      await get().hydrate();
+      return { ok: true, count: Number(data.importedCount || 0) };
+    } catch {
+      return { ok: false, count: 0, error: 'Network error while importing files.' };
+    }
+  },
+
+  addCalendarEvent: async (ev) => {
+    try {
+      const res = await fetch('/api/calendar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(ev),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.event) return null;
+      const created = data.event as CalendarEvent;
+      set((s) => ({
+        calendarEvents: [...s.calendarEvents, created].sort((a, b) => a.startTime - b.startTime),
+      }));
+      return created;
+    } catch {
+      return null;
+    }
+  },
+
+  importIcsCalendar: async (icsText) => {
+    try {
+      const res = await fetch('/api/calendar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ icsText }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, count: 0, error: data.error || 'Could not import calendar.' };
+      const added = (data.events || []) as CalendarEvent[];
+      set((s) => ({
+        calendarEvents: [...s.calendarEvents, ...added].sort((a, b) => a.startTime - b.startTime),
+      }));
+      return { ok: true, count: added.length };
+    } catch {
+      return { ok: false, count: 0, error: 'Network error while importing calendar.' };
+    }
+  },
+
+  linkCalendarEventToNote: async (eventId, noteId) => {
+    set((s) => ({
+      calendarEvents: s.calendarEvents.map((ev) =>
+        ev.id === eventId ? { ...ev, linkedNoteId: noteId } : ev
+      ),
+    }));
+    await fetch(`/api/calendar/${eventId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ linkedNoteId: noteId }),
+    }).catch(() => {});
+  },
+
+  deleteCalendarEvent: async (eventId) => {
+    set((s) => ({
+      calendarEvents: s.calendarEvents.filter((ev) => ev.id !== eventId),
+    }));
+    await fetch(`/api/calendar/${eventId}`, { method: 'DELETE' }).catch(() => {});
+  },
+
+  authRegister: async (name, email, password) => {
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || 'Registration failed.' };
+      set({ activeNoteId: null, aiMessages: [] });
+      await get().hydrate();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error during registration.' };
+    }
+  },
+
+  authLogin: async (email, password) => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) return { ok: false, error: data.error || 'Sign in failed.' };
+      set({ activeNoteId: null, aiMessages: [] });
+      await get().hydrate();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error during sign in.' };
+    }
+  },
+
+  authLogout: async () => {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    set({ activeNoteId: null, aiMessages: [] });
+    await get().hydrate();
+  },
+
   pushAiMessage: (msg) => set((s) => ({ aiMessages: [...s.aiMessages, msg] })),
+  updateLastAiMessage: (updater) =>
+    set((s) => {
+      if (s.aiMessages.length === 0) return s;
+      const copy = [...s.aiMessages];
+      copy[copy.length - 1] = updater(copy[copy.length - 1]);
+      return { aiMessages: copy };
+    }),
   clearAiMessages: () => set({ aiMessages: [] }),
   setEnhanceDraft: (enhanceDraft) => set({ enhanceDraft }),
   addProposals: (newItems) => set((s) => ({ proposals: [...newItems, ...s.proposals] })),
@@ -454,6 +714,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         notes: [],
         recipes: [],
         proposals: [],
+        calendarEvents: [],
         activeNoteId: null,
         view: 'all',
         activeTag: null,

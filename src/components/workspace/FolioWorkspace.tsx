@@ -10,7 +10,12 @@ import {
   AudioLines,
   Bold,
   BookOpen,
+  Calendar,
   CalendarDays,
+  CloudOff,
+  Monitor,
+  Printer,
+  Table2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -72,6 +77,9 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, ContextMenuState } from '@/components/ui/ContextMenu';
 import { Tooltip } from '@/components/ui/Tooltip';
 import { CardSkeleton, WorkspaceSkeleton } from '@/components/workspace/WorkspaceSkeleton';
+import { CalendarView } from '@/components/workspace/CalendarView';
+import { DatabaseViews } from '@/components/workspace/DatabaseViews';
+import { AccountModal, ImportExportModal, WebClipModal } from '@/components/workspace/WorkspaceModals';
 
 const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
   { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
@@ -79,6 +87,8 @@ const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
   { label: 'Bullet List', hint: 'Unordered item', insert: '- ' },
   { label: 'Quote', hint: 'Blockquote callout', insert: '> ' },
   { label: 'Code Block', hint: 'Fenced snippet', insert: '```\n\n```' },
+  { label: 'Table', hint: 'Markdown table', insert: '| Column 1 | Column 2 |\n| --- | --- |\n| Value | Value |\n' },
+  { label: 'Callout', hint: 'Highlighted note', insert: '> **Note:** ' },
   { label: 'Divider', hint: 'Horizontal rule', insert: '---\n' },
   { label: 'Wiki-Link', hint: 'Link another note', insert: '[[]]' },
   { label: 'Today Date', hint: 'ISO date stamp', insert: new Date().toISOString().slice(0, 10) },
@@ -117,6 +127,20 @@ export function FolioWorkspace() {
   const [slashOpen, setSlashOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
+  const [paletteIndex, setPaletteIndex] = useState(0);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [wikiQuery, setWikiQuery] = useState<string | null>(null);
+  const [wikiIndex, setWikiIndex] = useState(0);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [clipModalOpen, setClipModalOpen] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [liveSpeaker, setLiveSpeaker] = useState('You');
+  const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
+  const [editingSpeakerVal, setEditingSpeakerVal] = useState('');
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [assistantOpen, setAssistantOpen] = useState(true);
@@ -173,12 +197,37 @@ export function FolioWorkspace() {
 
   const transcription = useLiveTranscription({
     noteId: store.activeNoteId,
+    speakerLabel: liveSpeaker,
     onSegmentsSaved: (noteId, segments) => {
       store.addTranscriptSegments(noteId, segments);
       setTranscriptOpen(true);
     },
+    onAudioSaved: (noteId) => {
+      store.markNoteHasAudio(noteId);
+    },
     onToast: showToast,
   });
+
+  useEffect(() => {
+    const onOnline = async () => {
+      store.setOfflineStatus(false);
+      const flushed = await store.syncOfflineQueue();
+      if (flushed > 0) {
+        showToast(`Back online — synced ${flushed} queued edit${flushed === 1 ? '' : 's'}.`);
+      }
+    };
+    const onOffline = () => {
+      store.setOfflineStatus(true);
+      showToast('You are offline. Edits will queue locally and sync automatically.');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     void store.hydrate();
@@ -291,12 +340,102 @@ export function FolioWorkspace() {
 
   const incomingBacklinks = useMemo(() => {
     if (!activeNote || !activeNote.title.trim()) return [];
-    return activeNotes.filter(
-      (n) =>
-        n.id !== activeNote.id &&
-        extractWikiLinks(n.content).some((l) => l.toLowerCase() === activeNote.title.toLowerCase())
-    );
+    const targetLower = activeNote.title.toLowerCase();
+    return activeNotes
+      .filter(
+        (n) =>
+          n.id !== activeNote.id &&
+          extractWikiLinks(n.content).some((l) => l.toLowerCase() === targetLower)
+      )
+      .map((n) => {
+        const matchLine =
+          n.content
+            .split('\n')
+            .find((line) => line.toLowerCase().includes(`[[${targetLower}]]`)) || '';
+        return { note: n, snippet: matchLine.trim().slice(0, 140) };
+      });
   }, [activeNotes, activeNote]);
+
+  const unlinkedMentions = useMemo(() => {
+    if (!activeNote || activeNote.title.trim().length < 3) return [];
+    const title = activeNote.title.trim();
+    const lower = title.toLowerCase();
+    return activeNotes
+      .filter((n) => {
+        if (n.id === activeNote.id) return false;
+        const alreadyLinked = extractWikiLinks(n.content).some((l) => l.toLowerCase() === lower);
+        if (alreadyLinked) return false;
+        return n.content.toLowerCase().includes(lower);
+      })
+      .map((n) => {
+        const line =
+          n.content.split('\n').find((l) => l.toLowerCase().includes(lower)) || '';
+        return { note: n, snippet: line.trim().slice(0, 130) };
+      })
+      .slice(0, 8);
+  }, [activeNotes, activeNote]);
+
+  const wikiSuggestions = useMemo(() => {
+    if (wikiQuery === null) return [];
+    const q = wikiQuery.trim().toLowerCase();
+    return activeNotes
+      .filter((n) => n.id !== activeNote?.id && n.title.trim())
+      .filter((n) => (!q ? true : n.title.toLowerCase().includes(q)))
+      .slice(0, 7);
+  }, [activeNotes, activeNote?.id, wikiQuery]);
+
+  const applyWikiInsert = (targetTitle: string) => {
+    if (!activeNote) return;
+    pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
+    const el = editorRef.current;
+    const text = activeNote.content;
+    const pos = el ? el.selectionStart : text.length;
+    const before = text.slice(0, pos);
+    const triggerIdx = before.lastIndexOf('[[');
+    if (triggerIdx === -1) {
+      setWikiQuery(null);
+      return;
+    }
+    const inserted = `[[${targetTitle}]]`;
+    const nextContent = `${text.slice(0, triggerIdx)}${inserted}${text.slice(pos)}`;
+    const nextCursor = triggerIdx + inserted.length;
+    store.updateNote(activeNote.id, { content: nextContent });
+    setWikiQuery(null);
+    requestAnimationFrame(() => {
+      if (editorRef.current) {
+        editorRef.current.focus();
+        editorRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const uploadAttachmentFile = async (file: File) => {
+    if (!activeNote || uploadingAttachment) return;
+    setUploadingAttachment(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('noteId', activeNote.id);
+      const res = await fetch('/api/attachments', { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok || !data.markdown) {
+        showToast(data.error || 'Could not upload attachment.');
+        return;
+      }
+      pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
+      const el = editorRef.current;
+      const text = activeNote.content;
+      const pos = el ? el.selectionStart : text.length;
+      const snippet = `${pos > 0 && text[pos - 1] !== '\n' ? '\n' : ''}${data.markdown}\n`;
+      const next = `${text.slice(0, pos)}${snippet}${text.slice(pos)}`;
+      store.updateNote(activeNote.id, { content: next }, true);
+      showToast(`Attached ${file.name}`);
+    } catch {
+      showToast('Failed to upload file.');
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
 
   const canUndo = Boolean(activeNote && (undoMapRef.current.get(activeNote.id)?.length ?? 0) > 0 && historyTick >= 0);
   const canRedo = Boolean(activeNote && (redoMapRef.current.get(activeNote.id)?.length ?? 0) > 0 && historyTick >= 0);
@@ -552,42 +691,124 @@ export function FolioWorkspace() {
   const submitAiQuestion = async (promptText: string) => {
     const q = promptText.trim();
     if (!q || aiLoading) return;
+
+    const history = store.aiMessages
+      .filter((m) => !m.error && m.text.trim())
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: m.text }));
+
     store.pushAiMessage({ role: 'user', text: q });
+    store.pushAiMessage({ role: 'assistant', text: '', streaming: true });
     setAiLoading(true);
+
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+
     try {
       const scopeNotes = store.aiScope === 'note' ? (activeNote ? [activeNote] : []) : activeNotes;
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           question: q,
           scope: store.aiScope,
           scopeNotes,
           aiConfig: store.aiConfig,
+          history,
+          stream: true,
         }),
       });
-      const data = await res.json();
+
+      const contentType = res.headers.get('content-type') || '';
       if (!res.ok) {
-        store.pushAiMessage({
-          role: 'assistant',
-          text: data.error || 'AI request failed. Check Settings -> AI & Endpoints.',
+        const data = await res.json().catch(() => ({}));
+        store.updateLastAiMessage((prev) => ({
+          ...prev,
+          text: data.error || 'AI request failed. Check Settings.',
           error: true,
-        });
+          streaming: false,
+        }));
+        return;
+      }
+
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? '';
+
+          for (const rawEv of events) {
+            const line = rawEv.trim();
+            if (!line.startsWith('data:')) continue;
+            try {
+              const payload = JSON.parse(line.slice(5).trim()) as {
+                type: 'delta' | 'done' | 'error';
+                text?: string;
+                citations?: AiCitation[];
+                insertable?: string | null;
+                error?: string;
+              };
+              if (payload.type === 'delta' && payload.text) {
+                store.updateLastAiMessage((prev) => ({
+                  ...prev,
+                  text: prev.text + payload.text,
+                }));
+              } else if (payload.type === 'done') {
+                store.updateLastAiMessage((prev) => ({
+                  ...prev,
+                  text: payload.text ?? prev.text,
+                  citations: payload.citations || [],
+                  insertable: payload.insertable || null,
+                  streaming: false,
+                }));
+              } else if (payload.type === 'error') {
+                store.updateLastAiMessage((prev) => ({
+                  ...prev,
+                  text: payload.error || 'AI stream interrupted.',
+                  error: true,
+                  streaming: false,
+                }));
+              }
+            } catch {
+              // ignore malformed SSE frame
+            }
+          }
+        }
+        store.updateLastAiMessage((prev) => ({ ...prev, streaming: false }));
       } else {
-        store.pushAiMessage({
-          role: 'assistant',
+        const data = await res.json();
+        store.updateLastAiMessage((prev) => ({
+          ...prev,
           text: data.text || 'No response.',
           citations: data.citations || [],
           insertable: data.insertable || null,
-        });
+          streaming: false,
+        }));
       }
-    } catch {
-      store.pushAiMessage({
-        role: 'assistant',
-        text: 'Failed to reach /api/ai/chat.',
-        error: true,
-      });
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        store.updateLastAiMessage((prev) => ({
+          ...prev,
+          text: prev.text || 'Stopped.',
+          streaming: false,
+        }));
+      } else {
+        store.updateLastAiMessage((prev) => ({
+          ...prev,
+          text: 'Could not reach AI assistant.',
+          error: true,
+          streaming: false,
+        }));
+      }
     } finally {
+      chatAbortRef.current = null;
       setAiLoading(false);
     }
   };
@@ -831,6 +1052,8 @@ export function FolioWorkspace() {
           <div className="space-y-0.5">
             {([
               ['daily', 'Daily Note', CalendarDays, 'Today'],
+              ['calendar', 'Calendar', Calendar, store.calendarEvents.length],
+              ['database', 'Database', Table2, activeNotes.length],
               ['all', 'All Notes', FileText, activeNotes.length],
               ['pinned', 'Pinned', Pin, activeNotes.filter((n) => n.pinned).length],
               ['tasks', 'Action Items', CheckSquare, openTasksTotal],
@@ -1030,25 +1253,31 @@ export function FolioWorkspace() {
                 {store.darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               </button>
             </Tooltip>
-            <Tooltip label="Export workspace" side="top" align="right">
+            <Tooltip label="Clip web page" side="top">
               <button
-                onClick={() => {
-                  const blob = new Blob(
-                    [JSON.stringify({ notebooks: store.notebooks, notes: store.notes, recipes: store.recipes }, null, 2)],
-                    { type: 'application/json' }
-                  );
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = 'folio-workspace.json';
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  showToast('Workspace exported');
-                }}
+                onClick={() => setClipModalOpen(true)}
                 className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800"
-                aria-label="Export workspace"
+                aria-label="Clip web page"
+              >
+                <Globe className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+            <Tooltip label="Import & export" side="top">
+              <button
+                onClick={() => setImportExportOpen(true)}
+                className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800"
+                aria-label="Import and export"
               >
                 <Download className="w-3.5 h-3.5" />
+              </button>
+            </Tooltip>
+            <Tooltip label={store.user ? `Account (${store.user.name})` : 'Account'} side="top" align="right">
+              <button
+                onClick={() => setAccountModalOpen(true)}
+                className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800"
+                aria-label="Workspace account"
+              >
+                <User className="w-3.5 h-3.5" />
               </button>
             </Tooltip>
           </div>
@@ -1115,7 +1344,7 @@ export function FolioWorkspace() {
                 <button
                   key={note.id}
                   onClick={() => {
-                    if (store.view === 'tasks' || store.view === 'graph') store.setView('all');
+                    if (['tasks', 'graph', 'calendar', 'database'].includes(store.view)) store.setView('all');
                     store.setActiveNoteId(note.id);
                   }}
                   onContextMenu={(e) => {
@@ -1129,7 +1358,7 @@ export function FolioWorkspace() {
                           label: 'Open Note',
                           icon: <FileText className="w-3.5 h-3.5" />,
                           onClick: () => {
-                            if (store.view === 'tasks' || store.view === 'graph') store.setView('all');
+                            if (['tasks', 'graph', 'calendar', 'database'].includes(store.view)) store.setView('all');
                             store.setActiveNoteId(note.id);
                           },
                         },
@@ -1421,6 +1650,12 @@ export function FolioWorkspace() {
                       onClick: exportActiveNoteMd,
                     },
                     {
+                      id: 'print-pdf',
+                      label: 'Print / Save as PDF',
+                      icon: <Printer className="w-3.5 h-3.5" />,
+                      onClick: () => window.print(),
+                    },
+                    {
                       id: 'archive',
                       label: activeNote.archived ? 'Unarchive Note' : 'Archive Note',
                       icon: activeNote.archived ? (
@@ -1466,16 +1701,31 @@ export function FolioWorkspace() {
         </header>
 
         {/* ROW 2: EDITOR SHORTCUTS & QUICK AI TOOLBAR */}
-        {store.view !== 'graph' && store.view !== 'tasks' && activeNote && (
-          <EditorToolbar
-            canUndo={canUndo}
-            canRedo={canRedo}
-            aiBusyAction={aiBusyAction}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onFormat={applyFormat}
-            onAiAction={handleQuickAiAction}
-          />
+        {!['graph', 'tasks', 'calendar', 'database'].includes(store.view) && activeNote && (
+          <>
+            <EditorToolbar
+              canUndo={canUndo}
+              canRedo={canRedo}
+              aiBusyAction={aiBusyAction}
+              uploadingAttachment={uploadingAttachment}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onFormat={applyFormat}
+              onAiAction={handleQuickAiAction}
+              onUploadAttachment={() => attachmentInputRef.current?.click()}
+            />
+            <input
+              ref={attachmentInputRef}
+              type="file"
+              accept="image/*,.pdf,.txt,.md,.csv,.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void uploadAttachmentFile(file);
+                e.target.value = '';
+              }}
+            />
+          </>
         )}
 
         {/* LIVE RECORDING INTERIM BAR */}
@@ -1501,7 +1751,77 @@ export function FolioWorkspace() {
           </div>
         )}
 
-        {store.view === 'graph' ? (
+        {(store.isOffline || store.offlineQueueCount > 0) && (
+          <div className="px-4 py-1.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200 text-xs flex items-center justify-between gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5">
+              <CloudOff className="w-3.5 h-3.5" />
+              {store.isOffline
+                ? `Offline mode — ${store.offlineQueueCount} edit${store.offlineQueueCount === 1 ? '' : 's'} queued locally.`
+                : `${store.offlineQueueCount} queued edit${store.offlineQueueCount === 1 ? '' : 's'} waiting to sync.`}
+            </span>
+            {!store.isOffline && store.offlineQueueCount > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const n = await store.syncOfflineQueue();
+                  showToast(`Synced ${n} queued edit${n === 1 ? '' : 's'}.`);
+                }}
+                className="h-6 px-2 r-control bg-amber-600 text-white text-[11px] font-medium"
+              >
+                Sync Now
+              </button>
+            )}
+          </div>
+        )}
+
+        {store.view === 'calendar' ? (
+          <CalendarView
+            notes={store.notes}
+            events={store.calendarEvents}
+            onOpenNote={(id) => {
+              store.setView('all');
+              store.setActiveNoteId(id);
+            }}
+            onOpenDailyDate={async (dateIso) => {
+              await store.openOrCreateDailyNote(dateIso);
+            }}
+            onStartMeetingNote={async (ev) => {
+              const dt = new Date(ev.startTime);
+              const dateIso = dt.toISOString().slice(0, 10);
+              const timeStr = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              const note = await store.createNote({
+                title: ev.title,
+                type: 'Meeting',
+                properties: {
+                  date: dateIso,
+                  status: 'In Progress',
+                  ...(ev.location ? { location: ev.location } : {}),
+                },
+                tags: ['meeting'],
+                content: `## Meeting Info\n- **Date:** ${dateIso} at ${timeStr}${ev.location ? `\n- **Location:** ${ev.location}` : ''}\n\n## Agenda\n- \n\n## Notes\n\n## Action Items\n- [ ] `,
+              });
+              if (note) {
+                await store.linkCalendarEventToNote(ev.id, note.id);
+                showToast(`Created meeting note for "${ev.title}"`);
+              }
+            }}
+            onAddEvent={store.addCalendarEvent}
+            onImportIcs={store.importIcsCalendar}
+            onDeleteEvent={store.deleteCalendarEvent}
+            onToast={showToast}
+          />
+        ) : store.view === 'database' ? (
+          <DatabaseViews
+            notes={store.notes}
+            notebooks={store.notebooks.map((nb) => nb.name)}
+            onOpenNote={(id) => {
+              store.setView('all');
+              store.setActiveNoteId(id);
+            }}
+            onUpdateNote={store.updateNote}
+            onCreateNote={store.createNote}
+          />
+        ) : store.view === 'graph' ? (
           activeNotes.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-8 text-center text-xs text-ink-500">
               Create notes and connect them with <code className="mx-1 px-1 py-0.5 r-tag bg-paper-100 dark:bg-ink-800">[[Note Title]]</code> to populate your Knowledge Graph.
@@ -1703,6 +2023,27 @@ export function FolioWorkspace() {
                 <textarea
                   ref={editorRef}
                   value={activeNote.content}
+                  onPaste={(e) => {
+                    const items = Array.from(e.clipboardData?.items || []);
+                    const fileItem = items.find((it) => it.kind === 'file');
+                    if (fileItem) {
+                      const file = fileItem.getAsFile();
+                      if (file) {
+                        e.preventDefault();
+                        void uploadAttachmentFile(file);
+                      }
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+                  }}
+                  onDrop={(e) => {
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) {
+                      e.preventDefault();
+                      void uploadAttachmentFile(file);
+                    }
+                  }}
                   onChange={(e) => {
                     const val = e.target.value;
                     handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { content: val });
@@ -1711,11 +2052,65 @@ export function FolioWorkspace() {
                     const prevChar = val[pos - 2];
                     if (charBefore === '/' && (!prevChar || prevChar === '\n')) {
                       setSlashOpen(true);
+                      setSlashIndex(0);
                     } else if (slashOpen) {
                       setSlashOpen(false);
                     }
+
+                    const textBefore = val.slice(0, pos);
+                    const wikiMatch = textBefore.match(/\[\[([^\[\]\n]*)$/);
+                    if (wikiMatch) {
+                      setWikiQuery(wikiMatch[1]);
+                      setWikiIndex(0);
+                    } else if (wikiQuery !== null) {
+                      setWikiQuery(null);
+                    }
                   }}
                   onKeyDown={(e) => {
+                    if (wikiQuery !== null && wikiSuggestions.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setWikiIndex((i) => (i + 1) % wikiSuggestions.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setWikiIndex((i) => (i - 1 + wikiSuggestions.length) % wikiSuggestions.length);
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        e.preventDefault();
+                        applyWikiInsert(wikiSuggestions[wikiIndex]?.title || wikiSuggestions[0].title);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setWikiQuery(null);
+                        return;
+                      }
+                    }
+                    if (slashOpen) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setSlashIndex((i) => (i + 1) % SLASH_COMMANDS.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setSlashIndex((i) => (i - 1 + SLASH_COMMANDS.length) % SLASH_COMMANDS.length);
+                        return;
+                      }
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applySlashInsert(SLASH_COMMANDS[slashIndex]?.insert || SLASH_COMMANDS[0].insert);
+                        return;
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setSlashOpen(false);
+                        return;
+                      }
+                    }
                     const mod = e.metaKey || e.ctrlKey;
                     const key = e.key.toLowerCase();
                     if (mod && key === 'z' && !e.shiftKey) {
@@ -1831,12 +2226,17 @@ export function FolioWorkspace() {
                   <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">
                     Insert Block
                   </div>
-                  {SLASH_COMMANDS.map((cmd) => (
+                  {SLASH_COMMANDS.map((cmd, idx) => (
                     <button
                       key={cmd.label}
                       type="button"
+                      onMouseEnter={() => setSlashIndex(idx)}
                       onClick={() => applySlashInsert(cmd.insert)}
-                      className="w-full px-2.5 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center justify-between"
+                      className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between ${
+                        idx === slashIndex
+                          ? 'bg-paper-100 dark:bg-ink-800'
+                          : 'hover:bg-paper-100 dark:hover:bg-ink-800'
+                      }`}
                     >
                       <span className="font-medium">{cmd.label}</span>
                       <span className="text-[10px] text-ink-400">{cmd.hint}</span>
@@ -1845,9 +2245,51 @@ export function FolioWorkspace() {
                 </div>
               )}
 
+              {wikiQuery !== null && (
+                <div className="absolute left-6 top-2 z-20 w-64 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in">
+                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">
+                    Link Note [[...]]
+                  </div>
+                  {wikiSuggestions.length === 0 ? (
+                    <div className="px-2.5 py-2 text-[11px] text-ink-400">No matching notes</div>
+                  ) : (
+                    wikiSuggestions.map((n, idx) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onMouseEnter={() => setWikiIndex(idx)}
+                        onClick={() => applyWikiInsert(n.title)}
+                        className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 ${
+                          idx === wikiIndex
+                            ? 'bg-paper-100 dark:bg-ink-800'
+                            : 'hover:bg-paper-100 dark:hover:bg-ink-800'
+                        }`}
+                      >
+                        <span className="font-medium truncate">{n.title}</span>
+                        <span className="text-[10px] text-ink-400 shrink-0">{n.folder}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+
               {store.editorMode !== 'write' && (
                 <div className={`flex-1 overflow-y-auto text-sm leading-7 space-y-2 ${store.editorMode === 'split' ? 'border-l border-paper-200 dark:border-ink-800 pl-6' : ''}`}>
                   {activeNote.content.split('\n').map((line, i) => {
+                    const imgM = line.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+                    if (imgM) {
+                      return (
+                        <figure key={i} className="my-2">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={imgM[2]}
+                            alt={imgM[1] || 'Attachment'}
+                            className="max-w-full max-h-96 rounded-md border border-paper-200 dark:border-ink-800"
+                          />
+                          {imgM[1] && <figcaption className="text-[11px] text-ink-400 mt-1">{imgM[1]}</figcaption>}
+                        </figure>
+                      );
+                    }
                     const taskM = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/);
                     if (taskM) {
                       const done = taskM[1].toLowerCase() === 'x';
@@ -1874,8 +2316,43 @@ export function FolioWorkspace() {
                 transcriptOpen ? 'max-h-64 opacity-100 border-t' : 'max-h-0 opacity-0 border-t-0 pointer-events-none'
               }`}
             >
-                <div className="px-4 py-2 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between text-xs">
-                  <span className="font-semibold">Speaker Transcript ({activeNote.transcript.length} turns)</span>
+                <div className="px-4 py-2 border-b border-paper-200 dark:border-ink-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold">Transcript ({activeNote.transcript.length})</span>
+                    <div className="inline-flex items-center bg-paper-200/70 dark:bg-ink-800 p-0.5 r-control text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => transcription.setAudioSource('mic')}
+                        className={`px-1.5 py-0.5 r-tag inline-flex items-center gap-1 ${
+                          transcription.audioSource === 'mic'
+                            ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
+                            : 'text-ink-500'
+                        }`}
+                      >
+                        <Mic className="w-2.5 h-2.5" />
+                        Mic
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => transcription.setAudioSource('meeting')}
+                        className={`px-1.5 py-0.5 r-tag inline-flex items-center gap-1 ${
+                          transcription.audioSource === 'meeting'
+                            ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
+                            : 'text-ink-500'
+                        }`}
+                      >
+                        <Monitor className="w-2.5 h-2.5" />
+                        Meeting Tab
+                      </button>
+                    </div>
+                    <input
+                      value={liveSpeaker}
+                      onChange={(e) => setLiveSpeaker(e.target.value)}
+                      placeholder="Active speaker"
+                      title="Speaker label for live turns"
+                      className="w-24 h-6 px-2 r-control text-[11px] bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                    />
+                  </div>
                   <div className="flex items-center gap-2">
                     <label className="cursor-pointer h-6 px-2 r-control border border-paper-300 dark:border-ink-700 flex items-center gap-1 text-[11px]">
                       {transcriptUploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
@@ -1895,13 +2372,74 @@ export function FolioWorkspace() {
                     <button onClick={() => setTranscriptOpen(false)}><X className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
+                {activeNote.hasAudio && (
+                  <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-white/80 dark:bg-ink-950/60 flex items-center gap-2">
+                    <audio
+                      ref={audioPlayerRef}
+                      controls
+                      src={`/api/notes/${activeNote.id}/audio`}
+                      className="w-full h-7"
+                    />
+                  </div>
+                )}
                 <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
                   {activeNote.transcript.length === 0 ? (
-                    <div className="text-ink-400">No transcript yet. Click Transcribe to record live, upload an audio or transcript file, or type a line below.</div>
+                    <div className="text-ink-400">No transcript yet. Click Transcribe to record mic or meeting tab audio, upload a file, or type a line below.</div>
                   ) : (
                     activeNote.transcript.map((seg, i) => (
                       <div key={seg.id || i} className="p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
-                        <div className="font-semibold">{seg.speaker} <span className="font-mono text-[10px] text-ink-400">{seg.time}</span></div>
+                        <div className="flex items-center gap-2">
+                          {seg.id && editingSpeakerId === seg.id ? (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (editingSpeakerVal.trim() && seg.id) {
+                                  await store.updateTranscriptSegment(activeNote.id, seg.id, {
+                                    speaker: editingSpeakerVal.trim(),
+                                  });
+                                }
+                                setEditingSpeakerId(null);
+                              }}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <input
+                                autoFocus
+                                value={editingSpeakerVal}
+                                onChange={(e) => setEditingSpeakerVal(e.target.value)}
+                                onBlur={() => setEditingSpeakerId(null)}
+                                className="w-24 h-5 px-1.5 r-tag text-[11px] bg-paper-50 dark:bg-ink-900 border border-accent focus:outline-none"
+                              />
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!seg.id) return;
+                                setEditingSpeakerId(seg.id);
+                                setEditingSpeakerVal(seg.speaker);
+                              }}
+                              title="Click to rename speaker"
+                              className="font-semibold hover:text-accent text-left"
+                            >
+                              {seg.speaker}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (audioPlayerRef.current && typeof seg.startMs === 'number') {
+                                audioPlayerRef.current.currentTime = seg.startMs / 1000;
+                                void audioPlayerRef.current.play().catch(() => {});
+                              }
+                            }}
+                            title={activeNote.hasAudio ? 'Jump audio to timestamp' : undefined}
+                            className={`font-mono text-[10px] ${
+                              activeNote.hasAudio ? 'text-accent hover:underline' : 'text-ink-400'
+                            }`}
+                          >
+                            {seg.time}
+                          </button>
+                        </div>
                         <p className="text-ink-600 dark:text-ink-300 mt-0.5">{seg.text}</p>
                       </div>
                     ))
@@ -2115,13 +2653,23 @@ export function FolioWorkspace() {
                 placeholder="Ask about your notes..."
                 className="flex-1 h-8 px-2.5 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
               />
-              <button
-                type="submit"
-                disabled={aiLoading}
-                className="h-8 w-8 flex items-center justify-center r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 disabled:opacity-60"
-              >
-                {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
-              </button>
+              {aiLoading ? (
+                <button
+                  type="button"
+                  onClick={() => chatAbortRef.current?.abort()}
+                  title="Stop generating"
+                  className="h-8 w-8 flex items-center justify-center r-control bg-red-600 text-white"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="h-8 w-8 flex items-center justify-center r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+              )}
             </form>
           </div>
         )}
@@ -2272,18 +2820,69 @@ export function FolioWorkspace() {
               )}
             </div>
             <div className="border-t border-paper-200 dark:border-ink-800 pt-3">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 mb-2">Incoming Backlinks</div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 mb-2">
+                Incoming Backlinks ({incomingBacklinks.length})
+              </div>
               {incomingBacklinks.length === 0 ? (
                 <div className="text-ink-400">No incoming [[links]] yet.</div>
               ) : (
-                incomingBacklinks.map((n) => (
+                incomingBacklinks.map(({ note: n, snippet }) => (
                   <button
                     key={n.id}
                     onClick={() => store.setActiveNoteId(n.id)}
-                    className="w-full text-left p-2 mb-1 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600/40"
+                    className="w-full text-left p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600/40"
                   >
                     <div className="font-medium truncate">{n.title}</div>
+                    {snippet && (
+                      <div className="text-[11px] text-ink-500 mt-0.5 line-clamp-2">{snippet}</div>
+                    )}
                   </button>
+                ))
+              )}
+            </div>
+
+            <div className="border-t border-paper-200 dark:border-ink-800 pt-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 mb-2">
+                Unlinked Mentions ({unlinkedMentions.length})
+              </div>
+              {unlinkedMentions.length === 0 ? (
+                <div className="text-ink-400">No unlinked mentions detected.</div>
+              ) : (
+                unlinkedMentions.map(({ note: n, snippet }) => (
+                  <div
+                    key={n.id}
+                    className="p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => store.setActiveNoteId(n.id)}
+                        className="font-medium truncate hover:text-accent text-left"
+                      >
+                        {n.title || 'Untitled'}
+                      </button>
+                      {activeNote && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const escaped = activeNote.title.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                            const updated = n.content.replace(
+                              new RegExp(escaped, 'i'),
+                              `[[${activeNote.title.trim()}]]`
+                            );
+                            store.updateNote(n.id, { content: updated }, true);
+                            showToast(`Linked "${n.title}"`);
+                          }}
+                          className="r-tag px-1.5 py-0.5 text-[10px] bg-accent-soft text-accent hover:bg-accent hover:text-white shrink-0"
+                        >
+                          Link
+                        </button>
+                      )}
+                    </div>
+                    {snippet && (
+                      <div className="text-[11px] text-ink-500 line-clamp-2">{snippet}</div>
+                    )}
+                  </div>
                 ))
               )}
             </div>
@@ -2361,42 +2960,223 @@ export function FolioWorkspace() {
         </div>
       )}
 
-      {/* Command Palette */}
-      {paletteOpen && (
-        <div onClick={() => setPaletteOpen(false)} className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-black/45 animate-backdrop-in">
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden animate-dialog-in">
-            <div className="flex items-center gap-2 px-3.5 h-11 border-b border-paper-200 dark:border-ink-800">
-              <Search className="w-4 h-4 text-ink-400" />
-              <input
-                autoFocus
-                value={paletteQuery}
-                onChange={(e) => setPaletteQuery(e.target.value)}
-                placeholder="Jump to a note..."
-                className="flex-1 bg-transparent text-sm focus:outline-none"
-              />
-            </div>
-            <div className="max-h-64 overflow-y-auto p-2 space-y-0.5 text-xs">
-              {activeNotes
-                .filter((n) => n.title.toLowerCase().includes(paletteQuery.toLowerCase()))
-                .map((n) => (
-                  <button
-                    key={n.id}
-                    onClick={() => {
-                      store.setView('all');
-                      store.setActiveNoteId(n.id);
+      {/* Actionable Command & Note Palette */}
+      {paletteOpen && (() => {
+        const q = paletteQuery.trim().toLowerCase();
+        const commands = [
+          {
+            id: 'cmd-new-note',
+            group: 'Action',
+            label: 'New Note',
+            hint: 'Create blank note',
+            run: () => void store.createNote(),
+          },
+          {
+            id: 'cmd-new-meeting',
+            group: 'Action',
+            label: 'New Meeting Note',
+            hint: 'Meeting template',
+            run: () =>
+              void store.createNote({
+                title: `Meeting — ${new Date().toISOString().slice(0, 10)}`,
+                type: 'Meeting',
+                tags: ['meeting'],
+                content: '## Agenda\n- \n\n## Notes\n\n## Action Items\n- [ ] ',
+              }),
+          },
+          {
+            id: 'cmd-daily',
+            group: 'Action',
+            label: 'Open Today’s Daily Note',
+            hint: 'Daily',
+            run: () => void store.openOrCreateDailyNote(),
+          },
+          {
+            id: 'cmd-clip',
+            group: 'Action',
+            label: 'Clip Web Page',
+            hint: 'URL to Markdown',
+            run: () => setClipModalOpen(true),
+          },
+          {
+            id: 'cmd-import-export',
+            group: 'Action',
+            label: 'Import / Export Workspace',
+            hint: 'ZIP, MD, JSON, PDF',
+            run: () => setImportExportOpen(true),
+          },
+          {
+            id: 'cmd-calendar',
+            group: 'Action',
+            label: 'Open Calendar View',
+            hint: 'Schedule & .ics',
+            run: () => store.setView('calendar'),
+          },
+          {
+            id: 'cmd-database',
+            group: 'Action',
+            label: 'Open Database View (Table & Board)',
+            hint: 'Structured view',
+            run: () => store.setView('database'),
+          },
+          {
+            id: 'cmd-graph',
+            group: 'Action',
+            label: 'Open Knowledge Graph',
+            hint: 'Wiki-links',
+            run: () => store.setView('graph'),
+          },
+          {
+            id: 'cmd-focus',
+            group: 'Action',
+            label: focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode',
+            hint: 'Distraction-free',
+            run: () => setFocusMode((v) => !v),
+          },
+          {
+            id: 'cmd-theme',
+            group: 'Action',
+            label: store.darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+            hint: 'Appearance',
+            run: () => store.toggleDarkMode(),
+          },
+          {
+            id: 'cmd-settings',
+            group: 'Action',
+            label: 'Open AI Settings',
+            hint: 'Models & search index',
+            run: () => openSettings('ai'),
+          },
+          {
+            id: 'cmd-account',
+            group: 'Action',
+            label: 'Workspace Account',
+            hint: store.user?.name || 'Local',
+            run: () => setAccountModalOpen(true),
+          },
+        ].filter((c) => !q || c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+
+        const noteItems = activeNotes
+          .filter(
+            (n) =>
+              !q ||
+              n.title.toLowerCase().includes(q) ||
+              n.folder.toLowerCase().includes(q) ||
+              n.tags.some((t) => t.toLowerCase().includes(q))
+          )
+          .slice(0, 12)
+          .map((n) => ({
+            id: `note-${n.id}`,
+            group: 'Note',
+            label: n.title || 'Untitled',
+            hint: n.folder,
+            run: () => {
+              store.setView('all');
+              store.setActiveNoteId(n.id);
+            },
+          }));
+
+        const allItems = [...commands, ...noteItems];
+        const safeIdx = Math.min(paletteIndex, Math.max(0, allItems.length - 1));
+
+        return (
+          <div
+            onClick={() => setPaletteOpen(false)}
+            className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-black/45 animate-backdrop-in"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden animate-dialog-in"
+            >
+              <div className="flex items-center gap-2 px-3.5 h-11 border-b border-paper-200 dark:border-ink-800">
+                <Search className="w-4 h-4 text-ink-400" />
+                <input
+                  autoFocus
+                  value={paletteQuery}
+                  onChange={(e) => {
+                    setPaletteQuery(e.target.value);
+                    setPaletteIndex(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' && allItems.length > 0) {
+                      e.preventDefault();
+                      setPaletteIndex((i) => (i + 1) % allItems.length);
+                    } else if (e.key === 'ArrowUp' && allItems.length > 0) {
+                      e.preventDefault();
+                      setPaletteIndex((i) => (i - 1 + allItems.length) % allItems.length);
+                    } else if (e.key === 'Enter' && allItems[safeIdx]) {
+                      e.preventDefault();
+                      allItems[safeIdx].run();
                       setPaletteOpen(false);
                       setPaletteQuery('');
-                    }}
-                    className="w-full text-left px-2.5 py-2 r-control hover:bg-paper-100 dark:hover:bg-ink-800 flex justify-between"
-                  >
-                    <span className="font-medium truncate">{n.title || 'Untitled'}</span>
-                    <span className="text-ink-400">{n.folder}</span>
-                  </button>
-                ))}
+                    } else if (e.key === 'Escape') {
+                      setPaletteOpen(false);
+                    }
+                  }}
+                  placeholder="Type a command or jump to a note..."
+                  className="flex-1 bg-transparent text-sm focus:outline-none"
+                />
+              </div>
+              <div className="max-h-72 overflow-y-auto p-2 space-y-0.5 text-xs">
+                {allItems.length === 0 ? (
+                  <div className="py-6 text-center text-ink-400">No matching commands or notes.</div>
+                ) : (
+                  allItems.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseEnter={() => setPaletteIndex(idx)}
+                      onClick={() => {
+                        item.run();
+                        setPaletteOpen(false);
+                        setPaletteQuery('');
+                      }}
+                      className={`w-full text-left px-2.5 py-2 r-control flex items-center justify-between gap-2 ${
+                        idx === safeIdx
+                          ? 'bg-paper-100 dark:bg-ink-800'
+                          : 'hover:bg-paper-100 dark:hover:bg-ink-800'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="r-tag px-1.5 py-0.5 text-[9px] uppercase tracking-wider bg-paper-200/80 dark:bg-ink-700 text-ink-600 dark:text-paper-300 shrink-0">
+                          {item.group}
+                        </span>
+                        <span className="font-medium truncate">{item.label}</span>
+                      </span>
+                      <span className="text-ink-400 shrink-0">{item.hint}</span>
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      <WebClipModal
+        open={clipModalOpen}
+        onClose={() => setClipModalOpen(false)}
+        onClip={store.clipWebPage}
+        onToast={showToast}
+      />
+
+      <ImportExportModal
+        open={importExportOpen}
+        activeNoteId={activeNote?.id || null}
+        onClose={() => setImportExportOpen(false)}
+        onImport={store.importFiles}
+        onToast={showToast}
+      />
+
+      <AccountModal
+        open={accountModalOpen}
+        user={store.user}
+        onClose={() => setAccountModalOpen(false)}
+        onLogin={store.authLogin}
+        onRegister={store.authRegister}
+        onLogout={store.authLogout}
+        onToast={showToast}
+      />
 
       <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
 

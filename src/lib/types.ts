@@ -2,6 +2,8 @@ export type NoteType = 'Note' | 'Meeting' | 'Spec' | 'Research' | 'Daily' | 'Web
 
 export type WorkspaceView =
   | 'daily'
+  | 'calendar'
+  | 'database'
   | 'all'
   | 'pinned'
   | 'tasks'
@@ -9,6 +11,13 @@ export type WorkspaceView =
   | 'graph'
   | 'archive'
   | `folder:${string}`;
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  isDefaultLocal?: boolean;
+}
 
 export interface Notebook {
   id: string;
@@ -43,11 +52,22 @@ export interface Note {
   pinned: boolean;
   archived: boolean;
   hasTranscript: boolean;
+  hasAudio?: boolean;
   transcript: TranscriptSegment[];
   snapshots: NoteSnapshot[];
   createdAt: number;
   updatedAt: number;
   content: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  startTime: number;
+  endTime?: number | null;
+  location?: string | null;
+  description?: string | null;
+  linkedNoteId?: string | null;
 }
 
 export interface ParsedTask {
@@ -98,6 +118,7 @@ export interface AiChatMessage {
   citations?: AiCitation[];
   insertable?: string | null;
   error?: boolean;
+  streaming?: boolean;
 }
 
 export interface EnhanceBlock {

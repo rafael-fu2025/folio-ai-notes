@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { NoteType } from '@/lib/types';
 
@@ -8,6 +9,7 @@ export async function PATCH(
   context: { params: { id: string } }
 ) {
   try {
+    const userId = await getCurrentUserId();
     const noteId = context.params.id;
     const body = (await req.json()) as {
       title?: string;
@@ -60,7 +62,7 @@ export async function PATCH(
       }
 
       sets.push(`updated_at = now()`);
-      params.push(noteId, DEFAULT_USER_ID);
+      params.push(noteId, userId);
 
       const res = await client.query<{ id: string; content_md: string; updated_at: Date }>(
         `UPDATE notes SET ${sets.join(', ')}
@@ -98,11 +100,11 @@ export async function DELETE(
   context: { params: { id: string } }
 ) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     await getPool().query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [
       context.params.id,
-      DEFAULT_USER_ID,
-    ]);
+      ]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to delete note';

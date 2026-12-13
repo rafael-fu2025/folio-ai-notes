@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { ActionProposal, AiConfig, Note } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
-import { DEFAULT_USER_ID, withTransaction } from '@/lib/db';
+import { withTransaction } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 
 interface RawProposal {
   target?: string;
@@ -11,6 +12,7 @@ interface RawProposal {
 
 export async function POST(req: Request) {
   try {
+    const userId = await getCurrentUserId();
     const { note, aiConfig } = (await req.json()) as {
       note: Note;
       aiConfig: AiConfig;
@@ -71,7 +73,7 @@ export async function POST(req: Request) {
           `INSERT INTO action_proposals (user_id, note_id, target_app, title, payload, status)
            VALUES ($1, $2, $3, $4, $5::jsonb, 'pending')
            RETURNING id, note_id, target_app, title, status, created_at`,
-          [DEFAULT_USER_ID, note.id, target, title, JSON.stringify({ text: payloadText })]
+          [note.id, target, title, JSON.stringify({ text: payloadText })]
         );
         const r = rowRes.rows[0];
         out.push({

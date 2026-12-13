@@ -1,18 +1,20 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from '@/lib/db';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 
 export async function POST(
   req: Request,
   context: { params: { id: string } }
 ) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     const noteId = context.params.id;
     const { reason } = (await req.json()) as { reason?: string };
 
     const noteRes = await getPool().query<{ title: string; content_md: string }>(
       `SELECT title, content_md FROM notes WHERE id = $1 AND user_id = $2`,
-      [noteId, DEFAULT_USER_ID]
+      [noteId, userId]
     );
     const note = noteRes.rows[0];
     if (!note) {
@@ -29,7 +31,7 @@ export async function POST(
       `INSERT INTO note_snapshots (user_id, note_id, reason, title, content_md)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, reason, title, content_md, created_at`,
-      [DEFAULT_USER_ID, noteId, (reason || 'Manual snapshot').trim(), note.title, note.content_md]
+      [noteId, (reason || 'Manual snapshot').trim(), note.title, note.content_md]
     );
 
     const row = snapRes.rows[0];

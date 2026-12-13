@@ -32,6 +32,21 @@ export async function ensureDatabaseReady(): Promise<void> {
         await client.query(`CREATE EXTENSION IF NOT EXISTS "pgcrypto";`);
         await client.query(`CREATE EXTENSION IF NOT EXISTS "vector";`);
         await client.query(`
+          CREATE TABLE IF NOT EXISTS users (
+            id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            email         TEXT NOT NULL UNIQUE,
+            name          TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS user_sessions (
+            id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash  TEXT NOT NULL UNIQUE,
+            expires_at  TIMESTAMPTZ NOT NULL,
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS idx_user_sessions_token ON user_sessions (token_hash);
           CREATE TABLE IF NOT EXISTS notebooks (
             id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             user_id     UUID NOT NULL,
@@ -74,6 +89,8 @@ export async function ensureDatabaseReady(): Promise<void> {
             embedding   VECTOR(1536),
             updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
           );
+          CREATE INDEX IF NOT EXISTS idx_note_chunks_user_note ON note_chunks (user_id, note_id);
+          CREATE INDEX IF NOT EXISTS idx_note_chunks_fts ON note_chunks USING GIN (to_tsvector('english', content));
           CREATE TABLE IF NOT EXISTS tasks (
             id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             user_id     UUID NOT NULL,
@@ -97,6 +114,39 @@ export async function ensureDatabaseReady(): Promise<void> {
             created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
           );
           CREATE INDEX IF NOT EXISTS idx_transcript_note_time ON transcript_segments (note_id, start_ms);
+          CREATE TABLE IF NOT EXISTS audio_recordings (
+            id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id     UUID NOT NULL,
+            note_id     UUID NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            mime_type   TEXT NOT NULL DEFAULT 'audio/webm',
+            data        BYTEA NOT NULL,
+            duration_ms INT,
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS idx_audio_recordings_note ON audio_recordings (note_id, created_at DESC);
+          CREATE TABLE IF NOT EXISTS attachments (
+            id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id     UUID NOT NULL,
+            note_id     UUID REFERENCES notes(id) ON DELETE SET NULL,
+            filename    TEXT NOT NULL,
+            mime_type   TEXT NOT NULL,
+            size_bytes  INT NOT NULL,
+            data        BYTEA NOT NULL,
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS idx_attachments_user ON attachments (user_id, created_at DESC);
+          CREATE TABLE IF NOT EXISTS calendar_events (
+            id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id        UUID NOT NULL,
+            title          TEXT NOT NULL,
+            start_time     TIMESTAMPTZ NOT NULL,
+            end_time       TIMESTAMPTZ,
+            location       TEXT,
+            description    TEXT,
+            linked_note_id UUID REFERENCES notes(id) ON DELETE SET NULL,
+            created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS idx_calendar_events_user_start ON calendar_events (user_id, start_time);
           CREATE TABLE IF NOT EXISTS note_snapshots (
             id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             user_id     UUID NOT NULL,

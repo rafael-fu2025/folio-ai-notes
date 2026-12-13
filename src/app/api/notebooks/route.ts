@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
-import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from '@/lib/db';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { getCurrentUserId } from '@/lib/auth';
 
 export async function POST(req: Request) {
   try {
+    const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     const { name } = (await req.json()) as { name?: string };
     const clean = (name || '').trim();
@@ -14,7 +16,7 @@ export async function POST(req: Request) {
        VALUES ($1, $2)
        ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name
        RETURNING id, name, created_at`,
-      [DEFAULT_USER_ID, clean]
+      [clean]
     );
     const row = res.rows[0];
     return NextResponse.json({

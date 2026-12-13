@@ -114,3 +114,23 @@
     animation: none;
   }
 }
+
+
+@media print {
+  aside,
+  header,
+  nav,
+  button,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  main {
+    overflow: visible !important;
+    height: auto !important;
+    width: 100% !important;
+  }
+}

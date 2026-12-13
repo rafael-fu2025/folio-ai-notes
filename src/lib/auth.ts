@@ -1,0 +1,84 @@
+import crypto from 'crypto';
+import { cookies } from 'next/headers';
+import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from './db';
+import { AuthUser } from './types';
+
+export const SESSION_COOKIE = 'folio_session';
+const SESSION_TTL_DAYS = 30;
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const [salt, hash] = stored.split(':');
+  if (!salt || !hash) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+export async function createSession(userId: string): Promise<string> {
+  await ensureDatabaseReady();
+  const pool = getPool();
+  const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const expiresAt = new Date(Date.now() + SESSION_TTL_DAYS * 86400 * 1000);
+  await pool.query(
+    `INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+    [userId, tokenHash, expiresAt.toISOString()]
+  );
+  return token;
+}
+
+export async function deleteSessionByToken(token: string): Promise<void> {
+  await ensureDatabaseReady();
+  const pool = getPool();
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  await pool.query(`DELETE FROM user_sessions WHERE token_hash = $1`, [tokenHash]);
+}
+
+export async function getCurrentUser(): Promise<AuthUser> {
+  try {
+    const cookieStore = cookies();
+    const token = cookieStore.get(SESSION_COOKIE)?.value;
+    if (token) {
+      await ensureDatabaseReady();
+      const pool = getPool();
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const res = await pool.query<{ id: string; email: string; name: string }>(
+        `SELECT u.id, u.email, u.name
+         FROM user_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.expires_at > now()
+         LIMIT 1`,
+        [tokenHash]
+      );
+      if (res.rows[0]) {
+        return {
+          id: res.rows[0].id,
+          email: res.rows[0].email,
+          name: res.rows[0].name,
+          isDefaultLocal: false,
+        };
+      }
+    }
+  } catch {
+    // Fall back to default local workspace when outside request context or DB not ready
+  }
+
+  return {
+    id: DEFAULT_USER_ID,
+    email: 'local@folio.workspace',
+    name: 'Local Workspace',
+    isDefaultLocal: true,
+  };
+}
+
+export async function getCurrentUserId(): Promise<string> {
+  const user = await getCurrentUser();
+  return user.id;
+}
