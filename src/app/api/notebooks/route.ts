@@ -1,11 +1,26 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { getCurrentUser } from '@/lib/auth';
+import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 
 export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
+    const user = await getCurrentUser();
+    const userId = user.id;
     await ensureDatabaseReady();
+    const tierSpec = WORKSPACE_TIERS[normalizeTier(user.tier)];
+    if (!user.isAdmin && tierSpec.maxNotebooks !== null) {
+      const cnt = await getPool().query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM notebooks WHERE user_id = $1`,
+        [userId]
+      );
+      if (Number(cnt.rows[0]?.total || 0) >= tierSpec.maxNotebooks) {
+        return NextResponse.json(
+          { error: `Your ${tierSpec.label} plan allows up to ${tierSpec.maxNotebooks} notebooks. Ask your admin to upgrade your workspace tier.` },
+          { status: 403 }
+        );
+      }
+    }
     const { name } = (await req.json()) as { name?: string };
     const clean = (name || '').trim();
     if (!clean) {

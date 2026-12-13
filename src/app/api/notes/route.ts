@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { getCurrentUser, getCurrentUserId } from '@/lib/auth';
+import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { Note, NoteType } from '@/lib/types';
 
@@ -85,7 +86,22 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
+    const user = await getCurrentUser();
+    const userId = user.id;
+    const tierSpec = WORKSPACE_TIERS[normalizeTier(user.tier)];
+    if (!user.isAdmin && tierSpec.maxNotes !== null) {
+      await ensureDatabaseReady();
+      const cnt = await getPool().query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM notes WHERE user_id = $1 AND is_archived = false`,
+        [userId]
+      );
+      if (Number(cnt.rows[0]?.total || 0) >= tierSpec.maxNotes) {
+        return NextResponse.json(
+          { error: `Your ${tierSpec.label} plan allows up to ${tierSpec.maxNotes} active notes. Ask your admin to upgrade your workspace tier.` },
+          { status: 403 }
+        );
+      }
+    }
     const body = (await req.json()) as {
       title?: string;
       folder?: string;

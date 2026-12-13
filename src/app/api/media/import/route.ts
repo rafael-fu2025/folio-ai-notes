@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
-import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { getCurrentUserId } from '@/lib/auth';
+import { withTransaction } from '@/lib/db';
+import {
+  getAiConfigFromDb,
+  resolveNotebookIdByName,
+  syncNoteDerivedTables,
+} from '@/lib/workspaceRepo';
 import { deriveChatCompletionsUrls } from '@/lib/ai/provider';
+import { Note, NoteType } from '@/lib/types';
 
 function decodeHtml(s: string): string {
   return s
@@ -27,8 +34,72 @@ function extractYouTubeId(url: string): string | null {
   return null;
 }
 
+async function createImportedNote(
+  userId: string,
+  opts: {
+    title: string;
+    content: string;
+    folder: string;
+    type: NoteType;
+    tags: string[];
+    properties: Record<string, string>;
+  }
+): Promise<Note> {
+  return withTransaction<Note>(async (client) => {
+    const notebookId = await resolveNotebookIdByName(client, opts.folder, userId);
+    const res = await client.query<{
+      id: string;
+      notebook_id: string | null;
+      title: string;
+      note_type: NoteType;
+      content_md: string;
+      properties: Record<string, string>;
+      tags: string[];
+      is_pinned: boolean;
+      is_archived: boolean;
+      is_private: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `INSERT INTO notes (user_id, notebook_id, title, note_type, content_md, properties, tags, is_pinned)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::text[], false)
+       RETURNING id, notebook_id, title, note_type, content_md, properties, tags, is_pinned, is_archived, is_private, created_at, updated_at`,
+      [
+        userId,
+        notebookId,
+        opts.title,
+        opts.type,
+        opts.content,
+        JSON.stringify(opts.properties),
+        opts.tags,
+      ]
+    );
+    const r = res.rows[0];
+    await syncNoteDerivedTables(client, r.id, r.content_md, r.title, userId);
+    return {
+      id: r.id,
+      title: r.title,
+      notebookId: r.notebook_id,
+      folder: opts.folder,
+      type: r.note_type,
+      properties: r.properties ?? {},
+      tags: r.tags ?? [],
+      pinned: r.is_pinned,
+      archived: r.is_archived,
+      isPrivate: r.is_private,
+      hasTranscript: false,
+      transcript: [],
+      snapshots: [],
+      createdAt: new Date(r.created_at).getTime(),
+      updatedAt: new Date(r.updated_at).getTime(),
+      content: r.content_md,
+    };
+  });
+}
+
 export async function POST(req: Request) {
   try {
+    const userId = await getCurrentUserId();
     const contentType = req.headers.get('content-type') || '';
 
     // 1. Photo / Document OCR via Vision-capable global AI endpoint
@@ -108,11 +179,17 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: lastErr }, { status: 502 });
       }
 
-      return NextResponse.json({
-        ok: true,
-        title: file.name.replace(/\.[^.]+$/, ''),
-        text: extracted,
+      const title = file.name.replace(/\.[^.]+$/, '') || 'Scanned Photo';
+      const note = await createImportedNote(userId, {
+        title,
+        content: extracted,
+        folder: 'Scans',
+        type: 'Note',
+        tags: ['ocr', 'scan'],
+        properties: { sourceFile: file.name },
       });
+
+      return NextResponse.json({ ok: true, note, title: note.title, text: extracted });
     }
 
     // 2. Online video link import (YouTube or general video URL)
@@ -177,10 +254,21 @@ export async function POST(req: Request) {
           : '\n> No public captions were found on this link. Add your own notes below or upload the audio file in the Transcript panel.',
       ].filter(Boolean);
 
+      const content = parts.join('\n');
+      const note = await createImportedNote(userId, {
+        title,
+        content,
+        folder: 'Media',
+        type: 'Research',
+        tags: ['video'],
+        properties: { sourceUrl: cleanUrl },
+      });
+
       return NextResponse.json({
         ok: true,
-        title,
-        content: parts.join('\n'),
+        note,
+        title: note.title,
+        content,
         hasCaptions: Boolean(transcriptText),
       });
     }

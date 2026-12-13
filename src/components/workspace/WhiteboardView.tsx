@@ -14,7 +14,14 @@ interface Props {
 const DEFAULT_BOARDS = ['Main Board', 'Projects', 'Ideas'];
 
 export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }: Props) {
-  const [boards, setBoards] = useState<string[]>(DEFAULT_BOARDS);
+  const [customBoards, setCustomBoards] = useState<string[]>([]);
+  const boards = useMemo(() => {
+    const set = new Set<string>([...DEFAULT_BOARDS, ...customBoards]);
+    notes.forEach((n) => {
+      if (!n.archived && n.properties?.board) set.add(n.properties.board);
+    });
+    return Array.from(set);
+  }, [notes, customBoards]);
   const [activeBoard, setActiveBoard] = useState<string>('Main Board');
   const [newBoardName, setNewBoardName] = useState('');
   const [addingBoard, setAddingBoard] = useState(false);
@@ -119,7 +126,7 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
                   e.preventDefault();
                   const clean = newBoardName.trim();
                   if (clean && !boards.includes(clean)) {
-                    setBoards((prev) => [...prev, clean]);
+                    setCustomBoards((prev) => [...prev, clean]);
                     setActiveBoard(clean);
                   }
                   setNewBoardName('');

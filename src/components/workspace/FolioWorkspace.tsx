@@ -727,7 +727,7 @@ export function FolioWorkspace() {
       const res = await fetch(`/api/notes/${activeNote.id}/share`, {
         method: revoke ? 'DELETE' : 'POST',
       });
-      const data = (await res.json()) as { token?: string; error?: string };
+      const data = (await res.json()) as { shareToken?: string; token?: string; error?: string };
       if (!res.ok) {
         showToast(data.error || 'Could not update share link');
         return;
@@ -735,9 +735,10 @@ export function FolioWorkspace() {
       if (revoke) {
         store.updateNote(activeNote.id, { shareToken: null }, false);
         showToast('Public share link revoked');
-      } else if (data.token) {
-        store.updateNote(activeNote.id, { shareToken: data.token }, false);
-        const shareUrl = `${window.location.origin}/share/${data.token}`;
+      } else if (data.shareToken || data.token) {
+        const tok = (data.shareToken || data.token)!;
+        store.updateNote(activeNote.id, { shareToken: tok }, false);
+        const shareUrl = `${window.location.origin}/share/${tok}`;
         await navigator.clipboard?.writeText(shareUrl).catch(() => {});
         showToast('Public summary link copied to clipboard');
       }
