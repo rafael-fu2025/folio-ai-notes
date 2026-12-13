@@ -152,7 +152,7 @@ export function CalendarView({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-semibold flex items-center gap-2">
-              <CalendarIcon className="w-5 h-5 text-accent" />
+              <CalendarIcon className="w-5 h-5 text-accent-600 dark:text-emerald-300" />
               Calendar & Daily Notes
             </h1>
             <p className="text-xs text-ink-500 mt-0.5">
@@ -171,7 +171,7 @@ export function CalendarView({
               type="button"
               disabled={importing}
               onClick={() => icsInputRef.current?.click()}
-              className="h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 bg-paper-0 dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1.5"
+              className="h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1.5"
             >
               {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
               Import .ics
@@ -179,7 +179,7 @@ export function CalendarView({
             <button
               type="button"
               onClick={() => setAdding((v) => !v)}
-              className="h-8 px-3 r-control text-xs bg-ink-900 text-paper-0 dark:bg-paper-100 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 hover:opacity-90"
+              className="h-8 px-3 r-control text-xs bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 hover:opacity-90"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Event
@@ -189,7 +189,7 @@ export function CalendarView({
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Month Grid */}
-          <div className="lg:col-span-2 r-panel border border-paper-200 dark:border-ink-800 bg-paper-0 dark:bg-ink-900 p-4">
+          <div className="lg:col-span-2 r-panel border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 p-4">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-sm font-semibold">{monthLabel}</h2>
               <div className="flex items-center gap-1">
@@ -245,20 +245,20 @@ export function CalendarView({
                     onDoubleClick={() => void onOpenDailyDate(cell.iso!)}
                     className={`h-16 p-1.5 r-control border text-left flex flex-col justify-between transition-colors ${
                       isSelected
-                        ? 'border-accent bg-accent-soft/60 dark:bg-accent/15'
+                        ? 'border-accent-600 bg-accent-50/80 dark:bg-accent-900/40'
                         : 'border-paper-200/70 dark:border-ink-800 hover:bg-paper-100/70 dark:hover:bg-ink-800/70'
                     }`}
                   >
                     <span
                       className={`text-[11px] font-medium inline-flex items-center justify-center w-5 h-5 rounded-full ${
-                        isToday ? 'bg-accent text-white' : ''
+                        isToday ? 'bg-accent-600 text-white' : ''
                       }`}
                     >
                       {cell.date.getDate()}
                     </span>
                     <div className="flex items-center gap-1 flex-wrap">
                       {dayEvents.length > 0 && (
-                        <span className="r-tag px-1 py-0 text-[9px] bg-accent text-white">
+                        <span className="r-tag px-1 py-0 text-[9px] bg-accent-600 text-white">
                           {dayEvents.length} ev
                         </span>
                       )}
@@ -275,7 +275,7 @@ export function CalendarView({
           </div>
 
           {/* Selected Day Agenda */}
-          <div className="r-panel border border-paper-200 dark:border-ink-800 bg-paper-0 dark:bg-ink-900 p-4 flex flex-col gap-4">
+          <div className="r-panel border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 p-4 flex flex-col gap-4">
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs font-semibold">{selectedIso}</div>
@@ -286,7 +286,7 @@ export function CalendarView({
               <button
                 type="button"
                 onClick={() => void onOpenDailyDate(selectedIso)}
-                className="h-7 px-2.5 r-control text-[11px] bg-accent-soft text-accent border border-accent/25 hover:bg-accent hover:text-white transition-colors inline-flex items-center gap-1"
+                className="h-7 px-2.5 r-control text-[11px] bg-accent-50 dark:bg-accent-900/40 text-accent-600 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-600 hover:text-white transition-colors inline-flex items-center gap-1"
               >
                 <FilePlus2 className="w-3 h-3" />
                 Daily Note
@@ -304,21 +304,21 @@ export function CalendarView({
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="Meeting title"
-                  className="w-full h-8 px-2.5 r-control text-xs bg-paper-0 dark:bg-ink-900 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                  className="w-full h-8 px-2.5 r-control text-xs bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 focus:outline-none"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="time"
                     value={newTime}
                     onChange={(e) => setNewTime(e.target.value)}
-                    className="h-8 px-2 r-control text-xs bg-paper-0 dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                    className="h-8 px-2 r-control text-xs bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
                   />
                   <input
                     type="text"
                     value={newLocation}
                     onChange={(e) => setNewLocation(e.target.value)}
                     placeholder="Zoom / Room"
-                    className="h-8 px-2 r-control text-xs bg-paper-0 dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                    className="h-8 px-2 r-control text-xs bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
                   />
                 </div>
                 <div className="flex justify-end gap-1.5">
@@ -332,7 +332,7 @@ export function CalendarView({
                   <button
                     type="submit"
                     disabled={savingEvent}
-                    className="h-7 px-2.5 r-control text-[11px] bg-ink-900 text-paper-0 dark:bg-paper-100 dark:text-ink-950 inline-flex items-center gap-1"
+                    className="h-7 px-2.5 r-control text-[11px] bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 inline-flex items-center gap-1"
                   >
                     {savingEvent && <Loader2 className="w-3 h-3 animate-spin" />}
                     Save
@@ -358,7 +358,7 @@ export function CalendarView({
                       <button
                         type="button"
                         onClick={() => void onDeleteEvent(ev.id)}
-                        className="text-ink-400 hover:text-danger p-0.5"
+                        className="text-ink-400 hover:text-red-600 dark:hover:text-red-400 p-0.5"
                         aria-label="Delete event"
                       >
                         <Trash2 className="w-3 h-3" />
@@ -383,7 +383,7 @@ export function CalendarView({
                       <button
                         type="button"
                         onClick={() => onOpenNote(ev.linkedNoteId!)}
-                        className="text-[11px] text-accent hover:underline inline-flex items-center gap-1 font-medium"
+                        className="text-[11px] text-accent-600 dark:text-emerald-300 hover:underline inline-flex items-center gap-1 font-medium"
                       >
                         <ExternalLink className="w-3 h-3" />
                         Open Meeting Note
@@ -400,7 +400,7 @@ export function CalendarView({
                             setStartingId(null);
                           }
                         }}
-                        className="h-6 px-2 r-control text-[10px] bg-accent-soft text-accent border border-accent/25 hover:bg-accent hover:text-white inline-flex items-center gap-1 transition-colors"
+                        className="h-6 px-2 r-control text-[10px] bg-accent-50 dark:bg-accent-900/40 text-accent-600 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-600 hover:text-white inline-flex items-center gap-1 transition-colors"
                       >
                         {startingId === ev.id ? (
                           <Loader2 className="w-3 h-3 animate-spin" />

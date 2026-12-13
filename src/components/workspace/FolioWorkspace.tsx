@@ -1338,7 +1338,7 @@ export function FolioWorkspace() {
             </div>
           ) : (
             paginatedNotes.map((note) => {
-              const selected = note.id === store.activeNoteId && store.view !== 'tasks' && store.view !== 'graph';
+              const selected = note.id === store.activeNoteId && !['tasks', 'graph', 'calendar', 'database'].includes(store.view);
               const openCount = extractTasks(note.content).filter((t) => !t.done).length;
               return (
                 <button
@@ -1492,7 +1492,7 @@ export function FolioWorkspace() {
                 <PanelLeft className="w-4 h-4" />
               </button>
             </Tooltip>
-            {activeNote && (
+            {activeNote && !['tasks', 'graph', 'calendar', 'database'].includes(store.view) && (
               <CustomSelect
                 value={activeNote.folder}
                 onChange={(v) => store.updateNote(activeNote.id, { folder: v }, true)}
@@ -1528,7 +1528,7 @@ export function FolioWorkspace() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            {activeNote && (
+            {activeNote && !['tasks', 'graph', 'calendar', 'database'].includes(store.view) && (
               <>
                 <div className="hidden sm:flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
                   {(['write', 'split', 'read'] as const).map((m) => (
@@ -2407,7 +2407,7 @@ export function FolioWorkspace() {
                                 value={editingSpeakerVal}
                                 onChange={(e) => setEditingSpeakerVal(e.target.value)}
                                 onBlur={() => setEditingSpeakerId(null)}
-                                className="w-24 h-5 px-1.5 r-tag text-[11px] bg-paper-50 dark:bg-ink-900 border border-accent focus:outline-none"
+                                className="w-24 h-5 px-1.5 r-tag text-[11px] bg-paper-50 dark:bg-ink-900 border border-accent-600 focus:outline-none"
                               />
                             </form>
                           ) : (
@@ -2419,7 +2419,7 @@ export function FolioWorkspace() {
                                 setEditingSpeakerVal(seg.speaker);
                               }}
                               title="Click to rename speaker"
-                              className="font-semibold hover:text-accent text-left"
+                              className="font-semibold hover:text-accent-600 dark:hover:text-emerald-300 text-left"
                             >
                               {seg.speaker}
                             </button>
@@ -2434,7 +2434,7 @@ export function FolioWorkspace() {
                             }}
                             title={activeNote.hasAudio ? 'Jump audio to timestamp' : undefined}
                             className={`font-mono text-[10px] ${
-                              activeNote.hasAudio ? 'text-accent hover:underline' : 'text-ink-400'
+                              activeNote.hasAudio ? 'text-accent-600 dark:text-emerald-300 hover:underline' : 'text-ink-400'
                             }`}
                           >
                             {seg.time}
@@ -2830,7 +2830,7 @@ export function FolioWorkspace() {
                   <button
                     key={n.id}
                     onClick={() => store.setActiveNoteId(n.id)}
-                    className="w-full text-left p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600/40"
+                    className="w-full text-left p-2 mb-1.5 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 hover:border-accent-600-600/40"
                   >
                     <div className="font-medium truncate">{n.title}</div>
                     {snippet && (
@@ -2857,7 +2857,7 @@ export function FolioWorkspace() {
                       <button
                         type="button"
                         onClick={() => store.setActiveNoteId(n.id)}
-                        className="font-medium truncate hover:text-accent text-left"
+                        className="font-medium truncate hover:text-accent-600 dark:hover:text-emerald-300 text-left"
                       >
                         {n.title || 'Untitled'}
                       </button>
@@ -2873,7 +2873,7 @@ export function FolioWorkspace() {
                             store.updateNote(n.id, { content: updated }, true);
                             showToast(`Linked "${n.title}"`);
                           }}
-                          className="r-tag px-1.5 py-0.5 text-[10px] bg-accent-soft text-accent hover:bg-accent hover:text-white shrink-0"
+                          className="r-tag px-1.5 py-0.5 text-[10px] bg-accent-50 dark:bg-accent-900/40 text-accent-600 dark:text-emerald-300 hover:bg-accent-600 hover:text-white shrink-0"
                         >
                           Link
                         </button>
