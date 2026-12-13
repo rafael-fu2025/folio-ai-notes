@@ -125,7 +125,7 @@ export async function POST(req: Request) {
 
     const sourceContext = selectedText?.trim()
       ? selectedText.trim()
-      : `# ${note.title || 'Untitled'}\n${note.content}${transcriptBlock}`;
+      : `${note.title ? `# ${note.title}\n\n` : ''}${note.content || ''}${transcriptBlock}`.trim();
 
     if (!sourceContext.replace(/^#\s*Untitled\s*$/i, '').trim()) {
       return NextResponse.json(
@@ -134,7 +134,14 @@ export async function POST(req: Request) {
       );
     }
 
-    const res = await requestOpenAICompatible(aiConfig, userPrompt, sourceContext, systemPrompt);
+    const strictSystem = `${systemPrompt} Strictly operate ONLY on the exact text inside ---BEGIN TEXT--- and ---END TEXT---. Never invent new topics, examples, or unrelated sentences. Preserve Markdown image embeds like ![name](/api/attachments/...) verbatim without altering URLs.`;
+    const fullUserPrompt = `${userPrompt}\n\n---BEGIN TEXT---\n${sourceContext}\n---END TEXT---`;
+    const transformConfig: AiConfig = {
+      ...aiConfig,
+      temperature: Math.min(aiConfig.temperature ?? 0.3, 0.2),
+    };
+
+    const res = await requestOpenAICompatible(transformConfig, fullUserPrompt, '', strictSystem);
     if (!res.ok || !res.text) {
       return NextResponse.json(
         { error: res.error || 'AI writing tool failed.' },

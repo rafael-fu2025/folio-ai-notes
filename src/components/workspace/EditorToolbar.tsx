@@ -132,7 +132,7 @@ export function EditorToolbar({
   if (onCreateFlashcard) {
     writingMenuItems.push({
       id: 'flashcard',
-      label: 'Create Flashcard from Selection',
+      label: 'Flashcard from Selection',
       shortcut: 'Ctrl+Shift+F',
       icon: <GraduationCap className="w-3.5 h-3.5" />,
       dividerBefore: true,
@@ -314,6 +314,7 @@ export function EditorToolbar({
             <button
               type="button"
               disabled={disabled || aiBusyAction !== null}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onAiAction(action)}
               className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 capitalize flex items-center gap-1 transition-colors disabled:opacity-50"
             >
@@ -326,6 +327,7 @@ export function EditorToolbar({
         <DropdownMenu
           ariaLabel="Writing and translation tools"
           align="right"
+          widthClass="w-64"
           trigger={
             <span className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 inline-flex items-center gap-1 cursor-pointer">
               {aiBusyAction && !['enhance', 'summarize', 'tasks', 'tighten'].includes(aiBusyAction) ? (

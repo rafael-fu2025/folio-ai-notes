@@ -86,13 +86,6 @@ function buildMessages(
     { role: 'system', content: systemContent },
   ];
 
-  if (contextText) {
-    messages.push({
-      role: 'system',
-      content: `Workspace context:\n${contextText.slice(0, 24000)}`,
-    });
-  }
-
   if (history && history.length > 0) {
     const trimmedHistory = history.slice(-10);
     for (const turn of trimmedHistory) {
@@ -105,9 +98,13 @@ function buildMessages(
     }
   }
 
+  const finalUserContent = contextText
+    ? `${userPrompt}\n\n---BEGIN NOTE CONTEXT---\n${contextText.slice(0, 24000)}\n---END NOTE CONTEXT---`
+    : userPrompt;
+
   messages.push({
     role: 'user',
-    content: userPrompt,
+    content: finalUserContent,
   });
 
   return messages;

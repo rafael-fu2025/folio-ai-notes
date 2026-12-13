@@ -126,6 +126,7 @@ export function DropdownMenu({
                   type="button"
                   role="menuitem"
                   disabled={item.disabled}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     setOpen(false);
                     item.onClick();
@@ -163,6 +164,7 @@ export function DropdownMenu({
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
