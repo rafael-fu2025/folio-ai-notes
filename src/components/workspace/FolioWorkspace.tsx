@@ -71,7 +71,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+import { FOLIO_CLIENT_ID, useWorkspaceStore } from '@/store/useWorkspaceStore';
 import {
   extractHeadings,
   extractTasks,
@@ -250,6 +250,45 @@ export function FolioWorkspace() {
     void store.hydrate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live multi-device sync via Server-Sent Events (SSE)
+  useEffect(() => {
+    if (!store.dbConnected || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return;
+    }
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSync = () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        void store.syncFromServer();
+      }, 150);
+    };
+
+    const es = new EventSource('/api/workspace/events');
+    es.addEventListener('sync', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { clientId?: string | null };
+        if (data.clientId && data.clientId === FOLIO_CLIENT_ID) return;
+      } catch {
+        // ignore parse errors
+      }
+      scheduleSync();
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      es.close();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.dbConnected, store.user?.id]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', store.darkMode);

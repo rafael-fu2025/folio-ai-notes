@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function POST(req: Request) {
   try {
@@ -34,6 +35,7 @@ export async function POST(req: Request) {
       [userId, clean]
     );
     const row = res.rows[0];
+    publishWorkspaceEvent(userId, { resource: 'notebook', id: row.id, clientId: req.headers.get('x-folio-client-id') });
     return NextResponse.json({
       id: row.id,
       name: row.name,

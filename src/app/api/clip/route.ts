@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withTransaction } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/auth';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 
 function decodeEntities(str: string): string {
@@ -133,6 +134,7 @@ export async function POST(req: Request) {
       };
     });
 
+    publishWorkspaceEvent(userId, { resource: 'note', id: note.id });
     return NextResponse.json({ ok: true, note }, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to clip web page';

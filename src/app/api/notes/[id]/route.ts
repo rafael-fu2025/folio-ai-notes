@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/auth';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { NoteType } from '@/lib/types';
 
@@ -95,6 +96,7 @@ export async function PATCH(
     if (!updated) {
       return NextResponse.json({ error: 'Note not found.' }, { status: 404 });
     }
+    publishWorkspaceEvent(userId, { resource: 'note', id: noteId, clientId: req.headers.get('x-folio-client-id') });
     return NextResponse.json(updated);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to update note';
@@ -113,6 +115,7 @@ export async function DELETE(
       context.params.id,
       userId,
     ]);
+    publishWorkspaceEvent(userId, { resource: 'note', id: context.params.id, clientId: _req.headers.get('x-folio-client-id') });
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to delete note';

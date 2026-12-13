@@ -24,6 +24,11 @@ import {
 
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+export const FOLIO_CLIENT_ID =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `folio-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+
 interface WorkspaceState {
   loading: boolean;
   dbConnected: boolean;
@@ -51,6 +56,7 @@ interface WorkspaceState {
   proposals: ActionProposal[];
 
   hydrate: () => Promise<void>;
+  syncFromServer: () => Promise<void>;
   setOfflineStatus: (offline: boolean) => void;
   syncOfflineQueue: () => Promise<number>;
 
@@ -117,7 +123,7 @@ interface WorkspaceState {
 async function patchNoteOnServer(id: string, patch: Partial<Note>): Promise<boolean> {
   const res = await fetch(`/api/notes/${id}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
     body: JSON.stringify({
       title: patch.title,
       folder: patch.folder,
@@ -215,6 +221,45 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : true,
         offlineQueueCount: getOfflineQueueCount(),
       });
+    }
+  },
+
+  syncFromServer: async () => {
+    try {
+      const res = await fetch('/api/workspace', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data.dbConnected) return;
+
+      const serverNotes: Note[] = data.notes || [];
+      set((state) => {
+        const localById = new Map(state.notes.map((n) => [n.id, n]));
+        const mergedNotes = serverNotes.map((sn) => {
+          if (pendingTimers.has(sn.id)) {
+            const local = localById.get(sn.id);
+            if (local) return local;
+          }
+          return sn;
+        });
+        const validActive =
+          state.activeNoteId && mergedNotes.some((n) => n.id === state.activeNoteId)
+            ? state.activeNoteId
+            : mergedNotes.find((n) => !n.archived)?.id ?? null;
+
+        return {
+          dbConnected: true,
+          user: data.user || state.user,
+          notebooks: data.notebooks || [],
+          notes: mergedNotes,
+          aiConfig: data.aiConfig || state.aiConfig,
+          recipes: data.recipes || [],
+          proposals: data.proposals || [],
+          calendarEvents: data.calendarEvents || [],
+          activeNoteId: validActive,
+        };
+      });
+    } catch {
+      // ignore transient background sync errors
     }
   },
 
@@ -317,7 +362,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       const res = await fetch('/api/notes', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
         body: JSON.stringify({
           title: opts?.title ?? '',
           folder,
@@ -528,7 +573,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeNoteId: s.activeNoteId === id ? remaining.find((n) => !n.archived)?.id ?? null : s.activeNoteId,
       };
     });
-    await fetch(`/api/notes/${id}`, { method: 'DELETE' }).catch(() => {});
+    await fetch(`/api/notes/${id}`, { method: 'DELETE', headers: { 'x-folio-client-id': FOLIO_CLIENT_ID } }).catch(() => {});
   },
 
   clipWebPage: async (url, folder) => {

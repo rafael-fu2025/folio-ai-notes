@@ -4,6 +4,7 @@ import { getCurrentUser, getCurrentUserId } from '@/lib/auth';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { Note, NoteType } from '@/lib/types';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export const dynamic = 'force-dynamic';
 
@@ -163,6 +164,7 @@ export async function POST(req: Request) {
       };
     });
 
+    publishWorkspaceEvent(userId, { resource: 'note', id: created.id, clientId: req.headers.get('x-folio-client-id') });
     return NextResponse.json(created, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to create note';

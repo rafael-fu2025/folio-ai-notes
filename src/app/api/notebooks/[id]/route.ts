@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getCurrentUserId } from '@/lib/auth';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function DELETE(
   _req: Request,
@@ -13,6 +14,7 @@ export async function DELETE(
       context.params.id,
       userId,
     ]);
+    publishWorkspaceEvent(userId, { resource: 'notebook', id: context.params.id });
     return NextResponse.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to delete notebook';

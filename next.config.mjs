@@ -1,6 +1,19 @@
 /** @type {import('next').NextConfig} */
+const extraOrigins = (process.env.ALLOWED_DEV_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 const nextConfig = {
   reactStrictMode: true,
+  allowedDevOrigins: [
+    'localhost',
+    '127.0.0.1',
+    '192.168.1.12',
+    '192.168.*.*',
+    '10.*.*.*',
+    ...extraOrigins,
+  ],
 };
 
 export default nextConfig;

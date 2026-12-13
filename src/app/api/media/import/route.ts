@@ -8,6 +8,7 @@ import {
 } from '@/lib/workspaceRepo';
 import { deriveChatCompletionsUrls } from '@/lib/ai/provider';
 import { Note, NoteType } from '@/lib/types';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 function decodeHtml(s: string): string {
   return s
@@ -189,6 +190,7 @@ export async function POST(req: Request) {
         properties: { sourceFile: file.name },
       });
 
+      publishWorkspaceEvent(userId, { resource: 'note', id: note.id });
       return NextResponse.json({ ok: true, note, title: note.title, text: extracted });
     }
 
@@ -264,6 +266,7 @@ export async function POST(req: Request) {
         properties: { sourceUrl: cleanUrl },
       });
 
+      publishWorkspaceEvent(userId, { resource: 'note', id: note.id });
       return NextResponse.json({
         ok: true,
         note,
