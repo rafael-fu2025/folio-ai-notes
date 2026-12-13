@@ -6,17 +6,21 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUp,
+  ArrowUpDown,
   AudioLines,
+  BookOpen,
   CalendarDays,
   CheckSquare,
   Copy,
   Download,
   Feather,
+  FileCode2,
   FileDown,
   FileText,
   Folder,
   FolderPlus,
   GitFork,
+  Globe,
   History,
   Loader2,
   Maximize2,
@@ -34,6 +38,8 @@ import {
   Sun,
   Trash2,
   Upload,
+  User,
+  Users,
   Wand2,
   X,
 } from 'lucide-react';
@@ -50,6 +56,8 @@ import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
 import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspace/EditorToolbar';
 import { useLiveTranscription } from '@/lib/useLiveTranscription';
+import { CustomSelect } from '@/components/ui/CustomSelect';
+import { DropdownMenu } from '@/components/ui/DropdownMenu';
 
 const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
   { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
@@ -87,7 +95,6 @@ export function FolioWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'ai' | 'recipes' | 'mcp' | 'privacy'>('ai');
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -132,7 +139,6 @@ export function FolioWorkspace() {
     setBriefBullets([]);
     setBriefError(null);
     setRecipeOutput(null);
-    setMoreMenuOpen(false);
     setSlashOpen(false);
   }, [store.activeNoteId]);
 
@@ -145,8 +151,7 @@ export function FolioWorkspace() {
         setPaletteOpen(false);
         setSettingsOpen(false);
         setHistoryOpen(false);
-        setMoreMenuOpen(false);
-        setSlashOpen(false);
+            setSlashOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -844,15 +849,20 @@ export function FolioWorkspace() {
           <h2 className="text-sm font-semibold tracking-tight truncate capitalize">
             {store.view.startsWith('folder:') ? store.view.slice(7) : store.view === 'all' ? 'All Notes' : store.view}
           </h2>
-          <select
+          <CustomSelect
             value={store.sortBy}
-            onChange={(e) => store.setSortBy(e.target.value as 'updated' | 'created' | 'title')}
-            className="text-[11px] font-medium bg-transparent text-ink-500 focus:outline-none"
-          >
-            <option value="updated">Recent</option>
-            <option value="created">Created</option>
-            <option value="title">Title A–Z</option>
-          </select>
+            onChange={(v) => store.setSortBy(v as 'updated' | 'created' | 'title')}
+            variant="ghost"
+            align="right"
+            menuWidthClass="min-w-[144px]"
+            leadingIcon={<ArrowUpDown className="w-3 h-3" />}
+            ariaLabel="Sort notes"
+            options={[
+              { value: 'updated', label: 'Recent' },
+              { value: 'created', label: 'Created' },
+              { value: 'title', label: 'Title A–Z' },
+            ]}
+          />
         </div>
 
         <div className="p-2.5 border-b border-paper-200 dark:border-ink-800 shrink-0">
@@ -937,19 +947,37 @@ export function FolioWorkspace() {
               <PanelLeft className="w-4 h-4" />
             </button>
             {activeNote && (
-              <div className="flex items-center gap-1.5 text-ink-700 dark:text-paper-200 min-w-0">
-                <Folder className="w-3.5 h-3.5 text-ink-400 shrink-0" />
-                <select
-                  value={activeNote.folder}
-                  onChange={(e) => store.updateNote(activeNote.id, { folder: e.target.value }, true)}
-                  className="text-xs font-medium bg-transparent focus:outline-none truncate max-w-[140px]"
-                >
-                  <option value="Unfiled">Unfiled</option>
-                  {store.notebooks.map((nb) => (
-                    <option key={nb.id} value={nb.name}>{nb.name}</option>
-                  ))}
-                </select>
-              </div>
+              <CustomSelect
+                value={activeNote.folder}
+                onChange={(v) => store.updateNote(activeNote.id, { folder: v }, true)}
+                variant="ghost"
+                leadingIcon={<Folder className="w-3.5 h-3.5" />}
+                menuWidthClass="min-w-[192px]"
+                ariaLabel="Move note to notebook"
+                options={[
+                  {
+                    value: 'Unfiled',
+                    label: 'Unfiled',
+                    icon: <Folder className="w-3.5 h-3.5" />,
+                    badge: String(activeNotes.filter((n) => n.folder === 'Unfiled').length),
+                  },
+                  ...store.notebooks.map((nb) => ({
+                    value: nb.name,
+                    label: nb.name,
+                    icon: <Folder className="w-3.5 h-3.5" />,
+                    badge: String(activeNotes.filter((n) => n.folder === nb.name).length),
+                  })),
+                ]}
+                footerAction={{
+                  label: 'New Notebook',
+                  icon: <FolderPlus className="w-3.5 h-3.5" />,
+                  onClick: () => {
+                    setSidebarOpen(true);
+                    setFocusMode(false);
+                    setAddingNotebook(true);
+                  },
+                }}
+              />
             )}
           </div>
 
@@ -1028,80 +1056,72 @@ export function FolioWorkspace() {
                   {focusMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
 
-                <div className="relative">
-                  <button
-                    onClick={() => setMoreMenuOpen((v) => !v)}
-                    className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
-                    title="More actions"
-                  >
-                    <MoreHorizontal className="w-4 h-4" />
-                  </button>
-                  {moreMenuOpen && (
-                    <div className="absolute right-0 mt-1.5 w-44 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-lg py-1 z-30 text-xs">
-                      <button
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          setHistoryOpen(true);
-                        }}
-                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
-                      >
-                        <History className="w-3.5 h-3.5 text-ink-400" /> Version History
-                      </button>
-                      <button
-                        onClick={async () => {
-                          setMoreMenuOpen(false);
-                          const copy = await store.createNote({
-                            title: `${activeNote.title || 'Untitled'} (Copy)`,
-                            folder: activeNote.folder,
-                            type: activeNote.type,
-                            content: activeNote.content,
-                            tags: [...activeNote.tags],
-                            properties: { ...activeNote.properties },
-                          });
-                          if (copy) showToast('Duplicated note');
-                        }}
-                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
-                      >
-                        <Copy className="w-3.5 h-3.5 text-ink-400" /> Duplicate Note
-                      </button>
-                      <button
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          exportActiveNoteMd();
-                        }}
-                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
-                      >
-                        <FileDown className="w-3.5 h-3.5 text-ink-400" /> Export Markdown
-                      </button>
-                      <button
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          store.updateNote(activeNote.id, { archived: !activeNote.archived }, true);
-                          showToast(activeNote.archived ? 'Restored from archive' : 'Moved to archive');
-                        }}
-                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
-                      >
-                        {activeNote.archived ? (
-                          <ArchiveRestore className="w-3.5 h-3.5 text-ink-400" />
-                        ) : (
-                          <Archive className="w-3.5 h-3.5 text-ink-400" />
-                        )}
-                        {activeNote.archived ? 'Unarchive' : 'Archive'}
-                      </button>
-                      <div className="my-1 border-t border-paper-200 dark:border-ink-800" />
-                      <button
-                        onClick={async () => {
-                          setMoreMenuOpen(false);
-                          await store.deleteNote(activeNote.id);
-                          showToast('Note deleted');
-                        }}
-                        className="w-full px-3 py-1.5 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Delete Note
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <DropdownMenu
+                  ariaLabel="More note actions"
+                  trigger={
+                    <span
+                      className="inline-flex p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800 cursor-pointer"
+                      title="More actions"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </span>
+                  }
+                  items={[
+                    {
+                      id: 'history',
+                      label: 'Version History',
+                      icon: <History className="w-3.5 h-3.5" />,
+                      onClick: () => setHistoryOpen(true),
+                    },
+                    {
+                      id: 'duplicate',
+                      label: 'Duplicate Note',
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onClick: async () => {
+                        const copy = await store.createNote({
+                          title: `${activeNote.title || 'Untitled'} (Copy)`,
+                          folder: activeNote.folder,
+                          type: activeNote.type,
+                          content: activeNote.content,
+                          tags: [...activeNote.tags],
+                          properties: { ...activeNote.properties },
+                        });
+                        if (copy) showToast('Duplicated note');
+                      },
+                    },
+                    {
+                      id: 'export',
+                      label: 'Export Markdown',
+                      icon: <FileDown className="w-3.5 h-3.5" />,
+                      shortcut: '.md',
+                      onClick: exportActiveNoteMd,
+                    },
+                    {
+                      id: 'archive',
+                      label: activeNote.archived ? 'Unarchive Note' : 'Archive Note',
+                      icon: activeNote.archived ? (
+                        <ArchiveRestore className="w-3.5 h-3.5" />
+                      ) : (
+                        <Archive className="w-3.5 h-3.5" />
+                      ),
+                      onClick: () => {
+                        store.updateNote(activeNote.id, { archived: !activeNote.archived }, true);
+                        showToast(activeNote.archived ? 'Restored from archive' : 'Moved to archive');
+                      },
+                    },
+                    {
+                      id: 'delete',
+                      label: 'Delete Note',
+                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                      danger: true,
+                      dividerBefore: true,
+                      onClick: async () => {
+                        await store.deleteNote(activeNote.id);
+                        showToast('Note deleted');
+                      },
+                    },
+                  ]}
+                />
               </>
             )}
 
@@ -1180,16 +1200,18 @@ export function FolioWorkspace() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h1 className="text-xl font-semibold tracking-tight">Action Items</h1>
                 <div className="flex items-center gap-2">
-                  <select
+                  <CustomSelect
                     value={taskOwner}
-                    onChange={(e) => setTaskOwner(e.target.value)}
-                    className="h-7 px-2 r-control text-xs bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800"
-                  >
-                    <option value="all">All owners</option>
-                    {allOwners.map((o) => (
-                      <option key={o} value={o}>@{o}</option>
-                    ))}
-                  </select>
+                    onChange={setTaskOwner}
+                    align="right"
+                    leadingIcon={<User className="w-3 h-3" />}
+                    menuWidthClass="min-w-[156px]"
+                    ariaLabel="Filter by owner"
+                    options={[
+                      { value: 'all', label: 'All owners' },
+                      ...allOwners.map((o) => ({ value: o, label: `@${o}` })),
+                    ]}
+                  />
                   <div className="flex p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 text-xs">
                     {(['open', 'completed', 'all'] as const).map((f) => (
                       <button
@@ -1267,15 +1289,21 @@ export function FolioWorkspace() {
               <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-500">
                 <span>Updated {formatRelativeTime(activeNote.updatedAt)}</span>
                 <span className="tabular-nums">{getWordCount(activeNote.content)} words</span>
-                <select
+                <CustomSelect
                   value={activeNote.type}
-                  onChange={(e) => store.updateNote(activeNote.id, { type: e.target.value as NoteType }, true)}
-                  className="r-tag px-1.5 py-0.5 text-[11px] bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800"
-                >
-                  {(['Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip'] as const).map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
+                  onChange={(v) => store.updateNote(activeNote.id, { type: v as NoteType }, true)}
+                  variant="pill"
+                  menuWidthClass="min-w-[160px]"
+                  ariaLabel="Note type"
+                  options={[
+                    { value: 'Note', label: 'Note', icon: <FileText className="w-3.5 h-3.5" /> },
+                    { value: 'Meeting', label: 'Meeting', icon: <Users className="w-3.5 h-3.5" /> },
+                    { value: 'Spec', label: 'Spec', icon: <FileCode2 className="w-3.5 h-3.5" /> },
+                    { value: 'Research', label: 'Research', icon: <BookOpen className="w-3.5 h-3.5" /> },
+                    { value: 'Daily', label: 'Daily', icon: <CalendarDays className="w-3.5 h-3.5" /> },
+                    { value: 'Web Clip', label: 'Web Clip', icon: <Globe className="w-3.5 h-3.5" /> },
+                  ]}
+                />
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 {activeNote.tags.map((t) => (

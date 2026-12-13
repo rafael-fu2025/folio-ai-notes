@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Database, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { AiConfig } from '@/lib/types';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 interface Props {
   open: boolean;
@@ -268,15 +269,18 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">Response Style</label>
-                    <select
+                    <CustomSelect
                       value={draft.tone}
-                      onChange={(e) => setDraft({ ...draft, tone: e.target.value as AiConfig['tone'] })}
-                      className="w-full h-9 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700"
-                    >
-                      <option value="concise">Concise &amp; Editorial</option>
-                      <option value="executive">Executive Brief</option>
-                      <option value="detailed">Detailed Technical</option>
-                    </select>
+                      onChange={(v) => setDraft({ ...draft, tone: v as AiConfig['tone'] })}
+                      size="md"
+                      fullWidth
+                      ariaLabel="Response Style"
+                      options={[
+                        { value: 'concise', label: 'Concise & Editorial', description: 'Tight prose, minimal fluff' },
+                        { value: 'executive', label: 'Executive Brief', description: 'Decisions & top-line takeaways' },
+                        { value: 'detailed', label: 'Detailed Technical', description: 'Thorough steps & edge cases' },
+                      ]}
+                    />
                   </div>
                 </div>
 
