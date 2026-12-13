@@ -1,0 +1,111 @@
+import { NextResponse } from 'next/server';
+import { DEFAULT_USER_ID, ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import { NoteType } from '@/lib/types';
+
+export async function PATCH(
+  req: Request,
+  context: { params: { id: string } }
+) {
+  try {
+    const noteId = context.params.id;
+    const body = (await req.json()) as {
+      title?: string;
+      folder?: string;
+      type?: NoteType;
+      content?: string;
+      tags?: string[];
+      properties?: Record<string, string>;
+      pinned?: boolean;
+      archived?: boolean;
+    };
+
+    const updated = await withTransaction(async (client) => {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      let idx = 1;
+
+      if (body.title !== undefined) {
+        sets.push(`title = $${idx++}`);
+        params.push(body.title);
+      }
+      if (body.folder !== undefined) {
+        const notebookId = await resolveNotebookIdByName(client, body.folder);
+        sets.push(`notebook_id = $${idx++}`);
+        params.push(notebookId);
+      }
+      if (body.type !== undefined) {
+        sets.push(`note_type = $${idx++}`);
+        params.push(body.type);
+      }
+      if (body.content !== undefined) {
+        sets.push(`content_md = $${idx++}`);
+        params.push(body.content);
+      }
+      if (body.tags !== undefined) {
+        sets.push(`tags = $${idx++}::text[]`);
+        params.push(body.tags);
+      }
+      if (body.properties !== undefined) {
+        sets.push(`properties = $${idx++}::jsonb`);
+        params.push(JSON.stringify(body.properties));
+      }
+      if (body.pinned !== undefined) {
+        sets.push(`is_pinned = $${idx++}`);
+        params.push(body.pinned);
+      }
+      if (body.archived !== undefined) {
+        sets.push(`is_archived = $${idx++}`);
+        params.push(body.archived);
+      }
+
+      sets.push(`updated_at = now()`);
+      params.push(noteId, DEFAULT_USER_ID);
+
+      const res = await client.query<{ id: string; content_md: string; updated_at: Date }>(
+        `UPDATE notes SET ${sets.join(', ')}
+         WHERE id = $${idx++} AND user_id = $${idx++}
+         RETURNING id, content_md, updated_at`,
+        params
+      );
+
+      if (!res.rows[0]) {
+        return null;
+      }
+
+      if (body.content !== undefined) {
+        await syncNoteDerivedTables(client, noteId, res.rows[0].content_md);
+      }
+
+      return {
+        id: res.rows[0].id,
+        updatedAt: new Date(res.rows[0].updated_at).getTime(),
+      };
+    });
+
+    if (!updated) {
+      return NextResponse.json({ error: 'Note not found.' }, { status: 404 });
+    }
+    return NextResponse.json(updated);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to update note';
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  _req: Request,
+  context: { params: { id: string } }
+) {
+  try {
+    await ensureDatabaseReady();
+    await getPool().query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [
+      context.params.id,
+      DEFAULT_USER_ID,
+    ]);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to delete note';
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}

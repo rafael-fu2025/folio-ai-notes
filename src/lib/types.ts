@@ -10,9 +10,17 @@ export type WorkspaceView =
   | 'archive'
   | `folder:${string}`;
 
+export interface Notebook {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
 export interface TranscriptSegment {
+  id?: string;
   speaker: string;
   time: string;
+  startMs?: number;
   text: string;
 }
 
@@ -27,6 +35,7 @@ export interface NoteSnapshot {
 export interface Note {
   id: string;
   title: string;
+  notebookId: string | null;
   folder: string;
   type: NoteType;
   properties: Record<string, string>;
@@ -50,7 +59,7 @@ export interface ParsedTask {
 }
 
 export interface AiConfig {
-  provider: 'builtin' | 'custom' | 'local';
+  provider: 'custom' | 'local';
   endpointUrl: string;
   model: string;
   apiKey: string;
@@ -58,6 +67,17 @@ export interface AiConfig {
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;
 }
+
+export const EMPTY_AI_CONFIG: AiConfig = {
+  provider: 'local',
+  endpointUrl: 'http://localhost:11434/v1/chat/completions',
+  model: 'llama3.2',
+  apiKey: '',
+  temperature: 0.3,
+  tone: 'concise',
+  systemPrompt:
+    'You are Folio, a grounded personal knowledge assistant. Answer directly using only the provided notes and cite sources inline with [1], [2].',
+};
 
 export interface AiRecipe {
   id: string;
@@ -77,7 +97,7 @@ export interface AiChatMessage {
   text: string;
   citations?: AiCitation[];
   insertable?: string | null;
-  notice?: string | null;
+  error?: boolean;
 }
 
 export interface EnhanceBlock {
@@ -90,8 +110,10 @@ export interface EnhanceBlock {
 
 export interface ActionProposal {
   id: string;
+  noteId: string;
   target: string;
   title: string;
   payload: string;
-  status: 'pending' | 'approved';
+  status: 'pending' | 'approved' | 'dismissed';
+  createdAt?: number;
 }

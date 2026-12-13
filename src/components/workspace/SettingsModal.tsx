@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Database, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { AiConfig } from '@/lib/types';
 
@@ -13,25 +13,67 @@ interface Props {
 }
 
 export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Props) {
-  const { aiConfig, setAiConfig, recipes, addRecipe, deleteRecipe, resetDemo } = useWorkspaceStore();
+  const {
+    aiConfig,
+    saveAiConfig,
+    recipes,
+    addRecipe,
+    deleteRecipe,
+    clearWorkspace,
+    dbConnected,
+    dbError,
+  } = useWorkspaceStore();
+
   const [tab, setTab] = useState<'ai' | 'recipes' | 'mcp' | 'privacy'>(initialTab);
   const [draft, setDraft] = useState<AiConfig>(aiConfig);
   const [testState, setTestState] = useState<{ ok: boolean; msg: string } | null>(null);
   const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [recipeName, setRecipeName] = useState('');
   const [recipePrompt, setRecipePrompt] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setDraft(aiConfig);
+      setTestState(null);
+      setConfirmClear(false);
+    }
+  }, [open, aiConfig]);
 
   if (!open) return null;
 
   const applyPreset = (preset: 'openai' | 'openrouter' | 'ollama' | 'lmstudio') => {
     if (preset === 'openai') {
-      setDraft({ ...draft, provider: 'custom', endpointUrl: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini' });
+      setDraft({
+        ...draft,
+        provider: 'custom',
+        endpointUrl: 'https://api.openai.com/v1/chat/completions',
+        model: 'gpt-4o-mini',
+      });
     } else if (preset === 'openrouter') {
-      setDraft({ ...draft, provider: 'custom', endpointUrl: 'https://openrouter.ai/api/v1/chat/completions', model: 'anthropic/claude-3.5-sonnet' });
+      setDraft({
+        ...draft,
+        provider: 'custom',
+        endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
+        model: 'anthropic/claude-3.5-sonnet',
+      });
     } else if (preset === 'ollama') {
-      setDraft({ ...draft, provider: 'local', endpointUrl: 'http://localhost:11434/v1/chat/completions', model: 'llama3.2' });
+      setDraft({
+        ...draft,
+        provider: 'local',
+        endpointUrl: 'http://localhost:11434/v1/chat/completions',
+        model: 'llama3.2',
+        apiKey: '',
+      });
     } else {
-      setDraft({ ...draft, provider: 'local', endpointUrl: 'http://localhost:1234/v1/chat/completions', model: 'local-model' });
+      setDraft({
+        ...draft,
+        provider: 'local',
+        endpointUrl: 'http://localhost:1234/v1/chat/completions',
+        model: 'local-model',
+        apiKey: '',
+      });
     }
   };
 
@@ -58,7 +100,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
       mcpServers: {
         'folio-notes': {
           command: 'npx',
-          args: ['-y', 'folio-mcp-server', '--vault', './folio-workspace.json'],
+          args: ['-y', 'folio-mcp-server', '--db', 'postgresql://folio:folio_dev_password@localhost:5432/folio'],
         },
       },
     },
@@ -74,7 +116,11 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
             <Settings className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
             <h3 className="text-sm font-semibold">Workspace &amp; AI Settings</h3>
           </div>
-          <button onClick={onClose} className="p-1 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800" aria-label="Close settings">
+          <button
+            onClick={onClose}
+            className="p-1 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
+            aria-label="Close settings"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -104,21 +150,26 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
           <div className="flex-1 overflow-y-auto p-5 text-xs space-y-4">
             {tab === 'ai' && (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  setAiConfig(draft);
-                  onClose();
-                  onToast('AI settings saved');
+                  setSaving(true);
+                  const ok = await saveAiConfig(draft);
+                  setSaving(false);
+                  if (ok) {
+                    onClose();
+                    onToast('AI settings saved to PostgreSQL');
+                  } else {
+                    onToast('Failed to save AI settings');
+                  }
                 }}
                 className="space-y-4"
               >
                 <div>
                   <label className="block font-semibold mb-1.5">AI Provider Mode</label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {([
-                      ['builtin', 'Built-in Engine', 'Zero-setup local heuristics'],
-                      ['custom', 'Custom HTTPS', 'OpenAI-compatible API'],
-                      ['local', 'Local Endpoint', 'Ollama / LM Studio / vLLM'],
+                      ['local', 'Local Endpoint', 'Ollama, LM Studio, vLLM, or LocalAI'],
+                      ['custom', 'Custom HTTPS', 'OpenAI, OpenRouter, or custom gateway'],
                     ] as const).map(([val, title, desc]) => (
                       <label
                         key={val}
@@ -143,24 +194,31 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   </div>
                 </div>
 
-                <div className={`space-y-3 ${draft.provider === 'builtin' ? 'opacity-50' : ''}`}>
+                <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="font-semibold">Chat Completions Endpoint URL</label>
                     <div className="flex items-center gap-1">
-                      {(['openai', 'openrouter', 'ollama', 'lmstudio'] as const).map((p) => (
+                      {(['ollama', 'lmstudio', 'openai', 'openrouter'] as const).map((p) => (
                         <button
                           key={p}
                           type="button"
                           onClick={() => applyPreset(p)}
-                          className="r-tag px-2 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 capitalize"
+                          className="r-tag px-2 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700"
                         >
-                          {p === 'lmstudio' ? 'LM Studio' : p === 'openrouter' ? 'OpenRouter' : p === 'openai' ? 'OpenAI' : 'Ollama'}
+                          {p === 'lmstudio'
+                            ? 'LM Studio'
+                            : p === 'openrouter'
+                            ? 'OpenRouter'
+                            : p === 'openai'
+                            ? 'OpenAI'
+                            : 'Ollama'}
                         </button>
                       ))}
                     </div>
                   </div>
                   <input
                     type="text"
+                    required
                     value={draft.endpointUrl}
                     onChange={(e) => setDraft({ ...draft, endpointUrl: e.target.value })}
                     placeholder="http://localhost:11434/v1/chat/completions"
@@ -172,6 +230,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                       <label className="block font-semibold mb-1">Model Identifier</label>
                       <input
                         type="text"
+                        required
                         value={draft.model}
                         onChange={(e) => setDraft({ ...draft, model: e.target.value })}
                         placeholder="llama3.2 or gpt-4o-mini"
@@ -252,8 +311,12 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   >
                     {testing ? 'Testing...' : 'Test Connection'}
                   </button>
-                  <button type="submit" className="h-8 px-4 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium">
-                    Save AI Settings
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="h-8 px-4 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+                  >
+                    {saving ? 'Saving...' : 'Save AI Settings'}
                   </button>
                 </div>
               </form>
@@ -261,27 +324,45 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
 
             {tab === 'recipes' && (
               <div className="space-y-4">
-                <div className="space-y-2">
-                  {recipes.map((r) => (
-                    <div key={r.id} className="p-3 r-control border border-paper-200 dark:border-ink-800 flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-semibold">{r.name}</div>
-                        <div className="text-[11px] text-ink-500 dark:text-ink-400 mt-0.5">{r.prompt}</div>
+                {recipes.length === 0 ? (
+                  <div className="p-4 r-panel border border-dashed border-paper-300 dark:border-ink-700 text-center text-ink-500">
+                    No AI recipes saved yet. Add your first reusable prompt below.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {recipes.map((r) => (
+                      <div
+                        key={r.id}
+                        className="p-3 r-control border border-paper-200 dark:border-ink-800 flex items-start justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-semibold">{r.name}</div>
+                          <div className="text-[11px] text-ink-500 dark:text-ink-400 mt-0.5">{r.prompt}</div>
+                        </div>
+                        <button
+                          onClick={() => deleteRecipe(r.id)}
+                          className="p-1 r-control text-ink-400 hover:text-red-600"
+                          aria-label="Delete recipe"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <button onClick={() => deleteRecipe(r.id)} className="p-1 r-control text-ink-400 hover:text-red-600" aria-label="Delete recipe">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
+
                 <form
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     e.preventDefault();
                     if (!recipeName.trim() || !recipePrompt.trim()) return;
-                    addRecipe(recipeName.trim(), recipePrompt.trim());
-                    setRecipeName('');
-                    setRecipePrompt('');
-                    onToast('Recipe added');
+                    const ok = await addRecipe(recipeName.trim(), recipePrompt.trim());
+                    if (ok) {
+                      setRecipeName('');
+                      setRecipePrompt('');
+                      onToast('Recipe saved to PostgreSQL');
+                    } else {
+                      onToast('Failed to save recipe');
+                    }
                   }}
                   className="p-3.5 r-panel bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-2.5"
                 >
@@ -291,7 +372,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                     required
                     value={recipeName}
                     onChange={(e) => setRecipeName(e.target.value)}
-                    placeholder="Recipe name (e.g. Sprint Retro)"
+                    placeholder="Recipe name (e.g. Executive Summary, Sprint Retro)"
                     className="w-full h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
                   />
                   <textarea
@@ -299,10 +380,13 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                     required
                     value={recipePrompt}
                     onChange={(e) => setRecipePrompt(e.target.value)}
-                    placeholder="Instruction prompt..."
+                    placeholder="Instruction prompt sent to your configured AI endpoint..."
                     className="w-full p-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
                   />
-                  <button type="submit" className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium">
+                  <button
+                    type="submit"
+                    className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+                  >
                     Add Recipe
                   </button>
                 </form>
@@ -324,7 +408,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   </button>
                 </div>
                 <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Expose your Folio vault to Claude Desktop, Cursor, or custom MCP agents.
+                  Connect external MCP clients directly to your PostgreSQL-backed Folio workspace.
                 </p>
                 <pre className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
                   {mcpJson}
@@ -336,28 +420,65 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
               <div className="space-y-4">
                 <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
                   <div className="font-semibold flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
-                    Local-First Privacy Posture
+                    <Database className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                    PostgreSQL + pgvector Status
                   </div>
                   <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
-                    Notes persist locally in your browser and can connect to your own PostgreSQL + pgvector instance and local Ollama/LM Studio models via server-side API routes.
+                    {dbConnected
+                      ? 'Connected to PostgreSQL. All notebooks, notes, tasks, wiki-links, snapshots, transcripts, recipes, and AI settings are persisted in your database.'
+                      : dbError || 'Disconnected from PostgreSQL.'}
                   </p>
                 </div>
-                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 flex items-center justify-between">
-                  <div>
-                    <div className="font-semibold">Reset Workspace Demo Data</div>
-                    <div className="text-[11px] text-ink-500 dark:text-ink-400">Restore original sample notes and recipes.</div>
+
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                    Direct Model Routing
                   </div>
-                  <button
-                    onClick={() => {
-                      resetDemo();
-                      onClose();
-                      onToast('Demo data restored');
-                    }}
-                    className="h-8 px-3 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
-                  >
-                    Reset Demo
-                  </button>
+                  <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
+                    All AI calls route exclusively through server-side Next.js routes to the endpoint you configure—no scripted fallbacks or third-party telemetry.
+                  </p>
+                </div>
+
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-semibold">Clear All Workspace Data</div>
+                    <div className="text-[11px] text-ink-500 dark:text-ink-400">
+                      Permanently delete all notebooks, notes, transcripts, snapshots, recipes, and proposals from PostgreSQL.
+                    </div>
+                  </div>
+                  {!confirmClear ? (
+                    <button
+                      onClick={() => setConfirmClear(true)}
+                      className="h-8 px-3 shrink-0 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
+                    >
+                      Clear Data
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => setConfirmClear(false)}
+                        className="h-8 px-2.5 r-control border border-paper-300 dark:border-ink-700 text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const ok = await clearWorkspace();
+                          setConfirmClear(false);
+                          if (ok) {
+                            onClose();
+                            onToast('All workspace data cleared');
+                          } else {
+                            onToast('Failed to clear workspace data');
+                          }
+                        }}
+                        className="h-8 px-3 r-control bg-red-600 text-white font-medium text-[11px]"
+                      >
+                        Confirm Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

@@ -92,9 +92,9 @@ CREATE TABLE IF NOT EXISTS note_snapshots (
 
 CREATE TABLE IF NOT EXISTS ai_settings (
   user_id       UUID PRIMARY KEY,
-  provider      TEXT NOT NULL DEFAULT 'builtin',
-  base_url      TEXT NOT NULL DEFAULT '',
-  model         TEXT NOT NULL DEFAULT 'gpt-4o-mini',
+  provider      TEXT NOT NULL DEFAULT 'local',
+  base_url      TEXT NOT NULL DEFAULT 'http://localhost:11434/v1/chat/completions',
+  model         TEXT NOT NULL DEFAULT 'llama3.2',
   api_key_enc   TEXT,
   temperature   REAL NOT NULL DEFAULT 0.3,
   tone          TEXT NOT NULL DEFAULT 'concise',

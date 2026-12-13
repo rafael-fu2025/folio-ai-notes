@@ -2,7 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
+  ArchiveRestore,
   ArrowUp,
   AudioLines,
   CalendarDays,
@@ -11,13 +13,16 @@ import {
   Feather,
   FileText,
   Folder,
+  FolderPlus,
   GitFork,
   History,
+  Loader2,
   Menu,
   Mic,
   Moon,
   Pin,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Sparkles,
@@ -35,42 +40,58 @@ import {
   formatRelativeTime,
   getWordCount,
 } from '@/lib/parsers/noteParser';
-import {
-  buildActionProposals,
-  buildEnhanceBlocks,
-  generateNoteSummary,
-} from '@/lib/ai/engine';
-import { AiCitation, NoteType } from '@/lib/types';
+import { ActionProposal, AiCitation, EnhanceBlock, NoteType, TranscriptSegment } from '@/lib/types';
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
 
 export function FolioWorkspace() {
   const store = useWorkspaceStore();
-  const [mounted, setMounted] = useState(false);
   const [aiTab, setAiTab] = useState<'ask' | 'brief' | 'actions' | 'outline'>('ask');
   const [aiInput, setAiInput] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
+  const [enhanceLoading, setEnhanceLoading] = useState(false);
+  const [briefLoading, setBriefLoading] = useState(false);
+  const [briefBullets, setBriefBullets] = useState<string[]>([]);
+  const [briefError, setBriefError] = useState<string | null>(null);
+  const [recipeLoadingId, setRecipeLoadingId] = useState<string | null>(null);
+  const [proposalLoading, setProposalLoading] = useState(false);
+  const [transcriptUploading, setTranscriptUploading] = useState(false);
+
   const [activeCitation, setActiveCitation] = useState<AiCitation | null>(null);
   const [recipeOutput, setRecipeOutput] = useState<{ title: string; text: string } | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [manualSpeaker, setManualSpeaker] = useState('');
+  const [manualTime, setManualTime] = useState('00:00');
+  const [manualLine, setManualLine] = useState('');
+
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'ai' | 'recipes' | 'mcp' | 'privacy'>('ai');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [leftDrawer, setLeftDrawer] = useState(false);
   const [aiDrawer, setAiDrawer] = useState(false);
   const [newTag, setNewTag] = useState('');
+  const [newNotebookName, setNewNotebookName] = useState('');
+  const [addingNotebook, setAddingNotebook] = useState(false);
   const [taskFilter, setTaskFilter] = useState<'open' | 'completed' | 'all'>('open');
   const [taskOwner, setTaskOwner] = useState('all');
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
-    setMounted(true);
+    void store.hydrate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', store.darkMode);
   }, [store.darkMode]);
+
+  useEffect(() => {
+    setBriefBullets([]);
+    setBriefError(null);
+    setRecipeOutput(null);
+  }, [store.activeNoteId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -89,13 +110,23 @@ export function FolioWorkspace() {
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2200);
+    setTimeout(() => setToast(null), 2600);
+  };
+
+  const openSettings = (tab: 'ai' | 'recipes' | 'mcp' | 'privacy' = 'ai') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
   };
 
   const activeNotes = useMemo(() => store.notes.filter((n) => !n.archived), [store.notes]);
   const activeNote = useMemo(
     () => store.notes.find((n) => n.id === store.activeNoteId) ?? null,
     [store.notes, store.activeNoteId]
+  );
+
+  const noteProposals = useMemo(
+    () => (activeNote ? store.proposals.filter((p) => p.noteId === activeNote.id) : []),
+    [store.proposals, activeNote]
   );
 
   const filteredNotes = useMemo(() => {
@@ -149,7 +180,7 @@ export function FolioWorkspace() {
   }, [activeNotes]);
 
   const incomingBacklinks = useMemo(() => {
-    if (!activeNote) return [];
+    if (!activeNote || !activeNote.title.trim()) return [];
     return activeNotes.filter(
       (n) =>
         n.id !== activeNote.id &&
@@ -170,44 +201,213 @@ export function FolioWorkspace() {
         body: JSON.stringify({
           question: q,
           scope: store.aiScope,
-          activeNote,
           scopeNotes,
           aiConfig: store.aiConfig,
         }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        store.pushAiMessage({
+          role: 'assistant',
+          text: data.error || 'AI request failed. Check Settings -> AI & Endpoints.',
+          error: true,
+        });
+      } else {
+        store.pushAiMessage({
+          role: 'assistant',
+          text: data.text || 'No response.',
+          citations: data.citations || [],
+          insertable: data.insertable || null,
+        });
+      }
+    } catch {
       store.pushAiMessage({
         role: 'assistant',
-        text: data.text || 'No response.',
-        citations: data.citations || [],
-        insertable: data.insertable || null,
-        notice: data.notice || null,
+        text: 'Failed to reach /api/ai/chat.',
+        error: true,
       });
-    } catch {
-      store.pushAiMessage({ role: 'assistant', text: 'Failed to reach /api/ai/chat.' });
     } finally {
       setAiLoading(false);
     }
   };
 
+  const handleEnhance = async () => {
+    if (!activeNote || enhanceLoading) return;
+    setEnhanceLoading(true);
+    try {
+      const res = await fetch('/api/ai/enhance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: activeNote, aiConfig: store.aiConfig }),
+      });
+      const data = (await res.json()) as { blocks?: EnhanceBlock[]; error?: string };
+      if (!res.ok || !data.blocks) {
+        showToast(data.error || 'Enhance failed — check AI Settings');
+      } else {
+        store.setEnhanceDraft(data.blocks);
+      }
+    } catch {
+      showToast('Failed to reach /api/ai/enhance');
+    } finally {
+      setEnhanceLoading(false);
+    }
+  };
+
+  const handleGenerateBrief = async () => {
+    if (!activeNote || briefLoading) return;
+    setBriefLoading(true);
+    setBriefError(null);
+    try {
+      const res = await fetch('/api/ai/brief', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: activeNote, aiConfig: store.aiConfig }),
+      });
+      const data = (await res.json()) as { bullets?: string[]; error?: string };
+      if (!res.ok || !data.bullets) {
+        setBriefError(data.error || 'Failed to generate takeaways.');
+      } else {
+        setBriefBullets(data.bullets);
+      }
+    } catch {
+      setBriefError('Failed to reach /api/ai/brief.');
+    } finally {
+      setBriefLoading(false);
+    }
+  };
+
   const runRecipe = async (recipeId: string) => {
     const recipe = store.recipes.find((r) => r.id === recipeId);
-    if (!recipe || !activeNote) return;
+    if (!recipe || !activeNote || recipeLoadingId) return;
+    setRecipeLoadingId(recipeId);
     try {
       const res = await fetch('/api/ai/recipe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ recipe, note: activeNote, aiConfig: store.aiConfig }),
       });
-      const data = await res.json();
-      setRecipeOutput({ title: recipe.name, text: data.text || '' });
+      const data = (await res.json()) as { text?: string; error?: string };
+      if (!res.ok || !data.text) {
+        showToast(data.error || 'Recipe failed — check AI Settings');
+      } else {
+        setRecipeOutput({ title: recipe.name, text: data.text });
+      }
     } catch {
-      showToast('Failed to run recipe');
+      showToast('Failed to reach /api/ai/recipe');
+    } finally {
+      setRecipeLoadingId(null);
     }
   };
 
-  if (!mounted) {
-    return <div className="h-full w-full bg-paper-50 dark:bg-ink-950" />;
+  const handleDraftProposals = async () => {
+    if (!activeNote || proposalLoading) return;
+    setProposalLoading(true);
+    try {
+      const res = await fetch('/api/ai/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: activeNote, aiConfig: store.aiConfig }),
+      });
+      const data = (await res.json()) as { proposals?: ActionProposal[]; error?: string };
+      if (!res.ok || !data.proposals) {
+        showToast(data.error || 'Failed to draft proposals — check AI Settings');
+      } else {
+        store.addProposals(data.proposals);
+        showToast(`Drafted ${data.proposals.length} proposal(s)`);
+      }
+    } catch {
+      showToast('Failed to reach /api/ai/proposals');
+    } finally {
+      setProposalLoading(false);
+    }
+  };
+
+  const handleUploadTranscriptFile = async (file: File) => {
+    if (!activeNote) return;
+    setTranscriptUploading(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch(`/api/notes/${activeNote.id}/transcript`, {
+        method: 'POST',
+        body: form,
+      });
+      const data = (await res.json()) as { segments?: TranscriptSegment[]; error?: string };
+      if (!res.ok || !data.segments) {
+        showToast(data.error || 'Failed to import transcript');
+      } else {
+        store.addTranscriptSegments(activeNote.id, data.segments);
+        showToast(`Imported ${data.segments.length} transcript segment(s)`);
+      }
+    } catch {
+      showToast('Failed to upload transcript file');
+    } finally {
+      setTranscriptUploading(false);
+    }
+  };
+
+  const handleAddManualTranscript = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeNote || !manualLine.trim()) return;
+    try {
+      const res = await fetch(`/api/notes/${activeNote.id}/transcript`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          segments: [
+            {
+              speaker: manualSpeaker.trim() || 'Speaker',
+              time: manualTime.trim() || '00:00',
+              text: manualLine.trim(),
+            },
+          ],
+        }),
+      });
+      const data = (await res.json()) as { segments?: TranscriptSegment[]; error?: string };
+      if (!res.ok || !data.segments) {
+        showToast(data.error || 'Failed to save transcript turn');
+      } else {
+        store.addTranscriptSegments(activeNote.id, data.segments);
+        setManualLine('');
+      }
+    } catch {
+      showToast('Failed to save transcript turn');
+    }
+  };
+
+  if (store.loading) {
+    return (
+      <div className="h-full w-full flex items-center justify-center bg-paper-50 dark:bg-ink-950 text-xs text-ink-500 gap-2">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        <span>Connecting to PostgreSQL workspace...</span>
+      </div>
+    );
+  }
+
+  if (!store.dbConnected) {
+    return (
+      <div className="h-full w-full flex items-center justify-center p-6 bg-paper-50 dark:bg-ink-950">
+        <div className="max-w-md w-full r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 p-6 space-y-4">
+          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-semibold text-sm">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>PostgreSQL Database Required</span>
+          </div>
+          <p className="text-xs text-ink-600 dark:text-ink-400 leading-relaxed">
+            {store.dbError || 'Could not reach PostgreSQL.'}
+          </p>
+          <pre className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
+            docker compose up -d db
+          </pre>
+          <button
+            onClick={() => store.hydrate()}
+            className="h-8 px-3.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry Connection</span>
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -235,7 +435,7 @@ export function FolioWorkspace() {
             </div>
             <span className="font-semibold text-sm tracking-tight">Folio</span>
             <span className="r-tag text-[10px] font-medium px-1.5 py-0.5 bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-400">
-              Notes
+              {store.saving ? 'Saving' : 'Synced'}
             </span>
           </div>
           <button onClick={() => setLeftDrawer(false)} className="lg:hidden p-1 r-control text-ink-500">
@@ -245,10 +445,11 @@ export function FolioWorkspace() {
 
         <div className="p-2.5 space-y-1.5 shrink-0">
           <button
-            onClick={() => {
-              store.createNote();
+            onClick={async () => {
+              const created = await store.createNote();
               setLeftDrawer(false);
-              showToast('New note created');
+              if (created) showToast('New note created');
+              else showToast('Failed to create note');
             }}
             className="w-full flex items-center justify-center gap-1.5 h-8 px-2.5 r-control bg-ink-900 hover:bg-ink-800 dark:bg-paper-100 dark:hover:bg-paper-200 text-paper-50 dark:text-ink-950 text-xs font-medium"
           >
@@ -283,7 +484,7 @@ export function FolioWorkspace() {
                 <button
                   key={v}
                   onClick={() => {
-                    if (v === 'daily') store.openOrCreateDailyNote();
+                    if (v === 'daily') void store.openOrCreateDailyNote();
                     else store.setView(v);
                     setLeftDrawer(false);
                   }}
@@ -304,67 +505,120 @@ export function FolioWorkspace() {
           </div>
 
           <div>
-            <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-500">Notebooks</div>
+            <div className="flex items-center justify-between px-2.5 mb-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">Notebooks</span>
+              <button
+                onClick={() => setAddingNotebook((v) => !v)}
+                className="p-0.5 r-tag text-ink-500 hover:text-ink-900 dark:hover:text-paper-100"
+                title="New notebook"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {addingNotebook && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = newNotebookName.trim();
+                  if (!clean) return;
+                  const nb = await store.addNotebook(clean);
+                  if (nb) {
+                    setNewNotebookName('');
+                    setAddingNotebook(false);
+                    showToast(`Created notebook "${nb.name}"`);
+                  }
+                }}
+                className="px-2 mb-1.5 flex gap-1"
+              >
+                <input
+                  autoFocus
+                  value={newNotebookName}
+                  onChange={(e) => setNewNotebookName(e.target.value)}
+                  placeholder="Notebook name..."
+                  className="flex-1 min-w-0 h-7 px-2 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px]"
+                >
+                  Add
+                </button>
+              </form>
+            )}
             <div className="space-y-0.5">
-              {store.folders.map((folder) => {
-                const v = `folder:${folder}` as const;
-                const active = store.view === v;
-                return (
-                  <button
-                    key={folder}
-                    onClick={() => {
-                      store.setView(v);
-                      setLeftDrawer(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 r-control text-xs font-medium ${
-                      active
-                        ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
-                        : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <Folder className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{folder}</span>
-                    </span>
-                    <span className="tabular-nums text-[11px] opacity-70">
-                      {activeNotes.filter((n) => n.folder === folder).length}
-                    </span>
-                  </button>
-                );
-              })}
+              {store.notebooks.length === 0 ? (
+                <div className="px-2.5 py-1 text-[11px] text-ink-400">No notebooks yet</div>
+              ) : (
+                store.notebooks.map((nb) => {
+                  const v = `folder:${nb.name}` as const;
+                  const active = store.view === v;
+                  return (
+                    <div key={nb.id} className="group flex items-center gap-0.5">
+                      <button
+                        onClick={() => {
+                          store.setView(v);
+                          setLeftDrawer(false);
+                        }}
+                        className={`flex-1 min-w-0 flex items-center justify-between px-2.5 py-1.5 r-control text-xs font-medium ${
+                          active
+                            ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                            : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <Folder className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{nb.name}</span>
+                        </span>
+                        <span className="tabular-nums text-[11px] opacity-70">
+                          {activeNotes.filter((n) => n.folder === nb.name).length}
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => store.deleteNotebook(nb.id)}
+                        className="opacity-0 group-hover:opacity-100 p-1 r-tag text-ink-400 hover:text-red-600"
+                        title={`Delete ${nb.name}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between px-2.5 mb-1.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">Tags</span>
-              {store.activeTag && (
-                <button onClick={() => store.setActiveTag(null)} className="text-[11px] text-accent-600 dark:text-emerald-400 hover:underline">
-                  Clear
-                </button>
-              )}
+          {allTags.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between px-2.5 mb-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">Tags</span>
+                {store.activeTag && (
+                  <button onClick={() => store.setActiveTag(null)} className="text-[11px] text-accent-600 dark:text-emerald-400 hover:underline">
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5 px-2">
+                {allTags.map((tag) => (
+                  <button
+                    key={tag}
+                    onClick={() => store.setActiveTag(store.activeTag === tag ? null : tag)}
+                    className={`r-tag px-2 py-0.5 text-[11px] font-medium border ${
+                      store.activeTag === tag
+                        ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 border-transparent'
+                        : 'bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-ink-400 border-paper-200 dark:border-ink-800'
+                    }`}
+                  >
+                    #{tag}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1.5 px-2">
-              {allTags.map((tag) => (
-                <button
-                  key={tag}
-                  onClick={() => store.setActiveTag(store.activeTag === tag ? null : tag)}
-                  className={`r-tag px-2 py-0.5 text-[11px] font-medium border ${
-                    store.activeTag === tag
-                      ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 border-transparent'
-                      : 'bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-ink-400 border-paper-200 dark:border-ink-800'
-                  }`}
-                >
-                  #{tag}
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
         </nav>
 
         <div className="p-2.5 border-t border-paper-200 dark:border-ink-800 flex items-center justify-between shrink-0">
           <button
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettings('ai')}
             className="flex items-center gap-1.5 px-2 py-1.5 r-control text-xs font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-200 dark:hover:bg-ink-800"
           >
             <Settings className="w-3.5 h-3.5" />
@@ -376,7 +630,10 @@ export function FolioWorkspace() {
             </button>
             <button
               onClick={() => {
-                const blob = new Blob([JSON.stringify({ folders: store.folders, notes: store.notes, recipes: store.recipes }, null, 2)], { type: 'application/json' });
+                const blob = new Blob(
+                  [JSON.stringify({ notebooks: store.notebooks, notes: store.notes, recipes: store.recipes }, null, 2)],
+                  { type: 'application/json' }
+                );
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
@@ -397,7 +654,7 @@ export function FolioWorkspace() {
       {/* MIDDLE NOTE LIST */}
       <section className="w-64 shrink-0 hidden md:flex flex-col bg-paper-50 dark:bg-ink-950 border-r border-paper-200 dark:border-ink-800">
         <div className="h-12 px-3.5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
-          <h2 className="text-sm font-semibold tracking-tight truncate">
+          <h2 className="text-sm font-semibold tracking-tight truncate capitalize">
             {store.view.startsWith('folder:') ? store.view.slice(7) : store.view === 'all' ? 'All Notes' : store.view}
           </h2>
           <select
@@ -425,40 +682,52 @@ export function FolioWorkspace() {
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {filteredNotes.map((note) => {
-            const selected = note.id === store.activeNoteId && store.view !== 'tasks' && store.view !== 'graph';
-            const openCount = extractTasks(note.content).filter((t) => !t.done).length;
-            return (
+          {filteredNotes.length === 0 ? (
+            <div className="p-4 text-center text-xs text-ink-400 space-y-2">
+              <p>No notes in this view yet.</p>
               <button
-                key={note.id}
-                onClick={() => {
-                  if (store.view === 'tasks' || store.view === 'graph') store.setView('all');
-                  store.setActiveNoteId(note.id);
-                }}
-                className={`w-full text-left p-2.5 r-control border transition-colors ${
-                  selected
-                    ? 'bg-white dark:bg-ink-900 border-paper-300 dark:border-ink-700 shadow-sm'
-                    : 'border-transparent hover:bg-paper-100/80 dark:hover:bg-ink-900/60'
-                }`}
+                onClick={() => store.createNote()}
+                className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 text-[11px] font-medium"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="text-xs font-semibold line-clamp-1">{note.title || 'Untitled note'}</div>
-                  {note.pinned && <Pin className="w-3 h-3 text-ink-500 shrink-0" />}
-                </div>
-                <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400 line-clamp-2">
-                  {note.content.replace(/^#{1,3}\s+/gm, '').replace(/[`*>[\]]/g, '').trim() || 'Empty note...'}
-                </p>
-                <div className="mt-2 flex items-center justify-between text-[10px] text-ink-400">
-                  <span className="tabular-nums">{formatRelativeTime(note.updatedAt)} · {note.type}</span>
-                  {openCount > 0 && (
-                    <span className="r-tag px-1.5 py-0.5 bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
-                      {openCount} tasks
-                    </span>
-                  )}
-                </div>
+                Create Note
               </button>
-            );
-          })}
+            </div>
+          ) : (
+            filteredNotes.map((note) => {
+              const selected = note.id === store.activeNoteId && store.view !== 'tasks' && store.view !== 'graph';
+              const openCount = extractTasks(note.content).filter((t) => !t.done).length;
+              return (
+                <button
+                  key={note.id}
+                  onClick={() => {
+                    if (store.view === 'tasks' || store.view === 'graph') store.setView('all');
+                    store.setActiveNoteId(note.id);
+                  }}
+                  className={`w-full text-left p-2.5 r-control border transition-colors ${
+                    selected
+                      ? 'bg-white dark:bg-ink-900 border-paper-300 dark:border-ink-700 shadow-sm'
+                      : 'border-transparent hover:bg-paper-100/80 dark:hover:bg-ink-900/60'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-xs font-semibold line-clamp-1">{note.title || 'Untitled note'}</div>
+                    {note.pinned && <Pin className="w-3 h-3 text-ink-500 shrink-0" />}
+                  </div>
+                  <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400 line-clamp-2">
+                    {note.content.replace(/^#{1,3}\s+/gm, '').replace(/[`*>[\]]/g, '').trim() || 'Empty note...'}
+                  </p>
+                  <div className="mt-2 flex items-center justify-between text-[10px] text-ink-400">
+                    <span className="tabular-nums">{formatRelativeTime(note.updatedAt)} · {note.type}</span>
+                    {openCount > 0 && (
+                      <span className="r-tag px-1.5 py-0.5 bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
+                        {openCount} tasks
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })
+          )}
         </div>
       </section>
 
@@ -472,62 +741,73 @@ export function FolioWorkspace() {
             {activeNote && (
               <select
                 value={activeNote.folder}
-                onChange={(e) => store.updateNote(activeNote.id, { folder: e.target.value })}
+                onChange={(e) => store.updateNote(activeNote.id, { folder: e.target.value }, true)}
                 className="text-xs font-medium bg-transparent text-ink-700 dark:text-paper-200 focus:outline-none"
               >
-                {store.folders.map((f) => (
-                  <option key={f} value={f}>{f}</option>
+                <option value="Unfiled">Unfiled</option>
+                {store.notebooks.map((nb) => (
+                  <option key={nb.id} value={nb.name}>{nb.name}</option>
                 ))}
               </select>
             )}
           </div>
 
           <div className="flex items-center gap-1">
-            <div className="hidden sm:flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
-              {(['write', 'split', 'read'] as const).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => store.setEditorMode(m)}
-                  className={`px-2 py-1 r-tag text-[11px] font-medium capitalize ${
-                    store.editorMode === m ? 'bg-white dark:bg-ink-800 shadow-sm' : 'text-ink-500'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={() => {
-                if (!activeNote) return;
-                store.setEnhanceDraft(buildEnhanceBlocks(activeNote));
-              }}
-              className="h-7 px-2 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 text-xs font-medium flex items-center gap-1"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Enhance</span>
-            </button>
-            <button
-              onClick={() => setTranscriptOpen((v) => !v)}
-              className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
-              title="Speaker transcript"
-            >
-              <AudioLines className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setHistoryOpen(true)}
-              className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
-              title="Version history"
-            >
-              <History className="w-4 h-4" />
-            </button>
             {activeNote && (
-              <button
-                onClick={() => store.updateNote(activeNote.id, { pinned: !activeNote.pinned })}
-                className={`p-1.5 r-control ${activeNote.pinned ? 'text-accent-600 bg-accent-50 dark:bg-accent-900/40' : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'}`}
-                title="Pin note"
-              >
-                <Pin className="w-4 h-4" />
-              </button>
+              <>
+                <div className="hidden sm:flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+                  {(['write', 'split', 'read'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => store.setEditorMode(m)}
+                      className={`px-2 py-1 r-tag text-[11px] font-medium capitalize ${
+                        store.editorMode === m ? 'bg-white dark:bg-ink-800 shadow-sm' : 'text-ink-500'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={handleEnhance}
+                  disabled={enhanceLoading}
+                  className="h-7 px-2 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 text-xs font-medium flex items-center gap-1 disabled:opacity-60"
+                >
+                  {enhanceLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">Enhance</span>
+                </button>
+                <button
+                  onClick={() => setTranscriptOpen((v) => !v)}
+                  className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
+                  title="Speaker transcript"
+                >
+                  <AudioLines className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setHistoryOpen(true)}
+                  className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
+                  title="Version history"
+                >
+                  <History className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => store.updateNote(activeNote.id, { pinned: !activeNote.pinned }, true)}
+                  className={`p-1.5 r-control ${activeNote.pinned ? 'text-accent-600 bg-accent-50 dark:bg-accent-900/40' : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'}`}
+                  title="Pin note"
+                >
+                  <Pin className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => {
+                    store.updateNote(activeNote.id, { archived: !activeNote.archived }, true);
+                    showToast(activeNote.archived ? 'Restored from archive' : 'Moved to archive');
+                  }}
+                  className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
+                  title={activeNote.archived ? 'Restore from archive' : 'Archive note'}
+                >
+                  {activeNote.archived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                </button>
+              </>
             )}
             <button
               onClick={() => setAiDrawer(true)}
@@ -540,15 +820,21 @@ export function FolioWorkspace() {
         </header>
 
         {store.view === 'graph' ? (
-          <KnowledgeGraph
-            notes={store.notes}
-            activeNoteId={store.activeNoteId}
-            darkMode={store.darkMode}
-            onSelectNote={(id) => {
-              store.setView('all');
-              store.setActiveNoteId(id);
-            }}
-          />
+          activeNotes.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center p-8 text-center text-xs text-ink-500">
+              Create notes and connect them with <code className="mx-1 px-1 py-0.5 r-tag bg-paper-100 dark:bg-ink-800">[[Note Title]]</code> to populate your Knowledge Graph.
+            </div>
+          ) : (
+            <KnowledgeGraph
+              notes={store.notes}
+              activeNoteId={store.activeNoteId}
+              darkMode={store.darkMode}
+              onSelectNote={(id) => {
+                store.setView('all');
+                store.setActiveNoteId(id);
+              }}
+            />
+          )
         ) : store.view === 'tasks' ? (
           <div className="flex-1 overflow-y-auto px-6 py-6">
             <div className="max-w-3xl mx-auto space-y-4">
@@ -578,42 +864,55 @@ export function FolioWorkspace() {
                   </div>
                 </div>
               </div>
-              {activeNotes.map((note) => {
-                const tasks = extractTasks(note.content).filter((t) => {
+              {activeNotes.every((note) =>
+                extractTasks(note.content).filter((t) => {
                   if (taskFilter === 'open' && t.done) return false;
                   if (taskFilter === 'completed' && !t.done) return false;
                   if (taskOwner !== 'all' && t.owner !== taskOwner) return false;
                   return true;
-                });
-                if (!tasks.length) return null;
-                return (
-                  <div key={note.id} className="r-panel border border-paper-200 dark:border-ink-800 overflow-hidden">
-                    <div className="px-4 py-2 bg-paper-100/70 dark:bg-ink-900 border-b border-paper-200 dark:border-ink-800 flex justify-between text-xs font-semibold">
-                      <button onClick={() => { store.setView('all'); store.setActiveNoteId(note.id); }} className="hover:underline">
-                        {note.title}
-                      </button>
-                      <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-400">
-                        {note.folder}
-                      </span>
+                }).length === 0
+              ) ? (
+                <div className="p-6 r-panel border border-dashed border-paper-300 dark:border-ink-700 text-center text-xs text-ink-500">
+                  No matching tasks. Add checkboxes in any note using <code className="px-1 py-0.5 r-tag bg-paper-100 dark:bg-ink-800">- [ ] Task @Owner due:2026-12-20</code>.
+                </div>
+              ) : (
+                activeNotes.map((note) => {
+                  const tasks = extractTasks(note.content).filter((t) => {
+                    if (taskFilter === 'open' && t.done) return false;
+                    if (taskFilter === 'completed' && !t.done) return false;
+                    if (taskOwner !== 'all' && t.owner !== taskOwner) return false;
+                    return true;
+                  });
+                  if (!tasks.length) return null;
+                  return (
+                    <div key={note.id} className="r-panel border border-paper-200 dark:border-ink-800 overflow-hidden">
+                      <div className="px-4 py-2 bg-paper-100/70 dark:bg-ink-900 border-b border-paper-200 dark:border-ink-800 flex justify-between text-xs font-semibold">
+                        <button onClick={() => { store.setView('all'); store.setActiveNoteId(note.id); }} className="hover:underline">
+                          {note.title || 'Untitled note'}
+                        </button>
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-400">
+                          {note.folder}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
+                        {tasks.map((t) => (
+                          <label key={t.lineIndex} className="flex items-center gap-3 px-4 py-2.5 text-xs cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={t.done}
+                              onChange={() => store.toggleTaskInNote(note.id, t.lineIndex)}
+                              className="accent-[#2F5D50]"
+                            />
+                            <span className={`flex-1 ${t.done ? 'line-through text-ink-400' : ''}`}>{t.text}</span>
+                            {t.owner && <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800">@{t.owner}</span>}
+                            {t.due && <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-500">{t.due}</span>}
+                          </label>
+                        ))}
+                      </div>
                     </div>
-                    <div className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
-                      {tasks.map((t) => (
-                        <label key={t.lineIndex} className="flex items-center gap-3 px-4 py-2.5 text-xs cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={t.done}
-                            onChange={() => store.toggleTaskInNote(note.id, t.lineIndex)}
-                            className="accent-[#2F5D50]"
-                          />
-                          <span className={`flex-1 ${t.done ? 'line-through text-ink-400' : ''}`}>{t.text}</span>
-                          {t.owner && <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800">@{t.owner}</span>}
-                          {t.due && <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-500">{t.due}</span>}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         ) : activeNote ? (
@@ -631,7 +930,7 @@ export function FolioWorkspace() {
                 <span className="tabular-nums">{getWordCount(activeNote.content)} words</span>
                 <select
                   value={activeNote.type}
-                  onChange={(e) => store.updateNote(activeNote.id, { type: e.target.value as NoteType })}
+                  onChange={(e) => store.updateNote(activeNote.id, { type: e.target.value as NoteType }, true)}
                   className="r-tag px-1.5 py-0.5 text-[11px] bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800"
                 >
                   {(['Note', 'Meeting', 'Spec', 'Research', 'Daily', 'Web Clip'] as const).map((t) => (
@@ -639,8 +938,8 @@ export function FolioWorkspace() {
                   ))}
                 </select>
                 <button
-                  onClick={() => {
-                    store.deleteNote(activeNote.id);
+                  onClick={async () => {
+                    await store.deleteNote(activeNote.id);
                     showToast('Note deleted');
                   }}
                   className="ml-auto text-ink-400 hover:text-red-600 flex items-center gap-1 text-[11px]"
@@ -652,7 +951,7 @@ export function FolioWorkspace() {
                 {activeNote.tags.map((t) => (
                   <span key={t} className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[11px] bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
                     #{t}
-                    <button onClick={() => store.updateNote(activeNote.id, { tags: activeNote.tags.filter((x) => x !== t) })}>
+                    <button onClick={() => store.updateNote(activeNote.id, { tags: activeNote.tags.filter((x) => x !== t) }, true)}>
                       <X className="w-2.5 h-2.5" />
                     </button>
                   </span>
@@ -662,7 +961,7 @@ export function FolioWorkspace() {
                     e.preventDefault();
                     const clean = newTag.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
                     if (clean && !activeNote.tags.includes(clean)) {
-                      store.updateNote(activeNote.id, { tags: [...activeNote.tags, clean] });
+                      store.updateNote(activeNote.id, { tags: [...activeNote.tags, clean] }, true);
                     }
                     setNewTag('');
                   }}
@@ -681,13 +980,13 @@ export function FolioWorkspace() {
             {store.enhanceDraft && (
               <div className="mx-6 mb-3 max-w-4xl lg:mx-auto w-[calc(100%-3rem)] r-panel border border-accent-600/30 bg-paper-50 dark:bg-ink-900 overflow-hidden shrink-0">
                 <div className="px-3.5 py-2 bg-accent-50/80 dark:bg-accent-900/40 border-b border-accent-600/20 flex items-center justify-between text-xs">
-                  <span className="font-medium text-accent-700 dark:text-emerald-300">Enhanced Notes Diff</span>
+                  <span className="font-medium text-accent-700 dark:text-emerald-300">AI Enhancement Diff</span>
                   <div className="flex gap-1.5">
                     <button
-                      onClick={() => {
-                        store.saveSnapshot(activeNote.id, 'Before accepting AI enhancement');
-                        const add = store.enhanceDraft!.filter((b) => b.kind === 'ai' && !b.dismissed).map((b) => b.text).join('\n');
-                        store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n${add}` });
+                      onClick={async () => {
+                        await store.saveSnapshot(activeNote.id, 'Before accepting AI enhancement');
+                        const add = store.enhanceDraft!.filter((b) => b.kind === 'ai' && !b.dismissed).map((b) => b.text).join('\n\n');
+                        store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n${add}` }, true);
                         store.setEnhanceDraft(null);
                         showToast('AI enhancements merged');
                       }}
@@ -700,14 +999,14 @@ export function FolioWorkspace() {
                     </button>
                   </div>
                 </div>
-                <div className="p-3 max-h-44 overflow-y-auto space-y-2 text-xs">
+                <div className="p-3 max-h-48 overflow-y-auto space-y-2 text-xs">
                   {store.enhanceDraft.filter((b) => !b.dismissed).map((b) => (
                     <div
                       key={b.id}
                       className={
                         b.kind === 'user'
-                          ? 'font-medium text-ink-950 dark:text-paper-50'
-                          : 'p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-ink-500 whitespace-pre-wrap'
+                          ? 'font-medium text-ink-950 dark:text-paper-50 whitespace-pre-wrap'
+                          : 'p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-ink-600 dark:text-ink-300 whitespace-pre-wrap'
                       }
                     >
                       {b.text}
@@ -749,23 +1048,22 @@ export function FolioWorkspace() {
             </div>
 
             {transcriptOpen && (
-              <div className="border-t border-paper-200 dark:border-ink-800 bg-paper-50 dark:bg-ink-900 max-h-56 flex flex-col shrink-0">
+              <div className="border-t border-paper-200 dark:border-ink-800 bg-paper-50 dark:bg-ink-900 max-h-64 flex flex-col shrink-0">
                 <div className="px-4 py-2 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between text-xs">
                   <span className="font-semibold">Speaker Transcript ({activeNote.transcript.length} turns)</span>
                   <div className="flex items-center gap-2">
                     <label className="cursor-pointer h-6 px-2 r-control border border-paper-300 dark:border-ink-700 flex items-center gap-1 text-[11px]">
-                      <Upload className="w-3 h-3" /> Upload Audio
+                      {transcriptUploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                      <span>Import .vtt/.srt/.txt or Audio</span>
                       <input
                         type="file"
-                        accept="audio/*"
+                        accept=".vtt,.srt,.txt,audio/*"
                         className="hidden"
+                        disabled={transcriptUploading}
                         onChange={(e) => {
                           const f = e.target.files?.[0];
-                          if (!f) return;
-                          store.appendTranscript(activeNote.id, [
-                            { speaker: 'Speaker 1', time: '00:04', text: `Uploaded "${f.name}" — ready for Deepgram/AssemblyAI/Whisper pipeline.` },
-                          ]);
-                          showToast(`Attached transcript for ${f.name}`);
+                          if (f) void handleUploadTranscriptFile(f);
+                          e.target.value = '';
                         }}
                       />
                     </label>
@@ -774,20 +1072,71 @@ export function FolioWorkspace() {
                 </div>
                 <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
                   {activeNote.transcript.length === 0 ? (
-                    <div className="text-ink-400">No transcript attached yet.</div>
+                    <div className="text-ink-400">No transcript segments yet. Import a .vtt/.srt/.txt transcript, transcribe audio via your Whisper endpoint, or add a turn below.</div>
                   ) : (
                     activeNote.transcript.map((seg, i) => (
-                      <div key={i} className="p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
+                      <div key={seg.id || i} className="p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
                         <div className="font-semibold">{seg.speaker} <span className="font-mono text-[10px] text-ink-400">{seg.time}</span></div>
                         <p className="text-ink-600 dark:text-ink-300 mt-0.5">{seg.text}</p>
                       </div>
                     ))
                   )}
                 </div>
+                <form onSubmit={handleAddManualTranscript} className="px-3 py-2 border-t border-paper-200 dark:border-ink-800 flex gap-1.5 text-xs">
+                  <input
+                    value={manualSpeaker}
+                    onChange={(e) => setManualSpeaker(e.target.value)}
+                    placeholder="Speaker"
+                    className="w-24 h-7 px-2 r-control bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                  />
+                  <input
+                    value={manualTime}
+                    onChange={(e) => setManualTime(e.target.value)}
+                    placeholder="00:00"
+                    className="w-16 h-7 px-2 r-control font-mono bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                  />
+                  <input
+                    value={manualLine}
+                    onChange={(e) => setManualLine(e.target.value)}
+                    placeholder="Add transcript turn..."
+                    className="flex-1 h-7 px-2 r-control bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                  />
+                  <button type="submit" className="h-7 px-2.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium">
+                    Add
+                  </button>
+                </form>
               </div>
             )}
           </div>
-        ) : null}
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+            <div className="w-10 h-10 r-panel bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 flex items-center justify-center text-ink-500">
+              <Feather className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold">Your Folio workspace is ready</h2>
+              <p className="text-xs text-ink-500 max-w-sm">
+                Connected to PostgreSQL with zero mockup data. Create your first note or configure your local/custom AI endpoint in Settings.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                onClick={() => store.createNote()}
+                className="h-8 px-3.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create First Note</span>
+              </button>
+              <button
+                onClick={() => openSettings('ai')}
+                className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-xs font-medium inline-flex items-center gap-1.5"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>AI Settings</span>
+              </button>
+            </div>
+          </div>
+        )}
       </main>
 
       {/* RIGHT AI ASSISTANT PANEL */}
@@ -801,10 +1150,11 @@ export function FolioWorkspace() {
             <Wand2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" />
             <span className="text-sm font-semibold truncate">AI Assistant</span>
             <button
-              onClick={() => setSettingsOpen(true)}
-              className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[92px]"
+              onClick={() => openSettings('ai')}
+              className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[100px]"
+              title={store.aiConfig.endpointUrl || 'Configure AI endpoint'}
             >
-              {store.aiConfig.provider === 'builtin' ? 'Built-in' : store.aiConfig.model}
+              {store.aiConfig.model || 'Set model'}
             </button>
           </div>
           <button onClick={() => setAiDrawer(false)} className="xl:hidden p-1 text-ink-500">
@@ -845,8 +1195,11 @@ export function FolioWorkspace() {
 
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
               {store.aiMessages.length === 0 ? (
-                <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3.5 text-ink-500">
-                  Ask questions grounded in your notes. Configure custom HTTPS or local Ollama/LM Studio endpoints in Settings.
+                <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3.5 text-ink-500 space-y-2">
+                  <p>Ask questions grounded in your notes via your configured AI endpoint.</p>
+                  <p className="text-[11px] font-mono text-ink-400 truncate">
+                    {store.aiConfig.endpointUrl || 'No endpoint configured'}
+                  </p>
                 </div>
               ) : (
                 store.aiMessages.map((msg, idx) => (
@@ -855,6 +1208,8 @@ export function FolioWorkspace() {
                       className={`r-panel px-3 py-2.5 whitespace-pre-wrap leading-relaxed ${
                         msg.role === 'user'
                           ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
+                          : msg.error
+                          ? 'bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                           : 'bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800'
                       }`}
                     >
@@ -872,7 +1227,20 @@ export function FolioWorkspace() {
                           ))}
                         </div>
                       )}
-                      {msg.notice && <div className="mt-2 pt-1.5 border-t border-paper-200 dark:border-ink-800 text-[10px] text-ink-400">{msg.notice}</div>}
+                      {msg.insertable && activeNote && (
+                        <button
+                          onClick={async () => {
+                            await store.saveSnapshot(activeNote.id, 'Before inserting AI answer');
+                            store.updateNote(activeNote.id, {
+                              content: `${activeNote.content.trimEnd()}${msg.insertable}`,
+                            }, true);
+                            showToast('Inserted into note');
+                          }}
+                          className="mt-2 block text-[11px] text-accent-600 dark:text-emerald-400 hover:underline font-medium"
+                        >
+                          Insert into note
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
@@ -902,7 +1270,7 @@ export function FolioWorkspace() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                submitAiQuestion(aiInput);
+                void submitAiQuestion(aiInput);
                 setAiInput('');
               }}
               className="p-3 border-t border-paper-200 dark:border-ink-800 flex gap-1.5"
@@ -916,9 +1284,9 @@ export function FolioWorkspace() {
               <button
                 type="submit"
                 disabled={aiLoading}
-                className="h-8 w-8 flex items-center justify-center r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950"
+                className="h-8 w-8 flex items-center justify-center r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 disabled:opacity-60"
               >
-                <ArrowUp className="w-3.5 h-3.5" />
+                {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
               </button>
             </form>
           </div>
@@ -926,39 +1294,59 @@ export function FolioWorkspace() {
 
         {aiTab === 'brief' && (
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
-            <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-1.5">
-              <div className="font-semibold">Key Takeaways</div>
-              {generateNoteSummary(activeNote).map((pt, i) => (
-                <p key={i} className="text-ink-600 dark:text-ink-300">• {pt}</p>
-              ))}
+            <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Key Takeaways</span>
+                <button
+                  onClick={handleGenerateBrief}
+                  disabled={!activeNote || briefLoading}
+                  className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium disabled:opacity-50"
+                >
+                  {briefLoading ? 'Generating...' : 'Generate'}
+                </button>
+              </div>
+              {briefError && <p className="text-[11px] text-amber-700 dark:text-amber-300">{briefError}</p>}
+              {briefBullets.length === 0 && !briefError ? (
+                <p className="text-ink-400">Click Generate to summarize the active note with your configured AI model.</p>
+              ) : (
+                briefBullets.map((pt, i) => (
+                  <p key={i} className="text-ink-600 dark:text-ink-300">• {pt}</p>
+                ))
+              )}
             </div>
+
             <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-2">
               <div className="flex justify-between">
                 <span className="font-semibold">AI Recipes</span>
-                <button onClick={() => setSettingsOpen(true)} className="text-[11px] text-accent-600 dark:text-emerald-400 hover:underline">
-                  Customize
+                <button onClick={() => openSettings('recipes')} className="text-[11px] text-accent-600 dark:text-emerald-400 hover:underline">
+                  Manage
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {store.recipes.map((r) => (
-                  <button
-                    key={r.id}
-                    onClick={() => runRecipe(r.id)}
-                    className="px-2 py-2 r-control border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-left text-[11px] font-medium truncate"
-                  >
-                    {r.name}
-                  </button>
-                ))}
-              </div>
+              {store.recipes.length === 0 ? (
+                <p className="text-ink-400">No recipes yet. Add reusable prompts under Settings → AI Recipes.</p>
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {store.recipes.map((r) => (
+                    <button
+                      key={r.id}
+                      disabled={!activeNote || recipeLoadingId !== null}
+                      onClick={() => runRecipe(r.id)}
+                      className="px-2 py-2 r-control border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-left text-[11px] font-medium truncate disabled:opacity-50"
+                    >
+                      {recipeLoadingId === r.id ? 'Running...' : r.name}
+                    </button>
+                  ))}
+                </div>
+              )}
               {recipeOutput && (
                 <div className="pt-2 border-t border-paper-200 dark:border-ink-800 space-y-1.5">
                   <div className="flex justify-between font-semibold text-[11px]">
                     <span>{recipeOutput.title}</span>
                     {activeNote && (
                       <button
-                        onClick={() => {
-                          store.saveSnapshot(activeNote.id, `Before appending ${recipeOutput.title}`);
-                          store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n---\n\n${recipeOutput.text}` });
+                        onClick={async () => {
+                          await store.saveSnapshot(activeNote.id, `Before appending ${recipeOutput.title}`);
+                          store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n---\n\n${recipeOutput.text}` }, true);
                           showToast('Appended to note');
                         }}
                         className="text-accent-600 dark:text-emerald-400 hover:underline"
@@ -981,37 +1369,44 @@ export function FolioWorkspace() {
             <div className="flex items-center justify-between">
               <span className="font-semibold">Action Proposals</span>
               <button
-                onClick={() => activeNote && store.setProposals(buildActionProposals(activeNote))}
-                className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium"
+                onClick={handleDraftProposals}
+                disabled={!activeNote || proposalLoading}
+                className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium disabled:opacity-50"
               >
-                Draft from Note
+                {proposalLoading ? 'Drafting...' : 'Draft from Note'}
               </button>
             </div>
-            {store.proposals.map((p) => (
-              <div key={p.id} className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-2">
-                <div className="flex justify-between">
-                  <span className="r-tag px-1.5 py-0.5 text-[10px] font-semibold bg-paper-100 dark:bg-ink-800">{p.target}</span>
-                  <span className="text-[10px] text-ink-400 capitalize">{p.status}</span>
-                </div>
-                <div className="font-semibold">{p.title}</div>
-                <pre className="p-2 r-control bg-paper-50 dark:bg-ink-900 text-[11px] whitespace-pre-wrap font-sans">{p.payload}</pre>
-                {p.status === 'pending' && (
-                  <div className="flex justify-end gap-1.5">
-                    <button onClick={() => store.dismissProposal(p.id)} className="h-6 px-2 r-control text-[11px] text-ink-500">Dismiss</button>
-                    <button
-                      onClick={() => {
-                        store.approveProposal(p.id);
-                        navigator.clipboard?.writeText(`${p.title}\n${p.payload}`);
-                        showToast(`Approved ${p.target} proposal`);
-                      }}
-                      className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
-                    >
-                      Approve &amp; Copy
-                    </button>
-                  </div>
-                )}
+            {noteProposals.length === 0 ? (
+              <div className="p-3 r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-ink-400">
+                No proposals for this note yet. Click &ldquo;Draft from Note&rdquo; to generate follow-up drafts with your AI model.
               </div>
-            ))}
+            ) : (
+              noteProposals.map((p) => (
+                <div key={p.id} className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-2">
+                  <div className="flex justify-between">
+                    <span className="r-tag px-1.5 py-0.5 text-[10px] font-semibold bg-paper-100 dark:bg-ink-800">{p.target}</span>
+                    <span className="text-[10px] text-ink-400 capitalize">{p.status}</span>
+                  </div>
+                  <div className="font-semibold">{p.title}</div>
+                  <pre className="p-2 r-control bg-paper-50 dark:bg-ink-900 text-[11px] whitespace-pre-wrap font-sans">{p.payload}</pre>
+                  {p.status === 'pending' && (
+                    <div className="flex justify-end gap-1.5">
+                      <button onClick={() => store.dismissProposal(p.id)} className="h-6 px-2 r-control text-[11px] text-ink-500">Dismiss</button>
+                      <button
+                        onClick={async () => {
+                          await store.approveProposal(p.id);
+                          navigator.clipboard?.writeText(`${p.title}\n${p.payload}`);
+                          showToast(`Approved ${p.target} proposal`);
+                        }}
+                        className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
+                      >
+                        Approve &amp; Copy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         )}
 
@@ -1019,13 +1414,15 @@ export function FolioWorkspace() {
           <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 mb-2">Outline</div>
-              {activeNote ? (
+              {activeNote && extractHeadings(activeNote.content).length > 0 ? (
                 extractHeadings(activeNote.content).map((h, i) => (
                   <div key={i} className="py-1 truncate" style={{ paddingLeft: `${(h.level - 1) * 10}px` }}>
                     {h.text}
                   </div>
                 ))
-              ) : null}
+              ) : (
+                <div className="text-ink-400">No headings yet.</div>
+              )}
             </div>
             <div className="border-t border-paper-200 dark:border-ink-800 pt-3">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500 mb-2">Incoming Backlinks</div>
@@ -1047,7 +1444,12 @@ export function FolioWorkspace() {
         )}
       </aside>
 
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} onToast={showToast} />
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        onToast={showToast}
+      />
 
       {/* Version History Modal */}
       {historyOpen && activeNote && (
@@ -1058,9 +1460,9 @@ export function FolioWorkspace() {
               <button onClick={() => setHistoryOpen(false)}><X className="w-4 h-4" /></button>
             </div>
             <button
-              onClick={() => {
-                store.saveSnapshot(activeNote.id, 'Manual snapshot');
-                showToast('Snapshot saved');
+              onClick={async () => {
+                const ok = await store.saveSnapshot(activeNote.id, 'Manual snapshot');
+                showToast(ok ? 'Snapshot saved to PostgreSQL' : 'Failed to save snapshot');
               }}
               className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
             >
@@ -1077,10 +1479,12 @@ export function FolioWorkspace() {
                       <div className="text-[11px] text-ink-400">{formatRelativeTime(snap.savedAt)}</div>
                     </div>
                     <button
-                      onClick={() => {
-                        store.restoreSnapshot(activeNote.id, snap.id);
-                        setHistoryOpen(false);
-                        showToast('Restored snapshot');
+                      onClick={async () => {
+                        const ok = await store.restoreSnapshot(activeNote.id, snap.id);
+                        if (ok) {
+                          setHistoryOpen(false);
+                          showToast('Restored snapshot');
+                        }
                       }}
                       className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 font-medium"
                     >
