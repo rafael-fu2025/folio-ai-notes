@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -9,23 +9,28 @@ import {
   AudioLines,
   CalendarDays,
   CheckSquare,
+  Copy,
   Download,
   Feather,
+  FileDown,
   FileText,
   Folder,
   FolderPlus,
   GitFork,
   History,
   Loader2,
-  Menu,
+  Maximize2,
   Mic,
+  Minimize2,
   Moon,
+  MoreHorizontal,
+  PanelLeft,
   Pin,
   Plus,
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
+  Square,
   Sun,
   Trash2,
   Upload,
@@ -43,13 +48,28 @@ import {
 import { ActionProposal, AiCitation, EnhanceBlock, NoteType, TranscriptSegment } from '@/lib/types';
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
+import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspace/EditorToolbar';
+import { useLiveTranscription } from '@/lib/useLiveTranscription';
+
+const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
+  { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
+  { label: 'Task Item', hint: 'Tracked checkbox', insert: '- [ ] ' },
+  { label: 'Bullet List', hint: 'Unordered item', insert: '- ' },
+  { label: 'Quote', hint: 'Blockquote callout', insert: '> ' },
+  { label: 'Code Block', hint: 'Fenced snippet', insert: '```\n\n```' },
+  { label: 'Divider', hint: 'Horizontal rule', insert: '---\n' },
+  { label: 'Wiki-Link', hint: 'Link another note', insert: '[[]]' },
+  { label: 'Today Date', hint: 'ISO date stamp', insert: new Date().toISOString().slice(0, 10) },
+];
 
 export function FolioWorkspace() {
   const store = useWorkspaceStore();
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+
   const [aiTab, setAiTab] = useState<'ask' | 'brief' | 'actions' | 'outline'>('ask');
   const [aiInput, setAiInput] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
-  const [enhanceLoading, setEnhanceLoading] = useState(false);
+  const [aiBusyAction, setAiBusyAction] = useState<QuickAiAction | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefBullets, setBriefBullets] = useState<string[]>([]);
   const [briefError, setBriefError] = useState<string | null>(null);
@@ -67,16 +87,37 @@ export function FolioWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'ai' | 'recipes' | 'mcp' | 'privacy'>('ai');
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [slashOpen, setSlashOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [assistantOpen, setAssistantOpen] = useState(true);
+  const [focusMode, setFocusMode] = useState(false);
   const [leftDrawer, setLeftDrawer] = useState(false);
   const [aiDrawer, setAiDrawer] = useState(false);
+
   const [newTag, setNewTag] = useState('');
   const [newNotebookName, setNewNotebookName] = useState('');
   const [addingNotebook, setAddingNotebook] = useState(false);
   const [taskFilter, setTaskFilter] = useState<'open' | 'completed' | 'all'>('open');
   const [taskOwner, setTaskOwner] = useState('all');
   const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  };
+
+  const transcription = useLiveTranscription({
+    noteId: store.activeNoteId,
+    onSegmentsSaved: (noteId, segments) => {
+      store.addTranscriptSegments(noteId, segments);
+      setTranscriptOpen(true);
+    },
+    onToast: showToast,
+  });
 
   useEffect(() => {
     void store.hydrate();
@@ -91,6 +132,8 @@ export function FolioWorkspace() {
     setBriefBullets([]);
     setBriefError(null);
     setRecipeOutput(null);
+    setMoreMenuOpen(false);
+    setSlashOpen(false);
   }, [store.activeNoteId]);
 
   useEffect(() => {
@@ -102,16 +145,13 @@ export function FolioWorkspace() {
         setPaletteOpen(false);
         setSettingsOpen(false);
         setHistoryOpen(false);
+        setMoreMenuOpen(false);
+        setSlashOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 2600);
-  };
 
   const openSettings = (tab: 'ai' | 'recipes' | 'mcp' | 'privacy' = 'ai') => {
     setSettingsTab(tab);
@@ -188,6 +228,155 @@ export function FolioWorkspace() {
     );
   }, [activeNotes, activeNote]);
 
+  const applyFormat = (action: FormatAction) => {
+    if (!activeNote) return;
+    if (store.editorMode === 'read') store.setEditorMode('write');
+
+    const el = editorRef.current;
+    const text = activeNote.content;
+    const start = el ? el.selectionStart : text.length;
+    const end = el ? el.selectionEnd : text.length;
+    const selected = text.slice(start, end);
+
+    let nextContent = text;
+    let cursorStart = start;
+    let cursorEnd = end;
+
+    const wrap = (before: string, after: string, placeholder: string) => {
+      const inner = selected || placeholder;
+      nextContent = `${text.slice(0, start)}${before}${inner}${after}${text.slice(end)}`;
+      cursorStart = start + before.length;
+      cursorEnd = cursorStart + inner.length;
+    };
+
+    const prefixLine = (prefix: string) => {
+      const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      nextContent = `${text.slice(0, lineStart)}${prefix}${text.slice(lineStart)}`;
+      cursorStart = start + prefix.length;
+      cursorEnd = end + prefix.length;
+    };
+
+    switch (action) {
+      case 'h2':
+        prefixLine('## ');
+        break;
+      case 'bold':
+        wrap('**', '**', 'bold text');
+        break;
+      case 'italic':
+        wrap('*', '*', 'italic text');
+        break;
+      case 'bullet':
+        prefixLine('- ');
+        break;
+      case 'todo':
+        prefixLine('- [ ] ');
+        break;
+      case 'wikilink':
+        wrap('[[', ']]', 'Note Title');
+        break;
+      case 'quote':
+        prefixLine('> ');
+        break;
+      case 'code':
+        wrap('`', '`', 'code');
+        break;
+      case 'hr': {
+        const snippet = `${start > 0 && text[start - 1] !== '\n' ? '\n' : ''}\n---\n\n`;
+        nextContent = `${text.slice(0, start)}${snippet}${text.slice(end)}`;
+        cursorStart = start + snippet.length;
+        cursorEnd = cursorStart;
+        break;
+      }
+    }
+
+    store.updateNote(activeNote.id, { content: nextContent });
+    requestAnimationFrame(() => {
+      if (editorRef.current) {
+        editorRef.current.focus();
+        editorRef.current.setSelectionRange(cursorStart, cursorEnd);
+      }
+    });
+  };
+
+  const applySlashInsert = (insert: string) => {
+    if (!activeNote) return;
+    const el = editorRef.current;
+    const text = activeNote.content;
+    const pos = el ? el.selectionStart : text.length;
+    const replaceStart = pos > 0 && text[pos - 1] === '/' ? pos - 1 : pos;
+    const nextContent = `${text.slice(0, replaceStart)}${insert}${text.slice(pos)}`;
+    const nextCursor = replaceStart + (insert === '[[]]' ? 2 : insert.length);
+    store.updateNote(activeNote.id, { content: nextContent });
+    setSlashOpen(false);
+    requestAnimationFrame(() => {
+      if (editorRef.current) {
+        editorRef.current.focus();
+        editorRef.current.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const handleQuickAiAction = async (action: QuickAiAction) => {
+    if (!activeNote || aiBusyAction) return;
+    setAiBusyAction(action);
+    try {
+      if (action === 'enhance') {
+        const res = await fetch('/api/ai/enhance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ note: activeNote, aiConfig: store.aiConfig }),
+        });
+        const data = (await res.json()) as { blocks?: EnhanceBlock[]; error?: string };
+        if (!res.ok || !data.blocks) {
+          showToast(data.error || 'Enhance failed — check AI Settings');
+        } else {
+          store.setEnhanceDraft(data.blocks);
+        }
+        return;
+      }
+
+      const el = editorRef.current;
+      const selectedText =
+        el && el.selectionEnd > el.selectionStart
+          ? activeNote.content.slice(el.selectionStart, el.selectionEnd)
+          : '';
+
+      const res = await fetch('/api/ai/transform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: action,
+          note: activeNote,
+          selectedText,
+          aiConfig: store.aiConfig,
+        }),
+      });
+      const data = (await res.json()) as {
+        blocks?: EnhanceBlock[];
+        text?: string;
+        replaceSelection?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.blocks) {
+        showToast(data.error || `${action} failed — check AI Settings`);
+      } else if (data.replaceSelection && data.text && el) {
+        await store.saveSnapshot(activeNote.id, 'Before tightening selection');
+        const s = el.selectionStart;
+        const e = el.selectionEnd;
+        const updated = `${activeNote.content.slice(0, s)}${data.text}${activeNote.content.slice(e)}`;
+        store.updateNote(activeNote.id, { content: updated }, true);
+        showToast('Tightened selected text');
+      } else {
+        store.setEnhanceDraft(data.blocks);
+      }
+    } catch {
+      showToast('Failed to reach AI endpoint');
+    } finally {
+      setAiBusyAction(null);
+    }
+  };
+
   const submitAiQuestion = async (promptText: string) => {
     const q = promptText.trim();
     if (!q || aiLoading) return;
@@ -228,28 +417,6 @@ export function FolioWorkspace() {
       });
     } finally {
       setAiLoading(false);
-    }
-  };
-
-  const handleEnhance = async () => {
-    if (!activeNote || enhanceLoading) return;
-    setEnhanceLoading(true);
-    try {
-      const res = await fetch('/api/ai/enhance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: activeNote, aiConfig: store.aiConfig }),
-      });
-      const data = (await res.json()) as { blocks?: EnhanceBlock[]; error?: string };
-      if (!res.ok || !data.blocks) {
-        showToast(data.error || 'Enhance failed — check AI Settings');
-      } else {
-        store.setEnhanceDraft(data.blocks);
-      }
-    } catch {
-      showToast('Failed to reach /api/ai/enhance');
-    } finally {
-      setEnhanceLoading(false);
     }
   };
 
@@ -375,6 +542,19 @@ export function FolioWorkspace() {
     }
   };
 
+  const exportActiveNoteMd = () => {
+    if (!activeNote) return;
+    const md = `# ${activeNote.title || 'Untitled'}\n\n${activeNote.content}`;
+    const blob = new Blob([md], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(activeNote.title || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported Markdown');
+  };
+
   if (store.loading) {
     return (
       <div className="h-full w-full flex items-center justify-center bg-paper-50 dark:bg-ink-950 text-xs text-ink-500 gap-2">
@@ -410,6 +590,9 @@ export function FolioWorkspace() {
     );
   }
 
+  const showDesktopSidebars = sidebarOpen && !focusMode;
+  const showDesktopAssistant = assistantOpen && !focusMode;
+
   return (
     <div className="flex h-full w-full overflow-hidden relative">
       {(leftDrawer || aiDrawer) && (
@@ -425,8 +608,8 @@ export function FolioWorkspace() {
       {/* LEFT SIDEBAR */}
       <aside
         className={`fixed lg:static inset-y-0 left-0 z-40 w-56 shrink-0 flex flex-col bg-paper-100 dark:bg-ink-900 border-r border-paper-200 dark:border-ink-800 transition-transform duration-200 ${
-          leftDrawer ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
-        }`}
+          leftDrawer ? 'translate-x-0' : '-translate-x-full'
+        } ${showDesktopSidebars ? 'lg:translate-x-0' : 'lg:hidden'}`}
       >
         <div className="h-12 px-3 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
           <div className="flex items-center gap-2">
@@ -652,7 +835,11 @@ export function FolioWorkspace() {
       </aside>
 
       {/* MIDDLE NOTE LIST */}
-      <section className="w-64 shrink-0 hidden md:flex flex-col bg-paper-50 dark:bg-ink-950 border-r border-paper-200 dark:border-ink-800">
+      <section
+        className={`w-64 shrink-0 flex-col bg-paper-50 dark:bg-ink-950 border-r border-paper-200 dark:border-ink-800 ${
+          showDesktopSidebars ? 'hidden md:flex' : 'hidden'
+        }`}
+      >
         <div className="h-12 px-3.5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
           <h2 className="text-sm font-semibold tracking-tight truncate capitalize">
             {store.view.startsWith('folder:') ? store.view.slice(7) : store.view === 'all' ? 'All Notes' : store.view}
@@ -733,26 +920,40 @@ export function FolioWorkspace() {
 
       {/* MAIN CANVAS */}
       <main className="flex-1 min-w-0 flex flex-col bg-white dark:bg-ink-950">
+        {/* ROW 1: TOP HEADER BAR */}
         <header className="h-12 px-3 sm:px-4 flex items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <button onClick={() => setLeftDrawer(true)} className="lg:hidden p-1.5 r-control text-ink-600">
-              <Menu className="w-4 h-4" />
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              onClick={() => {
+                if (window.innerWidth < 1024) setLeftDrawer(true);
+                else {
+                  setFocusMode(false);
+                  setSidebarOpen((v) => !v);
+                }
+              }}
+              className="p-1.5 r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800"
+              title="Toggle sidebar"
+            >
+              <PanelLeft className="w-4 h-4" />
             </button>
             {activeNote && (
-              <select
-                value={activeNote.folder}
-                onChange={(e) => store.updateNote(activeNote.id, { folder: e.target.value }, true)}
-                className="text-xs font-medium bg-transparent text-ink-700 dark:text-paper-200 focus:outline-none"
-              >
-                <option value="Unfiled">Unfiled</option>
-                {store.notebooks.map((nb) => (
-                  <option key={nb.id} value={nb.name}>{nb.name}</option>
-                ))}
-              </select>
+              <div className="flex items-center gap-1.5 text-ink-700 dark:text-paper-200 min-w-0">
+                <Folder className="w-3.5 h-3.5 text-ink-400 shrink-0" />
+                <select
+                  value={activeNote.folder}
+                  onChange={(e) => store.updateNote(activeNote.id, { folder: e.target.value }, true)}
+                  className="text-xs font-medium bg-transparent focus:outline-none truncate max-w-[140px]"
+                >
+                  <option value="Unfiled">Unfiled</option>
+                  {store.notebooks.map((nb) => (
+                    <option key={nb.id} value={nb.name}>{nb.name}</option>
+                  ))}
+                </select>
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             {activeNote && (
               <>
                 <div className="hidden sm:flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
@@ -760,64 +961,202 @@ export function FolioWorkspace() {
                     <button
                       key={m}
                       onClick={() => store.setEditorMode(m)}
-                      className={`px-2 py-1 r-tag text-[11px] font-medium capitalize ${
-                        store.editorMode === m ? 'bg-white dark:bg-ink-800 shadow-sm' : 'text-ink-500'
+                      className={`px-2.5 py-1 r-tag text-[11px] font-medium capitalize ${
+                        store.editorMode === m ? 'bg-white dark:bg-ink-800 shadow-sm text-ink-950 dark:text-paper-50' : 'text-ink-500'
                       }`}
                     >
                       {m}
                     </button>
                   ))}
                 </div>
+
                 <button
-                  onClick={handleEnhance}
-                  disabled={enhanceLoading}
-                  className="h-7 px-2 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 text-xs font-medium flex items-center gap-1 disabled:opacity-60"
+                  onClick={transcription.toggle}
+                  className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                    transcription.isRecording
+                      ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
+                      : 'bg-white dark:bg-ink-900 border-paper-200 dark:border-ink-800 text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800'
+                  }`}
+                  title={transcription.isRecording ? 'Stop live transcription' : 'Start live microphone transcription'}
                 >
-                  {enhanceLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">Enhance</span>
+                  {transcription.isRecording ? (
+                    <>
+                      <Square className="w-3 h-3 fill-current" />
+                      <span className="font-mono tabular-nums">{transcription.elapsedFormatted}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">Transcribe</span>
+                    </>
+                  )}
                 </button>
+
                 <button
                   onClick={() => setTranscriptOpen((v) => !v)}
-                  className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
-                  title="Speaker transcript"
+                  className={`p-1.5 r-control ${
+                    transcriptOpen
+                      ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                      : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
+                  }`}
+                  title="Speaker transcript drawer"
                 >
                   <AudioLines className="w-4 h-4" />
                 </button>
-                <button
-                  onClick={() => setHistoryOpen(true)}
-                  className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
-                  title="Version history"
-                >
-                  <History className="w-4 h-4" />
-                </button>
+
                 <button
                   onClick={() => store.updateNote(activeNote.id, { pinned: !activeNote.pinned }, true)}
-                  className={`p-1.5 r-control ${activeNote.pinned ? 'text-accent-600 bg-accent-50 dark:bg-accent-900/40' : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'}`}
+                  className={`p-1.5 r-control ${
+                    activeNote.pinned
+                      ? 'text-accent-600 bg-accent-50 dark:bg-accent-900/40'
+                      : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
+                  }`}
                   title="Pin note"
                 >
                   <Pin className="w-4 h-4" />
                 </button>
+
                 <button
-                  onClick={() => {
-                    store.updateNote(activeNote.id, { archived: !activeNote.archived }, true);
-                    showToast(activeNote.archived ? 'Restored from archive' : 'Moved to archive');
-                  }}
-                  className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
-                  title={activeNote.archived ? 'Restore from archive' : 'Archive note'}
+                  onClick={() => setFocusMode((v) => !v)}
+                  className={`hidden md:flex p-1.5 r-control ${
+                    focusMode
+                      ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                      : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
+                  }`}
+                  title={focusMode ? 'Exit focus mode' : 'Focus mode'}
                 >
-                  {activeNote.archived ? <ArchiveRestore className="w-4 h-4" /> : <Archive className="w-4 h-4" />}
+                  {focusMode ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
+
+                <div className="relative">
+                  <button
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    className="p-1.5 r-control text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800"
+                    title="More actions"
+                  >
+                    <MoreHorizontal className="w-4 h-4" />
+                  </button>
+                  {moreMenuOpen && (
+                    <div className="absolute right-0 mt-1.5 w-44 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-lg py-1 z-30 text-xs">
+                      <button
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          setHistoryOpen(true);
+                        }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
+                      >
+                        <History className="w-3.5 h-3.5 text-ink-400" /> Version History
+                      </button>
+                      <button
+                        onClick={async () => {
+                          setMoreMenuOpen(false);
+                          const copy = await store.createNote({
+                            title: `${activeNote.title || 'Untitled'} (Copy)`,
+                            folder: activeNote.folder,
+                            type: activeNote.type,
+                            content: activeNote.content,
+                            tags: [...activeNote.tags],
+                            properties: { ...activeNote.properties },
+                          });
+                          if (copy) showToast('Duplicated note');
+                        }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
+                      >
+                        <Copy className="w-3.5 h-3.5 text-ink-400" /> Duplicate Note
+                      </button>
+                      <button
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          exportActiveNoteMd();
+                        }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
+                      >
+                        <FileDown className="w-3.5 h-3.5 text-ink-400" /> Export Markdown
+                      </button>
+                      <button
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          store.updateNote(activeNote.id, { archived: !activeNote.archived }, true);
+                          showToast(activeNote.archived ? 'Restored from archive' : 'Moved to archive');
+                        }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center gap-2"
+                      >
+                        {activeNote.archived ? (
+                          <ArchiveRestore className="w-3.5 h-3.5 text-ink-400" />
+                        ) : (
+                          <Archive className="w-3.5 h-3.5 text-ink-400" />
+                        )}
+                        {activeNote.archived ? 'Unarchive' : 'Archive'}
+                      </button>
+                      <div className="my-1 border-t border-paper-200 dark:border-ink-800" />
+                      <button
+                        onClick={async () => {
+                          setMoreMenuOpen(false);
+                          await store.deleteNote(activeNote.id);
+                          showToast('Note deleted');
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-2"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete Note
+                      </button>
+                    </div>
+                  )}
+                </div>
               </>
             )}
+
             <button
-              onClick={() => setAiDrawer(true)}
-              className="xl:hidden p-1.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300"
-              title="Open AI Assistant"
+              onClick={() => {
+                if (window.innerWidth < 1280) setAiDrawer(true);
+                else {
+                  setFocusMode(false);
+                  setAssistantOpen((v) => !v);
+                }
+              }}
+              className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 ${
+                showDesktopAssistant
+                  ? 'bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border-accent-600/25'
+                  : 'bg-white dark:bg-ink-900 border-paper-200 dark:border-ink-800 text-ink-700 dark:text-paper-200'
+              }`}
+              title="Toggle AI Assistant"
             >
-              <Wand2 className="w-4 h-4" />
+              <Wand2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Assistant</span>
             </button>
           </div>
         </header>
+
+        {/* ROW 2: EDITOR SHORTCUTS & QUICK AI TOOLBAR */}
+        {store.view !== 'graph' && store.view !== 'tasks' && activeNote && (
+          <EditorToolbar
+            aiBusyAction={aiBusyAction}
+            onFormat={applyFormat}
+            onAiAction={handleQuickAiAction}
+          />
+        )}
+
+        {/* LIVE RECORDING INTERIM BAR */}
+        {transcription.isRecording && (
+          <div className="px-4 py-2 bg-red-50/80 dark:bg-red-950/30 border-b border-red-200 dark:border-red-900 flex items-center justify-between gap-3 text-xs shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-red-600 shrink-0" />
+              <span className="font-medium text-red-800 dark:text-red-200 shrink-0">
+                {transcription.mode === 'speech' ? 'Listening' : 'Recording audio'} ({transcription.elapsedFormatted})
+              </span>
+              {transcription.interimText && (
+                <span className="text-ink-600 dark:text-ink-300 truncate italic">
+                  &ldquo;{transcription.interimText}&rdquo;
+                </span>
+              )}
+            </div>
+            <button
+              onClick={transcription.stop}
+              className="h-6 px-2.5 r-control bg-red-600 text-white text-[11px] font-medium shrink-0"
+            >
+              Stop
+            </button>
+          </div>
+        )}
 
         {store.view === 'graph' ? (
           activeNotes.length === 0 ? (
@@ -916,7 +1255,7 @@ export function FolioWorkspace() {
             </div>
           </div>
         ) : activeNote ? (
-          <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 flex flex-col min-h-0 relative">
             <div className="px-6 pt-5 pb-3 max-w-4xl w-full mx-auto shrink-0">
               <input
                 type="text"
@@ -937,15 +1276,6 @@ export function FolioWorkspace() {
                     <option key={t} value={t}>{t}</option>
                   ))}
                 </select>
-                <button
-                  onClick={async () => {
-                    await store.deleteNote(activeNote.id);
-                    showToast('Note deleted');
-                  }}
-                  className="ml-auto text-ink-400 hover:text-red-600 flex items-center gap-1 text-[11px]"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                </button>
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 {activeNote.tags.map((t) => (
@@ -976,23 +1306,23 @@ export function FolioWorkspace() {
               </div>
             </div>
 
-            {/* Granola-Style Enhance Diff Panel */}
+            {/* Granola-Style Enhance / Transform Diff Panel */}
             {store.enhanceDraft && (
               <div className="mx-6 mb-3 max-w-4xl lg:mx-auto w-[calc(100%-3rem)] r-panel border border-accent-600/30 bg-paper-50 dark:bg-ink-900 overflow-hidden shrink-0">
                 <div className="px-3.5 py-2 bg-accent-50/80 dark:bg-accent-900/40 border-b border-accent-600/20 flex items-center justify-between text-xs">
-                  <span className="font-medium text-accent-700 dark:text-emerald-300">AI Enhancement Diff</span>
+                  <span className="font-medium text-accent-700 dark:text-emerald-300">AI Output Preview</span>
                   <div className="flex gap-1.5">
                     <button
                       onClick={async () => {
-                        await store.saveSnapshot(activeNote.id, 'Before accepting AI enhancement');
+                        await store.saveSnapshot(activeNote.id, 'Before accepting AI output');
                         const add = store.enhanceDraft!.filter((b) => b.kind === 'ai' && !b.dismissed).map((b) => b.text).join('\n\n');
                         store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n${add}` }, true);
                         store.setEnhanceDraft(null);
-                        showToast('AI enhancements merged');
+                        showToast('Merged AI output into note');
                       }}
                       className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
                     >
-                      Accept All
+                      Accept &amp; Append
                     </button>
                     <button onClick={() => store.setEnhanceDraft(null)} className="h-6 px-2 r-control border border-paper-300 dark:border-ink-700 text-[11px]">
                       Close
@@ -1016,15 +1346,56 @@ export function FolioWorkspace() {
               </div>
             )}
 
-            <div className="flex-1 min-h-0 flex px-6 pb-5 max-w-4xl w-full mx-auto gap-6 overflow-hidden">
+            <div className="flex-1 min-h-0 flex px-6 pb-5 max-w-4xl w-full mx-auto gap-6 overflow-hidden relative">
               {store.editorMode !== 'read' && (
                 <textarea
+                  ref={editorRef}
                   value={activeNote.content}
-                  onChange={(e) => store.updateNote(activeNote.id, { content: e.target.value })}
-                  placeholder="Write in Markdown... Use [[Note Title]] for wiki-links and - [ ] Task @Owner due:YYYY-MM-DD for tracked action items."
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    store.updateNote(activeNote.id, { content: val });
+                    const pos = e.target.selectionStart;
+                    const charBefore = val[pos - 1];
+                    const prevChar = val[pos - 2];
+                    if (charBefore === '/' && (!prevChar || prevChar === '\n')) {
+                      setSlashOpen(true);
+                    } else if (slashOpen) {
+                      setSlashOpen(false);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+                      e.preventDefault();
+                      applyFormat('bold');
+                    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+                      e.preventDefault();
+                      applyFormat('italic');
+                    }
+                  }}
+                  placeholder="Write in Markdown... Type / for commands, [[Note Title]] for wiki-links, or - [ ] Task @Owner due:YYYY-MM-DD."
                   className="flex-1 w-full resize-none bg-transparent text-sm leading-7 focus:outline-none"
                 />
               )}
+
+              {slashOpen && (
+                <div className="absolute left-6 top-2 z-20 w-56 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs">
+                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">
+                    Insert Block
+                  </div>
+                  {SLASH_COMMANDS.map((cmd) => (
+                    <button
+                      key={cmd.label}
+                      type="button"
+                      onClick={() => applySlashInsert(cmd.insert)}
+                      className="w-full px-2.5 py-1.5 text-left hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center justify-between"
+                    >
+                      <span className="font-medium">{cmd.label}</span>
+                      <span className="text-[10px] text-ink-400">{cmd.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {store.editorMode !== 'write' && (
                 <div className={`flex-1 overflow-y-auto text-sm leading-7 space-y-2 ${store.editorMode === 'split' ? 'border-l border-paper-200 dark:border-ink-800 pl-6' : ''}`}>
                   {activeNote.content.split('\n').map((line, i) => {
@@ -1040,6 +1411,8 @@ export function FolioWorkspace() {
                     }
                     if (line.startsWith('## ')) return <h2 key={i} className="text-lg font-semibold pt-2">{line.slice(3)}</h2>;
                     if (line.startsWith('# ')) return <h1 key={i} className="text-xl font-semibold pt-2">{line.slice(2)}</h1>;
+                    if (line.startsWith('> ')) return <blockquote key={i} className="border-l-2 border-paper-300 dark:border-ink-700 pl-3 text-ink-600 dark:text-ink-300 italic">{line.slice(2)}</blockquote>;
+                    if (line.trim() === '---') return <hr key={i} className="border-paper-200 dark:border-ink-800 my-3" />;
                     if (!line.trim()) return <div key={i} className="h-2" />;
                     return <p key={i}>{line}</p>;
                   })}
@@ -1072,7 +1445,7 @@ export function FolioWorkspace() {
                 </div>
                 <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
                   {activeNote.transcript.length === 0 ? (
-                    <div className="text-ink-400">No transcript segments yet. Import a .vtt/.srt/.txt transcript, transcribe audio via your Whisper endpoint, or add a turn below.</div>
+                    <div className="text-ink-400">No transcript segments yet. Click Transcribe in the header, import a .vtt/.srt/.txt or audio file, or add a turn below.</div>
                   ) : (
                     activeNote.transcript.map((seg, i) => (
                       <div key={seg.id || i} className="p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
@@ -1142,8 +1515,8 @@ export function FolioWorkspace() {
       {/* RIGHT AI ASSISTANT PANEL */}
       <aside
         className={`fixed xl:static inset-y-0 right-0 z-40 w-80 xl:w-[304px] shrink-0 flex flex-col bg-paper-50 dark:bg-ink-900 border-l border-paper-200 dark:border-ink-800 transition-transform duration-200 ${
-          aiDrawer ? 'translate-x-0' : 'translate-x-full xl:translate-x-0'
-        }`}
+          aiDrawer ? 'translate-x-0' : 'translate-x-full'
+        } ${showDesktopAssistant ? 'xl:translate-x-0' : 'xl:hidden'}`}
       >
         <div className="h-12 px-3.5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -1157,7 +1530,13 @@ export function FolioWorkspace() {
               {store.aiConfig.model || 'Set model'}
             </button>
           </div>
-          <button onClick={() => setAiDrawer(false)} className="xl:hidden p-1 text-ink-500">
+          <button
+            onClick={() => {
+              setAiDrawer(false);
+              setAssistantOpen(false);
+            }}
+            className="p-1 text-ink-500 hover:bg-paper-200 dark:hover:bg-ink-800 r-control"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
