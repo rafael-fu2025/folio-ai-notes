@@ -11,7 +11,9 @@ import {
   Loader2,
   Minus,
   Quote,
+  Redo2,
   Sparkles,
+  Undo2,
 } from 'lucide-react';
 
 export type FormatAction =
@@ -29,18 +31,52 @@ export type QuickAiAction = 'enhance' | 'summarize' | 'tasks' | 'tighten';
 
 interface Props {
   disabled?: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   aiBusyAction: QuickAiAction | null;
+  onUndo: () => void;
+  onRedo: () => void;
   onFormat: (action: FormatAction) => void;
   onAiAction: (action: QuickAiAction) => void;
 }
 
-export function EditorToolbar({ disabled, aiBusyAction, onFormat, onAiAction }: Props) {
+export function EditorToolbar({
+  disabled,
+  canUndo,
+  canRedo,
+  aiBusyAction,
+  onUndo,
+  onRedo,
+  onFormat,
+  onAiAction,
+}: Props) {
   const formatBtnClass =
-    'h-7 w-7 flex items-center justify-center r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 transition-colors disabled:opacity-40';
+    'h-7 w-7 flex items-center justify-center r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 transition-colors disabled:opacity-35 disabled:hover:bg-transparent';
 
   return (
     <div className="min-h-[40px] px-3 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950 shrink-0">
       <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          disabled={disabled || !canUndo}
+          onClick={onUndo}
+          title="Undo (Ctrl/⌘+Z)"
+          className={formatBtnClass}
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={disabled || !canRedo}
+          onClick={onRedo}
+          title="Redo (Ctrl/⌘+Shift+Z)"
+          className={formatBtnClass}
+        >
+          <Redo2 className="w-3.5 h-3.5" />
+        </button>
+
+        <span className="mx-1.5 h-4 w-px bg-paper-200 dark:bg-ink-800" aria-hidden="true" />
+
         <button
           type="button"
           disabled={disabled}

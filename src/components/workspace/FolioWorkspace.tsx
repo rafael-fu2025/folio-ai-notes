@@ -8,6 +8,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   AudioLines,
+  Bold,
   BookOpen,
   CalendarDays,
   CheckSquare,
@@ -20,6 +21,10 @@ import {
   Folder,
   FolderPlus,
   GitFork,
+  Heading2,
+  Italic,
+  Link2,
+  ListTodo,
   Globe,
   History,
   Loader2,
@@ -31,12 +36,15 @@ import {
   PanelLeft,
   Pin,
   Plus,
+  Redo2,
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Square,
   Sun,
   Trash2,
+  Undo2,
   Upload,
   User,
   Users,
@@ -58,6 +66,8 @@ import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspa
 import { useLiveTranscription } from '@/lib/useLiveTranscription';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ContextMenu, ContextMenuState } from '@/components/ui/ContextMenu';
 
 const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
   { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
@@ -110,11 +120,46 @@ export function FolioWorkspace() {
   const [addingNotebook, setAddingNotebook] = useState(false);
   const [taskFilter, setTaskFilter] = useState<'open' | 'completed' | 'all'>('open');
   const [taskOwner, setTaskOwner] = useState('all');
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 2600);
+  // Per-note Undo / Redo history stacks
+  const undoMapRef = useRef<Map<string, Array<{ title: string; content: string }>>>(new Map());
+  const redoMapRef = useRef<Map<string, Array<{ title: string; content: string }>>>(new Map());
+  const lastEditAtRef = useRef<Map<string, number>>(new Map());
+  const [historyTick, setHistoryTick] = useState(0);
+
+  const showToast = (msg: string, onUndo?: () => void) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ msg, onUndo });
+    toastTimerRef.current = setTimeout(() => setToast(null), onUndo ? 6000 : 2800);
+  };
+
+  const pushUndoCheckpoint = (noteId: string, title: string, content: string) => {
+    const stack = undoMapRef.current.get(noteId) ?? [];
+    const last = stack[stack.length - 1];
+    if (last && last.title === title && last.content === content) return;
+    undoMapRef.current.set(noteId, [...stack.slice(-49), { title, content }]);
+    redoMapRef.current.set(noteId, []);
+    setHistoryTick((t) => t + 1);
+  };
+
+  const handleTypingEdit = (noteId: string, prevTitle: string, prevContent: string, patch: { title?: string; content?: string }) => {
+    const now = Date.now();
+    const lastAt = lastEditAtRef.current.get(noteId) ?? 0;
+    if (now - lastAt > 900) {
+      pushUndoCheckpoint(noteId, prevTitle, prevContent);
+    }
+    lastEditAtRef.current.set(noteId, now);
+    store.updateNote(noteId, patch);
   };
 
   const transcription = useLiveTranscription({
@@ -233,7 +278,107 @@ export function FolioWorkspace() {
     );
   }, [activeNotes, activeNote]);
 
+  const canUndo = Boolean(activeNote && (undoMapRef.current.get(activeNote.id)?.length ?? 0) > 0 && historyTick >= 0);
+  const canRedo = Boolean(activeNote && (redoMapRef.current.get(activeNote.id)?.length ?? 0) > 0 && historyTick >= 0);
+
+  const handleUndo = () => {
+    if (!activeNote) return;
+    const uStack = undoMapRef.current.get(activeNote.id) ?? [];
+    if (!uStack.length) return;
+    const prev = uStack[uStack.length - 1];
+    undoMapRef.current.set(activeNote.id, uStack.slice(0, -1));
+    const rStack = redoMapRef.current.get(activeNote.id) ?? [];
+    redoMapRef.current.set(activeNote.id, [...rStack.slice(-49), { title: activeNote.title, content: activeNote.content }]);
+    lastEditAtRef.current.set(activeNote.id, 0);
+    store.updateNote(activeNote.id, { title: prev.title, content: prev.content }, true);
+    setHistoryTick((t) => t + 1);
+  };
+
+  const handleRedo = () => {
+    if (!activeNote) return;
+    const rStack = redoMapRef.current.get(activeNote.id) ?? [];
+    if (!rStack.length) return;
+    const next = rStack[rStack.length - 1];
+    redoMapRef.current.set(activeNote.id, rStack.slice(0, -1));
+    const uStack = undoMapRef.current.get(activeNote.id) ?? [];
+    undoMapRef.current.set(activeNote.id, [...uStack.slice(-49), { title: activeNote.title, content: activeNote.content }]);
+    lastEditAtRef.current.set(activeNote.id, 0);
+    store.updateNote(activeNote.id, { title: next.title, content: next.content }, true);
+    setHistoryTick((t) => t + 1);
+  };
+
+  const requestDeleteNote = (target: typeof activeNote) => {
+    if (!target) return;
+    setConfirmState({
+      title: 'Delete Note?',
+      description: `Permanently delete "${target.title || 'Untitled note'}" along with its snapshots and transcript? You can undo for a few seconds after confirming.`,
+      confirmLabel: 'Delete Note',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState(null);
+        const backup = {
+          title: target.title,
+          folder: target.folder,
+          type: target.type,
+          content: target.content,
+          tags: [...target.tags],
+          properties: { ...target.properties },
+        };
+        await store.deleteNote(target.id);
+        showToast('Note deleted', () => {
+          void store.createNote(backup).then((restored) => {
+            if (restored) showToast('Note restored');
+          });
+        });
+      },
+    });
+  };
+
+  const requestDeleteNotebook = (nb: { id: string; name: string }) => {
+    const count = activeNotes.filter((n) => n.folder === nb.name).length;
+    setConfirmState({
+      title: `Delete "${nb.name}"?`,
+      description:
+        count > 0
+          ? `This removes the notebook "${nb.name}". Its ${count} note(s) will be kept and moved to Unfiled.`
+          : `Remove the empty notebook "${nb.name}"?`,
+      confirmLabel: 'Delete Notebook',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await store.deleteNotebook(nb.id);
+        showToast(`Deleted notebook "${nb.name}"`, () => {
+          void store.addNotebook(nb.name).then((restored) => {
+            if (restored) showToast(`Restored notebook "${nb.name}"`);
+          });
+        });
+      },
+    });
+  };
+
+  const toggleArchiveWithUndo = (target: NonNullable<typeof activeNote>) => {
+    const nextArchived = !target.archived;
+    store.updateNote(target.id, { archived: nextArchived }, true);
+    showToast(nextArchived ? 'Moved to archive' : 'Restored from archive', () => {
+      store.updateNote(target.id, { archived: !nextArchived }, true);
+      showToast(nextArchived ? 'Restored from archive' : 'Moved back to archive');
+    });
+  };
+
+  const exportNoteMd = (target: NonNullable<typeof activeNote>) => {
+    const md = `# ${target.title || 'Untitled'}\n\n${target.content}`;
+    const blob = new Blob([md], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(target.title || 'untitled').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported Markdown');
+  };
+
   const applyFormat = (action: FormatAction) => {
+    if (activeNote) pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
     if (!activeNote) return;
     if (store.editorMode === 'read') store.setEditorMode('write');
 
@@ -306,6 +451,7 @@ export function FolioWorkspace() {
 
   const applySlashInsert = (insert: string) => {
     if (!activeNote) return;
+    pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
     const el = editorRef.current;
     const text = activeNote.content;
     const pos = el ? el.selectionStart : text.length;
@@ -366,12 +512,13 @@ export function FolioWorkspace() {
       if (!res.ok || !data.blocks) {
         showToast(data.error || `${action} failed — check AI Settings`);
       } else if (data.replaceSelection && data.text && el) {
+        pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
         await store.saveSnapshot(activeNote.id, 'Before tightening selection');
         const s = el.selectionStart;
         const e = el.selectionEnd;
         const updated = `${activeNote.content.slice(0, s)}${data.text}${activeNote.content.slice(e)}`;
         store.updateNote(activeNote.id, { content: updated }, true);
-        showToast('Tightened selected text');
+        showToast('Tightened selected text', () => handleUndo());
       } else {
         store.setEnhanceDraft(data.blocks);
       }
@@ -741,7 +888,42 @@ export function FolioWorkspace() {
                   const v = `folder:${nb.name}` as const;
                   const active = store.view === v;
                   return (
-                    <div key={nb.id} className="group flex items-center gap-0.5">
+                    <div
+                      key={nb.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          items: [
+                            {
+                              id: 'open-nb',
+                              label: 'Open Notebook',
+                              icon: <Folder className="w-3.5 h-3.5" />,
+                              onClick: () => store.setView(v),
+                            },
+                            {
+                              id: 'new-in-nb',
+                              label: 'New Note Here',
+                              icon: <Plus className="w-3.5 h-3.5" />,
+                              onClick: async () => {
+                                const created = await store.createNote({ folder: nb.name });
+                                if (created) showToast(`Created note in ${nb.name}`);
+                              },
+                            },
+                            {
+                              id: 'delete-nb',
+                              label: 'Delete Notebook',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              danger: true,
+                              dividerBefore: true,
+                              onClick: () => requestDeleteNotebook(nb),
+                            },
+                          ],
+                        });
+                      }}
+                      className="group flex items-center gap-0.5"
+                    >
                       <button
                         onClick={() => {
                           store.setView(v);
@@ -762,7 +944,7 @@ export function FolioWorkspace() {
                         </span>
                       </button>
                       <button
-                        onClick={() => store.deleteNotebook(nb.id)}
+                        onClick={() => requestDeleteNotebook(nb)}
                         className="opacity-0 group-hover:opacity-100 p-1 r-tag text-ink-400 hover:text-red-600"
                         title={`Delete ${nb.name}`}
                       >
@@ -899,6 +1081,70 @@ export function FolioWorkspace() {
                   onClick={() => {
                     if (store.view === 'tasks' || store.view === 'graph') store.setView('all');
                     store.setActiveNoteId(note.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      items: [
+                        {
+                          id: 'open-note',
+                          label: 'Open Note',
+                          icon: <FileText className="w-3.5 h-3.5" />,
+                          onClick: () => {
+                            if (store.view === 'tasks' || store.view === 'graph') store.setView('all');
+                            store.setActiveNoteId(note.id);
+                          },
+                        },
+                        {
+                          id: 'pin-note',
+                          label: note.pinned ? 'Unpin Note' : 'Pin Note',
+                          icon: <Pin className="w-3.5 h-3.5" />,
+                          onClick: () => {
+                            store.updateNote(note.id, { pinned: !note.pinned }, true);
+                            showToast(note.pinned ? 'Unpinned note' : 'Pinned note');
+                          },
+                        },
+                        {
+                          id: 'dup-note',
+                          label: 'Duplicate Note',
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onClick: async () => {
+                            const copy = await store.createNote({
+                              title: `${note.title || 'Untitled'} (Copy)`,
+                              folder: note.folder,
+                              type: note.type,
+                              content: note.content,
+                              tags: [...note.tags],
+                              properties: { ...note.properties },
+                            });
+                            if (copy) showToast('Duplicated note');
+                          },
+                        },
+                        {
+                          id: 'export-note',
+                          label: 'Export Markdown',
+                          icon: <FileDown className="w-3.5 h-3.5" />,
+                          shortcut: '.md',
+                          onClick: () => exportNoteMd(note),
+                        },
+                        {
+                          id: 'archive-note',
+                          label: note.archived ? 'Unarchive Note' : 'Archive Note',
+                          icon: note.archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />,
+                          onClick: () => toggleArchiveWithUndo(note),
+                        },
+                        {
+                          id: 'del-note',
+                          label: 'Delete Note',
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          danger: true,
+                          dividerBefore: true,
+                          onClick: () => requestDeleteNote(note),
+                        },
+                      ],
+                    });
                   }}
                   className={`w-full text-left p-2.5 r-control border transition-colors ${
                     selected
@@ -1104,10 +1350,7 @@ export function FolioWorkspace() {
                       ) : (
                         <Archive className="w-3.5 h-3.5" />
                       ),
-                      onClick: () => {
-                        store.updateNote(activeNote.id, { archived: !activeNote.archived }, true);
-                        showToast(activeNote.archived ? 'Restored from archive' : 'Moved to archive');
-                      },
+                      onClick: () => toggleArchiveWithUndo(activeNote),
                     },
                     {
                       id: 'delete',
@@ -1115,10 +1358,7 @@ export function FolioWorkspace() {
                       icon: <Trash2 className="w-3.5 h-3.5" />,
                       danger: true,
                       dividerBefore: true,
-                      onClick: async () => {
-                        await store.deleteNote(activeNote.id);
-                        showToast('Note deleted');
-                      },
+                      onClick: () => requestDeleteNote(activeNote),
                     },
                   ]}
                 />
@@ -1149,7 +1389,11 @@ export function FolioWorkspace() {
         {/* ROW 2: EDITOR SHORTCUTS & QUICK AI TOOLBAR */}
         {store.view !== 'graph' && store.view !== 'tasks' && activeNote && (
           <EditorToolbar
+            canUndo={canUndo}
+            canRedo={canRedo}
             aiBusyAction={aiBusyAction}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
             onFormat={applyFormat}
             onAiAction={handleQuickAiAction}
           />
@@ -1282,7 +1526,7 @@ export function FolioWorkspace() {
               <input
                 type="text"
                 value={activeNote.title}
-                onChange={(e) => store.updateNote(activeNote.id, { title: e.target.value })}
+                onChange={(e) => handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { title: e.target.value })}
                 placeholder="Untitled note"
                 className="w-full text-2xl font-semibold tracking-tight bg-transparent focus:outline-none"
               />
@@ -1342,11 +1586,12 @@ export function FolioWorkspace() {
                   <div className="flex gap-1.5">
                     <button
                       onClick={async () => {
+                        pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
                         await store.saveSnapshot(activeNote.id, 'Before accepting AI output');
                         const add = store.enhanceDraft!.filter((b) => b.kind === 'ai' && !b.dismissed).map((b) => b.text).join('\n\n');
                         store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n${add}` }, true);
                         store.setEnhanceDraft(null);
-                        showToast('Merged AI output into note');
+                        showToast('Merged AI output into note', () => handleUndo());
                       }}
                       className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
                     >
@@ -1381,7 +1626,7 @@ export function FolioWorkspace() {
                   value={activeNote.content}
                   onChange={(e) => {
                     const val = e.target.value;
-                    store.updateNote(activeNote.id, { content: val });
+                    handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { content: val });
                     const pos = e.target.selectionStart;
                     const charBefore = val[pos - 1];
                     const prevChar = val[pos - 2];
@@ -1392,13 +1637,110 @@ export function FolioWorkspace() {
                     }
                   }}
                   onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+                    const mod = e.metaKey || e.ctrlKey;
+                    const key = e.key.toLowerCase();
+                    if (mod && key === 'z' && !e.shiftKey) {
+                      if (canUndo) {
+                        e.preventDefault();
+                        handleUndo();
+                      }
+                    } else if ((mod && key === 'z' && e.shiftKey) || (mod && key === 'y')) {
+                      if (canRedo) {
+                        e.preventDefault();
+                        handleRedo();
+                      }
+                    } else if (mod && key === 'b') {
                       e.preventDefault();
                       applyFormat('bold');
-                    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+                    } else if (mod && key === 'i') {
                       e.preventDefault();
                       applyFormat('italic');
                     }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    const el = editorRef.current;
+                    const hasSelection = Boolean(el && el.selectionEnd > el.selectionStart);
+                    const selText = hasSelection && el ? activeNote.content.slice(el.selectionStart, el.selectionEnd) : '';
+                    setContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      items: [
+                        {
+                          id: 'ed-undo',
+                          label: 'Undo',
+                          icon: <Undo2 className="w-3.5 h-3.5" />,
+                          shortcut: 'Ctrl+Z',
+                          disabled: !canUndo,
+                          onClick: handleUndo,
+                        },
+                        {
+                          id: 'ed-redo',
+                          label: 'Redo',
+                          icon: <Redo2 className="w-3.5 h-3.5" />,
+                          shortcut: 'Ctrl+Y',
+                          disabled: !canRedo,
+                          onClick: handleRedo,
+                        },
+                        {
+                          id: 'ed-copy',
+                          label: hasSelection ? 'Copy Selection' : 'Copy Note',
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          shortcut: 'Ctrl+C',
+                          dividerBefore: true,
+                          onClick: () => {
+                            void navigator.clipboard?.writeText(hasSelection ? selText : activeNote.content);
+                            showToast(hasSelection ? 'Copied selection' : 'Copied note');
+                          },
+                        },
+                        {
+                          id: 'ed-bold',
+                          label: 'Bold',
+                          icon: <Bold className="w-3.5 h-3.5" />,
+                          shortcut: 'Ctrl+B',
+                          dividerBefore: true,
+                          onClick: () => applyFormat('bold'),
+                        },
+                        {
+                          id: 'ed-italic',
+                          label: 'Italic',
+                          icon: <Italic className="w-3.5 h-3.5" />,
+                          shortcut: 'Ctrl+I',
+                          onClick: () => applyFormat('italic'),
+                        },
+                        {
+                          id: 'ed-h2',
+                          label: 'Heading 2',
+                          icon: <Heading2 className="w-3.5 h-3.5" />,
+                          onClick: () => applyFormat('h2'),
+                        },
+                        {
+                          id: 'ed-todo',
+                          label: 'Insert Checklist',
+                          icon: <ListTodo className="w-3.5 h-3.5" />,
+                          onClick: () => applyFormat('todo'),
+                        },
+                        {
+                          id: 'ed-link',
+                          label: 'Wrap as [[Wiki-Link]]',
+                          icon: <Link2 className="w-3.5 h-3.5" />,
+                          onClick: () => applyFormat('wikilink'),
+                        },
+                        {
+                          id: 'ed-tighten',
+                          label: hasSelection ? 'AI Tighten Selection' : 'AI Tighten Note',
+                          icon: <Sparkles className="w-3.5 h-3.5" />,
+                          dividerBefore: true,
+                          onClick: () => void handleQuickAiAction('tighten'),
+                        },
+                        {
+                          id: 'ed-summarize',
+                          label: 'AI Summarize',
+                          icon: <Wand2 className="w-3.5 h-3.5" />,
+                          onClick: () => void handleQuickAiAction('summarize'),
+                        },
+                      ],
+                    });
                   }}
                   placeholder="Write in Markdown... Type / for commands, [[Note Title]] for wiki-links, or - [ ] Task @Owner due:YYYY-MM-DD."
                   className="flex-1 w-full resize-none bg-transparent text-sm leading-7 focus:outline-none"
@@ -1886,12 +2228,22 @@ export function FolioWorkspace() {
                       <div className="text-[11px] text-ink-400">{formatRelativeTime(snap.savedAt)}</div>
                     </div>
                     <button
-                      onClick={async () => {
-                        const ok = await store.restoreSnapshot(activeNote.id, snap.id);
-                        if (ok) {
-                          setHistoryOpen(false);
-                          showToast('Restored snapshot');
-                        }
+                      onClick={() => {
+                        setConfirmState({
+                          title: 'Restore Snapshot?',
+                          description: `Replace "${activeNote.title || 'Untitled note'}" with "${snap.reason}"? A safety snapshot of your current version will be saved automatically.`,
+                          confirmLabel: 'Restore Version',
+                          onConfirm: async () => {
+                            setConfirmState(null);
+                            pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
+                            await store.saveSnapshot(activeNote.id, 'Safety snapshot before restore');
+                            const ok = await store.restoreSnapshot(activeNote.id, snap.id);
+                            if (ok) {
+                              setHistoryOpen(false);
+                              showToast('Restored snapshot', () => handleUndo());
+                            }
+                          },
+                        });
                       }}
                       className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 font-medium"
                     >
@@ -1942,9 +2294,34 @@ export function FolioWorkspace() {
         </div>
       )}
 
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title ?? ''}
+        description={confirmState?.description ?? ''}
+        confirmLabel={confirmState?.confirmLabel}
+        danger={confirmState?.danger}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => confirmState?.onConfirm()}
+      />
+
       {toast && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium shadow-lg">
-          {toast}
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium shadow-lg flex items-center gap-3">
+          <span>{toast.msg}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                fn?.();
+              }}
+              className="r-tag px-2 py-0.5 bg-paper-50/15 dark:bg-ink-900/15 hover:bg-paper-50/25 dark:hover:bg-ink-900/25 font-semibold underline-offset-2 hover:underline"
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
     </div>

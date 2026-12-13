@@ -5,6 +5,7 @@ import { Database, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { AiConfig } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 interface Props {
   open: boolean;
@@ -33,12 +34,14 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
   const [recipeName, setRecipeName] = useState('');
   const [recipePrompt, setRecipePrompt] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
     if (open) {
       setDraft(aiConfig);
       setTestState(null);
       setConfirmClear(false);
+      setPendingDeleteRecipe(null);
     }
   }, [open, aiConfig]);
 
@@ -344,7 +347,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                           <div className="text-[11px] text-ink-500 dark:text-ink-400 mt-0.5">{r.prompt}</div>
                         </div>
                         <button
-                          onClick={() => deleteRecipe(r.id)}
+                          onClick={() => setPendingDeleteRecipe({ id: r.id, name: r.name })}
                           className="p-1 r-control text-ink-400 hover:text-red-600"
                           aria-label="Delete recipe"
                         >
@@ -451,44 +454,53 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                       Permanently delete all notebooks, notes, transcripts, snapshots, recipes, and proposals from PostgreSQL.
                     </div>
                   </div>
-                  {!confirmClear ? (
-                    <button
-                      onClick={() => setConfirmClear(true)}
-                      className="h-8 px-3 shrink-0 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
-                    >
-                      Clear Data
-                    </button>
-                  ) : (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        onClick={() => setConfirmClear(false)}
-                        className="h-8 px-2.5 r-control border border-paper-300 dark:border-ink-700 text-[11px]"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        onClick={async () => {
-                          const ok = await clearWorkspace();
-                          setConfirmClear(false);
-                          if (ok) {
-                            onClose();
-                            onToast('All workspace data cleared');
-                          } else {
-                            onToast('Failed to clear workspace data');
-                          }
-                        }}
-                        className="h-8 px-3 r-control bg-red-600 text-white font-medium text-[11px]"
-                      >
-                        Confirm Delete
-                      </button>
-                    </div>
-                  )}
+                  <button
+                    onClick={() => setConfirmClear(true)}
+                    className="h-8 px-3 shrink-0 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
+                  >
+                    Clear Data
+                  </button>
                 </div>
               </div>
             )}
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmClear}
+        title="Clear All Workspace Data?"
+        description="This will permanently delete all notebooks, notes, transcripts, version snapshots, recipes, and action proposals from PostgreSQL. This cannot be undone."
+        confirmLabel="Clear Everything"
+        danger
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={async () => {
+          setConfirmClear(false);
+          const ok = await clearWorkspace();
+          if (ok) {
+            onClose();
+            onToast('All workspace data cleared');
+          } else {
+            onToast('Failed to clear workspace data');
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteRecipe)}
+        title="Delete AI Recipe?"
+        description={`Remove "${pendingDeleteRecipe?.name ?? ''}" from your saved AI recipes?`}
+        confirmLabel="Delete Recipe"
+        danger
+        onCancel={() => setPendingDeleteRecipe(null)}
+        onConfirm={async () => {
+          if (!pendingDeleteRecipe) return;
+          const target = pendingDeleteRecipe;
+          setPendingDeleteRecipe(null);
+          await deleteRecipe(target.id);
+          onToast(`Deleted recipe "${target.name}"`);
+        }}
+      />
     </div>
   );
 }
