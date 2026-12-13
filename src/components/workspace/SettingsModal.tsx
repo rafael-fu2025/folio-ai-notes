@@ -113,8 +113,8 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45">
-      <div className="w-full max-w-2xl max-h-[86vh] flex flex-col r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45 animate-backdrop-in">
+      <div className="w-full max-w-2xl max-h-[86vh] flex flex-col r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden animate-dialog-in">
         <div className="h-12 px-5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
           <div className="flex items-center gap-2">
             <Settings className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
@@ -161,7 +161,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   setSaving(false);
                   if (ok) {
                     onClose();
-                    onToast('AI settings saved to PostgreSQL');
+                    onToast('AI settings saved');
                   } else {
                     onToast('Failed to save AI settings');
                   }
@@ -366,7 +366,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                     if (ok) {
                       setRecipeName('');
                       setRecipePrompt('');
-                      onToast('Recipe saved to PostgreSQL');
+                      onToast('Recipe saved');
                     } else {
                       onToast('Failed to save recipe');
                     }
@@ -415,7 +415,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   </button>
                 </div>
                 <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Connect external MCP clients directly to your PostgreSQL-backed Folio workspace.
+                  Connect external AI tools like Claude Desktop or Cursor to your Folio notes.
                 </p>
                 <pre className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
                   {mcpJson}
@@ -428,22 +428,22 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                 <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
                   <div className="font-semibold flex items-center gap-1.5">
                     <Database className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
-                    PostgreSQL + pgvector Status
+                    Storage Status
                   </div>
                   <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
                     {dbConnected
-                      ? 'Connected to PostgreSQL. All notebooks, notes, tasks, wiki-links, snapshots, transcripts, recipes, and AI settings are persisted in your database.'
-                      : dbError || 'Disconnected from PostgreSQL.'}
+                      ? 'Connected. Your notes, notebooks, transcripts, saved versions, and settings are synced automatically.'
+                      : dbError || 'Not connected to storage.'}
                   </p>
                 </div>
 
                 <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
                   <div className="font-semibold flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
-                    Direct Model Routing
+                    Private AI Connections
                   </div>
                   <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
-                    All AI calls route exclusively through server-side Next.js routes to the endpoint you configure—no scripted fallbacks or third-party telemetry.
+                    Your AI requests go directly to the provider or local model you choose—never shared with third parties.
                   </p>
                 </div>
 
@@ -451,7 +451,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
                   <div>
                     <div className="font-semibold">Clear All Workspace Data</div>
                     <div className="text-[11px] text-ink-500 dark:text-ink-400">
-                      Permanently delete all notebooks, notes, transcripts, snapshots, recipes, and proposals from PostgreSQL.
+                      Permanently delete all your notebooks, notes, transcripts, saved versions, and recipes.
                     </div>
                   </div>
                   <button
@@ -470,7 +470,7 @@ export function SettingsModal({ open, initialTab = 'ai', onClose, onToast }: Pro
       <ConfirmDialog
         open={confirmClear}
         title="Clear All Workspace Data?"
-        description="This will permanently delete all notebooks, notes, transcripts, version snapshots, recipes, and action proposals from PostgreSQL. This cannot be undone."
+        description="This will permanently delete all your notebooks, notes, transcripts, saved versions, and recipes. This cannot be undone."
         confirmLabel="Clear Everything"
         danger
         onCancel={() => setConfirmClear(false)}

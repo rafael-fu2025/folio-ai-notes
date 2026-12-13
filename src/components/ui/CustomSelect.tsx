@@ -142,7 +142,7 @@ export function CustomSelect({
           role="listbox"
           className={`absolute z-40 mt-1.5 ${align === 'right' ? 'right-0' : 'left-0'} ${
             fullWidth ? 'w-full' : menuWidthClass
-          } r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 max-h-64 overflow-y-auto`}
+          } r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 max-h-64 overflow-y-auto animate-menu-in`}
         >
           {options.map((opt, idx) => {
             const isSelected = opt.value === value;

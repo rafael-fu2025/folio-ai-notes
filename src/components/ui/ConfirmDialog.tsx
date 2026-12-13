@@ -38,14 +38,14 @@ export function ConfirmDialog({
   return (
     <div
       onClick={onCancel}
-      className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45"
+      className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45 animate-backdrop-in"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden"
+        className="w-full max-w-sm r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden animate-dialog-in"
       >
         <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between">
           <div className="flex items-center gap-2">

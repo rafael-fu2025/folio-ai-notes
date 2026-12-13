@@ -68,7 +68,7 @@ export function ContextMenu({ menu, onClose }: Props) {
       ref={ref}
       role="menu"
       style={{ left, top }}
-      className="fixed z-50 w-52 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl py-1 text-xs"
+      className="fixed z-50 w-52 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl py-1 text-xs animate-menu-in"
     >
       {menu.items.map((item) => (
         <div key={item.id}>

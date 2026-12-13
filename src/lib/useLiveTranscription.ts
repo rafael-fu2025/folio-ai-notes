@@ -143,7 +143,7 @@ export function useLiveTranscription({ noteId, onSegmentsSaved, onToast }: Optio
                 }
               })
               .catch(() => {
-                onToast('Failed to save transcript segment to PostgreSQL');
+                onToast('Could not save transcript line');
               });
           }
         };

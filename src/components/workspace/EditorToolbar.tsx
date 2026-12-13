@@ -15,6 +15,7 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-react';
+import { Tooltip } from '@/components/ui/Tooltip';
 
 export type FormatAction =
   | 'h2'
@@ -56,138 +57,167 @@ export function EditorToolbar({
   return (
     <div className="min-h-[40px] px-3 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950 shrink-0">
       <div className="flex items-center gap-0.5">
-        <button
-          type="button"
-          disabled={disabled || !canUndo}
-          onClick={onUndo}
-          title="Undo (Ctrl/⌘+Z)"
-          className={formatBtnClass}
-        >
-          <Undo2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled || !canRedo}
-          onClick={onRedo}
-          title="Redo (Ctrl/⌘+Shift+Z)"
-          className={formatBtnClass}
-        >
-          <Redo2 className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip label="Undo" shortcut="Ctrl+Z" align="left">
+          <button
+            type="button"
+            disabled={disabled || !canUndo}
+            onClick={onUndo}
+            aria-label="Undo"
+            className={formatBtnClass}
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Redo" shortcut="Ctrl+Y">
+          <button
+            type="button"
+            disabled={disabled || !canRedo}
+            onClick={onRedo}
+            aria-label="Redo"
+            className={formatBtnClass}
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
 
         <span className="mx-1.5 h-4 w-px bg-paper-200 dark:bg-ink-800" aria-hidden="true" />
 
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('h2')}
-          title="Heading 2 (##)"
-          className={formatBtnClass}
-        >
-          <Heading2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('bold')}
-          title="Bold (Ctrl/⌘+B)"
-          className={formatBtnClass}
-        >
-          <Bold className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('italic')}
-          title="Italic (Ctrl/⌘+I)"
-          className={formatBtnClass}
-        >
-          <Italic className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip label="Heading 2" shortcut="##">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('h2')}
+            aria-label="Heading 2"
+            className={formatBtnClass}
+          >
+            <Heading2 className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Bold" shortcut="Ctrl+B">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('bold')}
+            aria-label="Bold"
+            className={formatBtnClass}
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Italic" shortcut="Ctrl+I">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('italic')}
+            aria-label="Italic"
+            className={formatBtnClass}
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
 
         <span className="mx-1.5 h-4 w-px bg-paper-200 dark:bg-ink-800" aria-hidden="true" />
 
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('bullet')}
-          title="Bullet list"
-          className={formatBtnClass}
-        >
-          <List className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('todo')}
-          title="Action item checklist"
-          className={formatBtnClass}
-        >
-          <ListTodo className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('wikilink')}
-          title="Wiki-link [[Note]]"
-          className={formatBtnClass}
-        >
-          <Link2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('quote')}
-          title="Blockquote"
-          className={formatBtnClass}
-        >
-          <Quote className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('code')}
-          title="Inline code"
-          className={formatBtnClass}
-        >
-          <Code2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => onFormat('hr')}
-          title="Horizontal rule"
-          className={formatBtnClass}
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
+        <Tooltip label="Bullet list">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('bullet')}
+            aria-label="Bullet list"
+            className={formatBtnClass}
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Task checklist">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('todo')}
+            aria-label="Task checklist"
+            className={formatBtnClass}
+          >
+            <ListTodo className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Wiki-link" shortcut="[[...]]">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('wikilink')}
+            aria-label="Wiki-link"
+            className={formatBtnClass}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Blockquote">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('quote')}
+            aria-label="Blockquote"
+            className={formatBtnClass}
+          >
+            <Quote className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Inline code">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('code')}
+            aria-label="Inline code"
+            className={formatBtnClass}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Horizontal rule">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onFormat('hr')}
+            aria-label="Horizontal rule"
+            className={formatBtnClass}
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+        </Tooltip>
       </div>
 
       <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          disabled={disabled || aiBusyAction !== null}
-          onClick={() => onAiAction('enhance')}
-          className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-100/70 dark:hover:bg-accent-900/70 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
-        >
-          {aiBusyAction === 'enhance' ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <Sparkles className="w-3.5 h-3.5" />
-          )}
-          <span>Enhance</span>
-        </button>
-        {(['summarize', 'tasks', 'tighten'] as const).map((action) => (
+        <Tooltip label="Enhance note with AI diff" align="right">
           <button
-            key={action}
             type="button"
             disabled={disabled || aiBusyAction !== null}
-            onClick={() => onAiAction(action)}
-            className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 capitalize flex items-center gap-1 disabled:opacity-50"
+            onClick={() => onAiAction('enhance')}
+            className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-100/70 dark:hover:bg-accent-900/70 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
-            {aiBusyAction === action && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>{action}</span>
+            {aiBusyAction === 'enhance' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span>Enhance</span>
           </button>
+        </Tooltip>
+        {([
+          ['summarize', 'Generate executive summary'],
+          ['tasks', 'Extract tracked action items'],
+          ['tighten', 'Tighten selection or full note'],
+        ] as const).map(([action, tip]) => (
+          <Tooltip key={action} label={tip} align="right">
+            <button
+              type="button"
+              disabled={disabled || aiBusyAction !== null}
+              onClick={() => onAiAction(action)}
+              className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 capitalize flex items-center gap-1 transition-colors disabled:opacity-50"
+            >
+              {aiBusyAction === action && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{action}</span>
+            </button>
+          </Tooltip>
         ))}
       </div>
     </div>
