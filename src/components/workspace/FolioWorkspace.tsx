@@ -1242,28 +1242,30 @@ export function FolioWorkspace() {
           )}
         </nav>
 
-        <div className="p-2.5 border-t border-paper-200 dark:border-ink-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-1">
+        <div className="p-2.5 border-t border-paper-200 dark:border-ink-800 space-y-2 shrink-0">
+          {store.user?.isAdmin && (
+            <Link
+              href="/admin"
+              className="w-full px-2.5 py-1.5 r-control text-xs font-medium text-accent-700 dark:text-emerald-300 bg-accent-50/70 dark:bg-accent-900/30 hover:bg-accent-50 dark:hover:bg-accent-900/50 border border-accent-600/20 flex items-center justify-between transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Admin Console</span>
+              </span>
+              <span className="text-[10px] uppercase tracking-wide opacity-75 shrink-0">
+                {store.user.role}
+              </span>
+            </Link>
+          )}
+          <div className="flex items-center justify-between gap-1">
             <button
               onClick={() => openSettings('recipes')}
-              className="flex items-center gap-1.5 px-2 py-1.5 r-control text-xs font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-200 dark:hover:bg-ink-800"
+              className="flex items-center gap-1.5 px-2 py-1.5 r-control text-xs font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-200 dark:hover:bg-ink-800 shrink-0"
             >
               <Settings className="w-3.5 h-3.5" />
               <span>Settings</span>
             </button>
-            {store.user?.isAdmin && (
-              <Tooltip label="Admin Console" side="top">
-                <Link
-                  href="/admin"
-                  className="p-1.5 r-control text-accent-600 dark:text-emerald-400 hover:bg-accent-50 dark:hover:bg-accent-900/40"
-                  aria-label="Open Admin Console"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                </Link>
-              </Tooltip>
-            )}
-          </div>
-          <div className="flex items-center gap-0.5">
+            <div className="flex items-center gap-0.5 shrink-0">
             <Tooltip label={store.darkMode ? 'Light mode' : 'Dark mode'} side="top">
               <button onClick={store.toggleDarkMode} className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800" aria-label="Toggle theme">
                 {store.darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
@@ -1296,6 +1298,7 @@ export function FolioWorkspace() {
                 <User className="w-3.5 h-3.5" />
               </button>
             </Tooltip>
+            </div>
           </div>
         </div>
       </aside>
