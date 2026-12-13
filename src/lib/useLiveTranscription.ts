@@ -23,6 +23,7 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
@@ -41,7 +42,6 @@ export function useLiveTranscription({
   noteId,
   speakerLabel = 'You',
   onSegmentsSaved,
-  onAudioSaved,
   onToast,
 }: Options) {
   const [recording, setRecording] = useState(false);
@@ -52,6 +52,10 @@ export function useLiveTranscription({
   const [uploading, setUploading] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const consecutiveErrorsRef = useRef<number>(0);
+  const latestInterimRef = useRef<string>('');
+  const lastSavedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamsRef = useRef<MediaStream[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -77,6 +81,13 @@ export function useLiveTranscription({
     }
   }, []);
 
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+  }, []);
+
   const cleanupStreams = useCallback(() => {
     for (const s of streamsRef.current) {
       s.getTracks().forEach((t) => t.stop());
@@ -92,14 +103,27 @@ export function useLiveTranscription({
     async (targetNoteId: string, text: string, startMs: number) => {
       const clean = text.trim();
       if (!clean) return;
+      const now = Date.now();
+      if (
+        lastSavedRef.current.text.toLowerCase() === clean.toLowerCase() &&
+        now - lastSavedRef.current.at < 2000
+      ) {
+        return;
+      }
+      lastSavedRef.current = { text: clean, at: now };
+
       try {
         const res = await fetch(`/api/notes/${targetNoteId}/transcript`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            speaker: speakerRef.current || 'You',
-            startMs,
-            text: clean,
+            segments: [
+              {
+                speaker: speakerRef.current || 'You',
+                startMs,
+                text: clean,
+              },
+            ],
           }),
         });
         if (!res.ok) return;
@@ -114,63 +138,63 @@ export function useLiveTranscription({
     [onSegmentsSaved]
   );
 
-  const uploadAudioRecording = useCallback(
-    async (targetNoteId: string, blob: Blob, durationMs: number, transcribeWithWhisper: boolean) => {
+  const transcribeMeetingBlob = useCallback(
+    async (targetNoteId: string, blob: Blob) => {
       setUploading(true);
       try {
-        // 1. Persist audio recording for click-to-jump playback
-        const audioForm = new FormData();
-        audioForm.append('audio', blob, 'recording.webm');
-        audioForm.append('durationMs', String(durationMs));
-        const audioRes = await fetch(`/api/notes/${targetNoteId}/audio`, {
+        const form = new FormData();
+        form.append('file', blob, 'meeting.webm');
+        form.append('speaker', speakerRef.current || 'Meeting');
+        const res = await fetch(`/api/notes/${targetNoteId}/transcript`, {
           method: 'POST',
-          body: audioForm,
+          body: form,
         });
-        if (audioRes.ok) {
-          onAudioSaved?.(targetNoteId);
-        }
-
-        // 2. If running in audio-only/meeting mode, also send to Whisper transcription endpoint
-        if (transcribeWithWhisper) {
-          const form = new FormData();
-          form.append('audio', blob, 'recording.webm');
-          form.append('speaker', speakerRef.current || 'Meeting');
-          const res = await fetch(`/api/notes/${targetNoteId}/transcript`, {
-            method: 'POST',
-            body: form,
-          });
-          const data = await res.json();
-          if (!res.ok) {
-            onToast(data.error || 'Audio saved, but transcription endpoint was unavailable.');
-          } else if (data.segments?.length) {
-            onSegmentsSaved(targetNoteId, data.segments);
-            onToast(`Saved audio and transcribed ${data.segments.length} segment(s).`);
-          }
-        } else if (audioRes.ok) {
-          onToast('Recording saved to note.');
+        const data = (await res.json()) as { segments?: TranscriptSegment[]; error?: string };
+        if (!res.ok) {
+          onToast(
+            data.error ||
+              'Could not transcribe meeting audio. Check that your AI endpoint supports /audio/transcriptions.'
+          );
+        } else if (data.segments?.length) {
+          onSegmentsSaved(targetNoteId, data.segments);
+          onToast(`Transcribed ${data.segments.length} meeting segment(s).`);
         }
       } catch {
-        onToast('Could not upload recorded audio.');
+        onToast('Could not reach transcription endpoint.');
       } finally {
         setUploading(false);
       }
     },
-    [onAudioSaved, onSegmentsSaved, onToast]
+    [onSegmentsSaved, onToast]
   );
 
   const stop = useCallback(() => {
+    const targetNoteId = activeNoteIdRef.current;
+    const pendingInterim = latestInterimRef.current.trim();
+
     shouldKeepRecordingRef.current = false;
+    clearRestartTimer();
     stopTimer();
     setRecording(false);
     setInterimText('');
+    latestInterimRef.current = '';
+
+    if (pendingInterim && targetNoteId) {
+      const startMs = Math.max(0, Date.now() - startedAtRef.current);
+      void persistSegment(targetNoteId, pendingInterim, startMs);
+    }
 
     if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
       try {
-        recognitionRef.current.stop();
+        rec.stop();
       } catch {
         // ignore
       }
-      recognitionRef.current = null;
     }
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -183,7 +207,91 @@ export function useLiveTranscription({
       cleanupStreams();
     }
     setMode(null);
-  }, [cleanupStreams, stopTimer]);
+  }, [cleanupStreams, clearRestartTimer, persistSegment, stopTimer]);
+
+  const spawnSpeechRecognition = useCallback(
+    (SpeechCtor: SpeechRecognitionCtor, targetNoteId: string) => {
+      if (!shouldKeepRecordingRef.current) return;
+
+      const recognition = new SpeechCtor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = navigator.language || 'en-US';
+
+      recognition.onresult = (event) => {
+        consecutiveErrorsRef.current = 0;
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i];
+          const transcript = res[0]?.transcript || '';
+          if (res.isFinal) {
+            const startMs = Math.max(0, Date.now() - startedAtRef.current);
+            void persistSegment(targetNoteId, transcript, startMs);
+          } else {
+            interim += transcript;
+          }
+        }
+        const trimmedInterim = interim.trim();
+        latestInterimRef.current = trimmedInterim;
+        setInterimText(trimmedInterim);
+      };
+
+      recognition.onerror = (ev) => {
+        const err = ev.error || '';
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          onToast('Microphone permission denied. Allow microphone access in your browser.');
+          stop();
+          return;
+        }
+        if (err === 'no-speech' || err === 'aborted') {
+          // Normal silence timeout or browser reset — onend will restart cleanly
+          return;
+        }
+        consecutiveErrorsRef.current += 1;
+        if (consecutiveErrorsRef.current >= 5) {
+          onToast(`Live transcription interrupted (${err || 'speech service unavailable'}). Click Transcribe to resume.`);
+          stop();
+        }
+      };
+
+      recognition.onend = () => {
+        // Flush any unfinalized interim text before restarting
+        const leftover = latestInterimRef.current.trim();
+        if (leftover) {
+          latestInterimRef.current = '';
+          setInterimText('');
+          const startMs = Math.max(0, Date.now() - startedAtRef.current);
+          void persistSegment(targetNoteId, leftover, startMs);
+        }
+
+        if (!shouldKeepRecordingRef.current || recognitionRef.current !== recognition) {
+          return;
+        }
+
+        // Create a fresh recognition instance after a short delay to avoid Chrome InvalidStateError
+        const delayMs = consecutiveErrorsRef.current > 0 ? 1000 : 180;
+        clearRestartTimer();
+        restartTimerRef.current = setTimeout(() => {
+          if (shouldKeepRecordingRef.current) {
+            spawnSpeechRecognition(SpeechCtor, targetNoteId);
+          }
+        }, delayMs);
+      };
+
+      recognitionRef.current = recognition;
+      try {
+        recognition.start();
+      } catch {
+        clearRestartTimer();
+        restartTimerRef.current = setTimeout(() => {
+          if (shouldKeepRecordingRef.current) {
+            spawnSpeechRecognition(SpeechCtor, targetNoteId);
+          }
+        }, 400);
+      }
+    },
+    [clearRestartTimer, onToast, persistSegment, stop]
+  );
 
   const start = useCallback(
     async (sourceOverride?: AudioSourceMode) => {
@@ -201,9 +309,12 @@ export function useLiveTranscription({
       setAudioSource(chosenSource);
       startedAtRef.current = Date.now();
       setElapsedSec(0);
+      consecutiveErrorsRef.current = 0;
+      latestInterimRef.current = '';
+      setInterimText('');
       shouldKeepRecordingRef.current = true;
 
-      // Meeting / Tab Audio capture (mixes display/tab audio + mic via AudioContext)
+      // Meeting / Tab Audio capture (transcribes via configured Whisper endpoint without saving raw audio)
       if (chosenSource === 'meeting') {
         try {
           const displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -234,11 +345,10 @@ export function useLiveTranscription({
             if (ev.data.size > 0) chunksRef.current.push(ev.data);
           };
           recorder.onstop = () => {
-            const durationMs = Date.now() - startedAtRef.current;
             cleanupStreams();
             const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
             if (blob.size > 0) {
-              void uploadAudioRecording(targetNoteId, blob, durationMs, true);
+              void transcribeMeetingBlob(targetNoteId, blob);
             }
           };
 
@@ -253,7 +363,7 @@ export function useLiveTranscription({
           timerRef.current = setInterval(() => {
             setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
           }, 1000);
-          onToast('Recording meeting audio (tab + mic). Stop when finished to save & transcribe.');
+          onToast('Capturing meeting tab audio — click Stop when finished to transcribe.');
         } catch {
           shouldKeepRecordingRef.current = false;
           cleanupStreams();
@@ -262,114 +372,44 @@ export function useLiveTranscription({
         return;
       }
 
-      // Mic mode: use Web Speech API for live streaming text + parallel MediaRecorder to save playback audio
+      // Mic mode: pure live speech-to-text (no competing MediaRecorder, no saved audio file)
       const win = window as unknown as {
         SpeechRecognition?: SpeechRecognitionCtor;
         webkitSpeechRecognition?: SpeechRecognitionCtor;
       };
       const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
 
-      // Start parallel mic recording for saved playback if allowed
-      let hasMicRecorder = false;
-      try {
-        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamsRef.current.push(micStream);
-        const recorder = new MediaRecorder(micStream);
-        chunksRef.current = [];
-        recorder.ondataavailable = (ev) => {
-          if (ev.data.size > 0) chunksRef.current.push(ev.data);
-        };
-        recorder.onstop = () => {
-          const durationMs = Date.now() - startedAtRef.current;
-          cleanupStreams();
-          const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-          if (blob.size > 0) {
-            void uploadAudioRecording(targetNoteId, blob, durationMs, !SpeechCtor);
-          }
-        };
-        mediaRecorderRef.current = recorder;
-        recorder.start(1000);
-        hasMicRecorder = true;
-      } catch {
-        // Proceed with Web Speech API even if MediaRecorder isn't available
-      }
-
-      if (SpeechCtor) {
-        try {
-          const recognition = new SpeechCtor();
-          recognition.continuous = true;
-          recognition.interimResults = true;
-          recognition.lang = navigator.language || 'en-US';
-
-          recognition.onresult = (event) => {
-            let interim = '';
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-              const res = event.results[i];
-              const transcript = res[0]?.transcript || '';
-              if (res.isFinal) {
-                const startMs = Date.now() - startedAtRef.current;
-                void persistSegment(targetNoteId, transcript, startMs);
-              } else {
-                interim += transcript;
-              }
-            }
-            setInterimText(interim.trim());
-          };
-
-          recognition.onerror = (ev) => {
-            if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-              onToast('Microphone permission denied. Allow mic access in your browser.');
-              stop();
-            }
-          };
-
-          recognition.onend = () => {
-            if (shouldKeepRecordingRef.current && recognitionRef.current === recognition) {
-              try {
-                recognition.start();
-              } catch {
-                // ignore restart race
-              }
-            }
-          };
-
-          recognitionRef.current = recognition;
-          recognition.start();
-          setMode('speech');
-          setRecording(true);
-          timerRef.current = setInterval(() => {
-            setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
-          }, 1000);
-          onToast('Live transcription started — speak into your microphone.');
-          return;
-        } catch {
-          // Fall through to audio-only mode if recorder started
-        }
-      }
-
-      if (hasMicRecorder) {
-        setMode('audio');
-        setRecording(true);
-        timerRef.current = setInterval(() => {
-          setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
-        }, 1000);
-        onToast('Recording audio — stop when finished to save and transcribe.');
-      } else {
+      if (!SpeechCtor) {
         shouldKeepRecordingRef.current = false;
-        onToast('Microphone access failed. Check browser permissions.');
+        onToast(
+          'Live speech-to-text is not supported in this browser. Try Chrome, Edge, or import a transcript file.'
+        );
+        return;
       }
+
+      setMode('speech');
+      setRecording(true);
+      timerRef.current = setInterval(() => {
+        setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
+      }, 1000);
+      spawnSpeechRecognition(SpeechCtor, targetNoteId);
+      onToast('Live transcription started — speak into your microphone.');
     },
-    [audioSource, cleanupStreams, onToast, persistSegment, recording, stop, uploadAudioRecording]
+    [audioSource, cleanupStreams, onToast, recording, spawnSpeechRecognition, stop, transcribeMeetingBlob]
   );
 
   useEffect(() => {
     return () => {
       shouldKeepRecordingRef.current = false;
+      clearRestartTimer();
       stopTimer();
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
       }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
@@ -380,7 +420,7 @@ export function useLiveTranscription({
       }
       cleanupStreams();
     };
-  }, [cleanupStreams, stopTimer]);
+  }, [cleanupStreams, clearRestartTimer, stopTimer]);
 
   const elapsedFormatted = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(
     elapsedSec % 60
@@ -398,6 +438,12 @@ export function useLiveTranscription({
     uploading,
     start,
     stop,
-    toggle: () => (recording ? stop() : start()),
+    toggle: () => {
+      if (recording) {
+        stop();
+      } else {
+        void start();
+      }
+    },
   };
 }

@@ -57,12 +57,28 @@ export async function POST(
     const noteId = context.params.id;
     const contentType = req.headers.get('content-type') || '';
 
-    // 1. JSON payload: manual transcript segment(s)
+    // 1. JSON payload: single segment or array of segments
     if (contentType.includes('application/json')) {
       const body = (await req.json()) as {
-        segments?: Array<{ speaker: string; time?: string; text: string }>;
+        segments?: Array<{ speaker?: string; time?: string; startMs?: number; text: string }>;
+        speaker?: string;
+        time?: string;
+        startMs?: number;
+        text?: string;
       };
-      const clean = (body.segments || []).filter((s) => s.text?.trim());
+      const rawSegments = Array.isArray(body.segments)
+        ? body.segments
+        : body.text?.trim()
+        ? [{ speaker: body.speaker, time: body.time, startMs: body.startMs, text: body.text }]
+        : [];
+      const clean = rawSegments
+        .filter((s) => s.text?.trim())
+        .map((s) => ({
+          speaker: (s.speaker || 'You').trim(),
+          time: s.time,
+          startMs: typeof s.startMs === 'number' ? s.startMs : undefined,
+          text: s.text.trim(),
+        }));
       if (!clean.length) {
         return NextResponse.json({ error: 'Provide at least one transcript segment.' }, { status: 400 });
       }
@@ -70,10 +86,11 @@ export async function POST(
       return NextResponse.json({ segments: inserted }, { status: 201 });
     }
 
-    // 2. Multipart form upload: real .vtt/.srt/.txt transcript OR real audio transcription via OpenAI-compatible Whisper endpoint
+    // 2. Multipart form upload: .vtt/.srt/.txt transcript OR audio transcription via OpenAI-compatible Whisper endpoint
     if (contentType.includes('multipart/form-data')) {
       const form = await req.formData();
-      const file = form.get('file');
+      const file = form.get('file') || form.get('audio');
+      const speakerOverride = String(form.get('speaker') || '').trim();
       if (!(file instanceof File)) {
         return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
       }
@@ -137,17 +154,18 @@ export async function POST(
         segments?: Array<{ start?: number; text?: string }>;
       };
 
+      const defaultSpeaker = speakerOverride || 'Speaker';
       const segmentsToInsert =
         Array.isArray(data.segments) && data.segments.length > 0
           ? data.segments
               .filter((s) => s.text?.trim())
               .map((s) => ({
-                speaker: 'Speaker',
+                speaker: defaultSpeaker,
                 startMs: Math.round((s.start || 0) * 1000),
                 text: s.text!.trim(),
               }))
           : data.text?.trim()
-          ? [{ speaker: 'Speaker', startMs: 0, text: data.text.trim() }]
+          ? [{ speaker: defaultSpeaker, startMs: 0, text: data.text.trim() }]
           : [];
 
       if (!segmentsToInsert.length) {
@@ -160,7 +178,7 @@ export async function POST(
 
     return NextResponse.json({ error: 'Unsupported content type.' }, { status: 415 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to save transcript';
+    const msg = err instanceof Error ? err.message : 'Failed to process transcript';
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

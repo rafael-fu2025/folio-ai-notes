@@ -1544,7 +1544,7 @@ export function FolioWorkspace() {
                   ))}
                 </div>
 
-                <Tooltip label={transcription.isRecording ? 'Stop recording' : 'Live voice transcription'}>
+                <Tooltip label={transcription.isRecording ? 'Stop transcription' : 'Live voice transcription'}>
                   <button
                     onClick={transcription.toggle}
                     className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors ${
@@ -1734,7 +1734,7 @@ export function FolioWorkspace() {
             <div className="flex items-center gap-2 min-w-0">
               <span className="w-2 h-2 rounded-full bg-red-600 shrink-0" />
               <span className="font-medium text-red-800 dark:text-red-200 shrink-0">
-                {transcription.mode === 'speech' ? 'Listening' : 'Recording audio'} ({transcription.elapsedFormatted})
+                {transcription.mode === 'speech' ? 'Transcribing' : 'Capturing meeting audio'} ({transcription.elapsedFormatted})
               </span>
               {transcription.interimText && (
                 <span className="text-ink-600 dark:text-ink-300 truncate italic">
