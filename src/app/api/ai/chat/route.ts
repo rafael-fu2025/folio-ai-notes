@@ -1,11 +1,21 @@
-import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
-import { AiConfig, Note } from '@/lib/types';
-import { ChatTurn, openOpenAICompatibleStream, requestOpenAICompatible } from '@/lib/ai/provider';
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { AiCitation, AiConfig, Note } from '@/lib/types';
+import {
+  ChatTurn,
+  compactChatHistory,
+  openOpenAICompatibleStream,
+  requestOpenAICompatible,
+} from '@/lib/ai/provider';
 import { retrieveRelevantChunks } from '@/lib/ai/rag';
 import { getCurrentUserId } from '@/lib/auth';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export const dynamic = 'force-dynamic';
+
+const COMPACT_THRESHOLD = 10;
+const KEEP_RECENT_TURNS = 6;
 
 function buildSnippet(content: string): string {
   const clean = content
@@ -21,7 +31,7 @@ interface ContextSource {
   snippet: string;
 }
 
-function extractCitations(text: string, sources: ContextSource[]) {
+function extractCitations(text: string, sources: ContextSource[]): AiCitation[] {
   const citedNums = new Set<number>();
   const matches = text.match(/\[(\d+)\]/g) || [];
   for (const m of matches) {
@@ -38,9 +48,55 @@ function extractCitations(text: string, sources: ContextSource[]) {
     }));
 }
 
+async function persistChatExchange(
+  userId: string,
+  userQuestion: string,
+  assistantText: string,
+  citations: AiCitation[],
+  insertable: string | null,
+  clientId?: string
+): Promise<void> {
+  try {
+    await ensureDatabaseReady();
+    const pool = getPool();
+    await pool.query(
+      `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error)
+       VALUES ($1, 'user', $2, '[]'::jsonb, NULL, false)`,
+      [userId, userQuestion]
+    );
+    if (assistantText.trim()) {
+      await pool.query(
+        `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error)
+         VALUES ($1, 'assistant', $2, $3::jsonb, $4, false)`,
+        [userId, assistantText, JSON.stringify(citations), insertable]
+      );
+    }
+    publishWorkspaceEvent(userId, { resource: 'workspace', clientId });
+  } catch {
+    // Non-fatal if DB persistence fails during streaming
+  }
+}
+
+export async function DELETE(req: Request) {
+  try {
+    await ensureDatabaseReady();
+    const userId = await getCurrentUserId();
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
+    const pool = getPool();
+    await pool.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [userId]);
+    await pool.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [userId]);
+    publishWorkspaceEvent(userId, { resource: 'workspace', clientId });
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: 'Failed to clear AI chat history.' }, { status: 500 });
+  }
+}
+
 export async function POST(req: Request) {
   try {
+    await ensureDatabaseReady();
     const userId = await getCurrentUserId();
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
     const globalAiConfig = await getAiConfigFromDb();
     const body = (await req.json()) as {
       question: string;
@@ -53,7 +109,10 @@ export async function POST(req: Request) {
 
     if (body.scope === 'note' && body.scopeNotes?.[0]?.isPrivate) {
       return NextResponse.json(
-        { error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header to ask questions about it.' },
+        {
+          error:
+            'This note is privacy-locked and hidden from AI. Unlock it in the note header to ask questions about it.',
+        },
         { status: 403 }
       );
     }
@@ -64,7 +123,72 @@ export async function POST(req: Request) {
     }
 
     const scopeNotes = Array.isArray(body.scopeNotes) ? body.scopeNotes : [];
-    const history = Array.isArray(body.history) ? body.history : [];
+
+    // Load persisted chat history & running compacted summary from PostgreSQL
+    const pool = getPool();
+    const [sessRes, msgRes] = await Promise.all([
+      pool.query<{ summary: string; compacted_count: number }>(
+        `SELECT summary, compacted_count FROM ai_chat_sessions WHERE user_id = $1`,
+        [userId]
+      ),
+      pool.query<{ role: 'user' | 'assistant'; content: string }>(
+        `SELECT role, content
+         FROM ai_chat_messages
+         WHERE user_id = $1 AND is_error = false
+         ORDER BY created_at ASC`,
+        [userId]
+      ),
+    ]);
+
+    let conversationSummary = sessRes.rows[0]?.summary || '';
+    let compactedCount = Number(sessRes.rows[0]?.compacted_count || 0);
+    let compactedNow = false;
+
+    const dbHistory: ChatTurn[] = msgRes.rows.map((r) => ({
+      role: r.role,
+      content: r.content,
+    }));
+
+    const fullHistory: ChatTurn[] =
+      dbHistory.length > 0
+        ? dbHistory
+        : Array.isArray(body.history)
+        ? body.history
+        : [];
+
+    if (compactedCount > fullHistory.length) {
+      compactedCount = 0;
+    }
+
+    let activeHistory = fullHistory.slice(compactedCount);
+
+    // Automatic Context Compaction: fold older turns into session memory once uncompacted turns > 10
+    if (activeHistory.length > COMPACT_THRESHOLD) {
+      const splitIdx = activeHistory.length - KEEP_RECENT_TURNS;
+      const olderTurns = activeHistory.slice(0, splitIdx);
+      const recentTurns = activeHistory.slice(splitIdx);
+
+      const newSummary = await compactChatHistory(
+        globalAiConfig,
+        conversationSummary,
+        olderTurns
+      );
+      if (newSummary) {
+        conversationSummary = newSummary;
+        compactedCount = compactedCount + olderTurns.length;
+        activeHistory = recentTurns;
+        compactedNow = true;
+        await pool.query(
+          `INSERT INTO ai_chat_sessions (user_id, summary, compacted_count, updated_at)
+           VALUES ($1, $2, $3, now())
+           ON CONFLICT (user_id) DO UPDATE SET
+             summary = EXCLUDED.summary,
+             compacted_count = EXCLUDED.compacted_count,
+             updated_at = now()`,
+          [userId, conversationSummary, compactedCount]
+        );
+      }
+    }
 
     let contextText = '';
     let sources: ContextSource[] = [];
@@ -72,7 +196,13 @@ export async function POST(req: Request) {
 
     if (body.scope === 'all' || body.scope === 'meetings') {
       try {
-        const chunks = await retrieveRelevantChunks(userId, question, globalAiConfig, 8, body.scope === 'meetings');
+        const chunks = await retrieveRelevantChunks(
+          userId,
+          question,
+          globalAiConfig,
+          8,
+          body.scope === 'meetings'
+        );
         if (chunks.length > 0) {
           retrievalMode = 'rag';
           sources = chunks.map((c) => ({
@@ -117,7 +247,8 @@ export async function POST(req: Request) {
         question,
         contextText,
         undefined,
-        history
+        activeHistory,
+        conversationSummary
       );
 
       if (!opened.ok || !opened.response) {
@@ -142,6 +273,9 @@ export async function POST(req: Request) {
           data.message?.content?.trim() ||
           '';
         const citations = extractCitations(fullText, sources);
+        const insertable = fullText ? `\n\n## AI Note\n${fullText}` : null;
+        await persistChatExchange(userId, question, fullText, citations, insertable, clientId);
+
         const encoder = new TextEncoder();
         const stream = new ReadableStream({
           start(controller) {
@@ -156,8 +290,10 @@ export async function POST(req: Request) {
                   type: 'done',
                   text: fullText,
                   citations,
-                  insertable: fullText ? `\n\n## AI Note\n${fullText}` : null,
+                  insertable,
                   retrievalMode,
+                  compactedCount,
+                  compactedNow,
                 })}\n\n`
               )
             );
@@ -238,14 +374,19 @@ export async function POST(req: Request) {
             }
 
             const citations = extractCitations(fullText, sources);
+            const insertable = fullText ? `\n\n## AI Note\n${fullText}` : null;
+            await persistChatExchange(userId, question, fullText, citations, insertable, clientId);
+
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({
                   type: 'done',
                   text: fullText,
                   citations,
-                  insertable: fullText ? `\n\n## AI Note\n${fullText}` : null,
+                  insertable,
                   retrievalMode,
+                  compactedCount,
+                  compactedNow,
                 })}\n\n`
               )
             );
@@ -275,7 +416,8 @@ export async function POST(req: Request) {
       question,
       contextText,
       undefined,
-      history
+      activeHistory,
+      conversationSummary
     );
     if (!remote.ok || !remote.text) {
       return NextResponse.json(
@@ -285,11 +427,16 @@ export async function POST(req: Request) {
     }
 
     const citations = extractCitations(remote.text, sources);
+    const insertable = `\n\n## AI Note\n${remote.text}`;
+    await persistChatExchange(userId, question, remote.text, citations, insertable, clientId);
+
     return NextResponse.json({
       text: remote.text,
       citations,
-      insertable: `\n\n## AI Note\n${remote.text}`,
+      insertable,
       retrievalMode,
+      compactedCount,
+      compactedNow,
     });
   } catch {
     return NextResponse.json({ error: 'Invalid AI chat request payload.' }, { status: 400 });

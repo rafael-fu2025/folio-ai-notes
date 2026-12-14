@@ -883,7 +883,7 @@ export function FolioWorkspace() {
           : activeNotes.filter((n) => !n.isPrivate);
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
         signal: controller.signal,
         body: JSON.stringify({
           question: q,
@@ -929,6 +929,8 @@ export function FolioWorkspace() {
                 citations?: AiCitation[];
                 insertable?: string | null;
                 error?: string;
+                compactedCount?: number;
+                compactedNow?: boolean;
               };
               if (payload.type === 'delta' && payload.text) {
                 store.updateLastAiMessage((prev) => ({
@@ -943,6 +945,12 @@ export function FolioWorkspace() {
                   insertable: payload.insertable || null,
                   streaming: false,
                 }));
+                if (typeof payload.compactedCount === 'number') {
+                  store.setAiCompactedCount(payload.compactedCount);
+                }
+                if (payload.compactedNow) {
+                  showToast('Older chat turns compacted into session memory');
+                }
               } else if (payload.type === 'error') {
                 store.updateLastAiMessage((prev) => ({
                   ...prev,
@@ -966,6 +974,9 @@ export function FolioWorkspace() {
           insertable: data.insertable || null,
           streaming: false,
         }));
+        if (typeof data.compactedCount === 'number') {
+          store.setAiCompactedCount(data.compactedCount);
+        }
       }
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
@@ -2934,19 +2945,52 @@ export function FolioWorkspace() {
 
         {aiTab === 'ask' && (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="px-3.5 py-2 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between text-[11px]">
-              <span className="text-ink-500">Context scope</span>
-              <div className="flex gap-1">
-                {(['note', 'meetings', 'all'] as const).map((sc) => (
-                  <button
-                    key={sc}
-                    onClick={() => store.setAiScope(sc)}
-                    className={`px-2 py-0.5 r-tag font-medium ${store.aiScope === sc ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950' : 'text-ink-500'}`}
-                  >
-                    {sc === 'note' ? 'Note' : sc === 'meetings' ? 'Meetings' : 'All'}
-                  </button>
-                ))}
+            <div className="px-3.5 py-2 border-b border-paper-200 dark:border-ink-800 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="text-ink-500">Context scope</span>
+                <div className="flex gap-1">
+                  {(['note', 'meetings', 'all'] as const).map((sc) => (
+                    <button
+                      key={sc}
+                      onClick={() => store.setAiScope(sc)}
+                      className={`px-2 py-0.5 r-tag font-medium ${store.aiScope === sc ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950' : 'text-ink-500'}`}
+                    >
+                      {sc === 'note' ? 'Note' : sc === 'meetings' ? 'Meetings' : 'All'}
+                    </button>
+                  ))}
+                </div>
               </div>
+              {(store.aiMessages.length > 0 || store.aiCompactedCount > 0) && (
+                <div className="flex items-center justify-between pt-1 border-t border-paper-200/70 dark:border-ink-800/70 text-[10px]">
+                  <div className="flex items-center gap-1.5">
+                    {store.aiCompactedCount > 0 ? (
+                      <Tooltip
+                        label={`${store.aiCompactedCount} earlier messages summarized into session memory to preserve context.`}
+                        side="bottom"
+                      >
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 r-tag bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20 font-medium">
+                          <Sparkles className="w-2.5 h-2.5" />
+                          <span>Compacted ({store.aiCompactedCount})</span>
+                        </span>
+                      </Tooltip>
+                    ) : (
+                      <span className="text-ink-400">Chat history saved</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    onClick={async () => {
+                      await store.clearAiMessages();
+                      showToast('Chat history cleared');
+                    }}
+                    className="inline-flex items-center gap-1 text-ink-500 hover:text-ink-900 dark:hover:text-paper-100 disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Clear chat</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">

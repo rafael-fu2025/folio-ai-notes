@@ -221,6 +221,24 @@ export async function ensureDatabaseReady(): Promise<void> {
             created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
           );
           CREATE INDEX IF NOT EXISTS idx_flashcards_user_review ON flashcards (user_id, next_review_at);
+          ALTER TABLE system_ai_settings ADD COLUMN IF NOT EXISTS api_keys_enc TEXT;
+          CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+            user_id         UUID PRIMARY KEY,
+            summary         TEXT NOT NULL DEFAULT '',
+            compacted_count INT NOT NULL DEFAULT 0,
+            updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS ai_chat_messages (
+            id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id    UUID NOT NULL,
+            role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            content    TEXT NOT NULL,
+            citations  JSONB NOT NULL DEFAULT '[]'::jsonb,
+            insertable TEXT,
+            is_error   BOOLEAN NOT NULL DEFAULT false,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user_created ON ai_chat_messages (user_id, created_at ASC);
           UPDATE users
           SET role = 'owner'
           WHERE id = (

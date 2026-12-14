@@ -6,7 +6,7 @@ import {
   resolveNotebookIdByName,
   syncNoteDerivedTables,
 } from '@/lib/workspaceRepo';
-import { deriveChatCompletionsUrls } from '@/lib/ai/provider';
+import { deriveChatCompletionsUrls, getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
 import { Note, NoteType } from '@/lib/types';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 
@@ -132,48 +132,63 @@ export async function POST(req: Request) {
       const buf = Buffer.from(await file.arrayBuffer());
       const dataUrl = `data:${file.type};base64,${buf.toString('base64')}`;
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (aiConfig.apiKey?.trim()) {
-        headers.Authorization = `Bearer ${aiConfig.apiKey.trim()}`;
-      }
-
+      const apiKeys = getCandidateApiKeys(aiConfig);
       let extracted = '';
       let lastErr = 'Vision endpoint did not return text.';
 
       for (const endpoint of urls) {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model: aiConfig.model,
-            temperature: 0.1,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are Folio OCR. Extract all readable text, lists, tables, and handwritten notes from the image cleanly as Markdown. Preserve headings and bullet points. Do not add commentary.',
-              },
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: 'Read and transcribe all text from this image into clean Markdown.' },
-                  { type: 'image_url', image_url: { url: dataUrl } },
-                ],
-              },
-            ],
-          }),
-        });
+        let stopEndpointLoop = false;
+        for (let k = 0; k < apiKeys.length; k++) {
+          const key = apiKeys[k];
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (key) {
+            headers.Authorization = `Bearer ${key}`;
+          }
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: aiConfig.model,
+              temperature: 0.1,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are Folio OCR. Extract all readable text, lists, tables, and handwritten notes from the image cleanly as Markdown. Preserve headings and bullet points. Do not add commentary.',
+                },
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: 'Read and transcribe all text from this image into clean Markdown.' },
+                    { type: 'image_url', image_url: { url: dataUrl } },
+                  ],
+                },
+              ],
+            }),
+          });
 
-        if (res.ok) {
-          const data = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          extracted = data.choices?.[0]?.message?.content?.trim() || '';
-          if (extracted) break;
-        } else {
-          lastErr = `Endpoint returned HTTP ${res.status}. Make sure the admin-configured model supports vision/images.`;
-          if (res.status !== 404 && res.status !== 405) break;
+          if (res.ok) {
+            const data = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            extracted = data.choices?.[0]?.message?.content?.trim() || '';
+            if (extracted) {
+              stopEndpointLoop = true;
+              break;
+            }
+          } else {
+            const detail = await res.text().catch(() => '');
+            lastErr = `Endpoint returned HTTP ${res.status}. Make sure the admin-configured model supports vision/images.`;
+            if (isKeyFailoverError(res.status, detail) && k < apiKeys.length - 1) {
+              continue;
+            }
+            if (res.status !== 404 && res.status !== 405) {
+              stopEndpointLoop = true;
+            }
+            break;
+          }
         }
+        if (stopEndpointLoop || extracted) break;
       }
 
       if (!extracted) {

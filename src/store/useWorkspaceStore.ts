@@ -51,6 +51,8 @@ interface WorkspaceState {
   editorMode: 'write' | 'split' | 'read';
   darkMode: boolean;
   aiMessages: AiChatMessage[];
+  aiChatSummary: string;
+  aiCompactedCount: number;
   aiScope: 'note' | 'meetings' | 'all';
   enhanceDraft: EnhanceBlock[] | null;
   proposals: ActionProposal[];
@@ -112,7 +114,8 @@ interface WorkspaceState {
 
   pushAiMessage: (msg: AiChatMessage) => void;
   updateLastAiMessage: (updater: (prev: AiChatMessage) => AiChatMessage) => void;
-  clearAiMessages: () => void;
+  setAiCompactedCount: (count: number) => void;
+  clearAiMessages: () => Promise<void>;
   setEnhanceDraft: (draft: EnhanceBlock[] | null) => void;
   addProposals: (proposals: ActionProposal[]) => void;
   approveProposal: (id: string) => Promise<void>;
@@ -161,6 +164,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   editorMode: 'write',
   darkMode: false,
   aiMessages: [],
+  aiChatSummary: '',
+  aiCompactedCount: 0,
   aiScope: 'note',
   enhanceDraft: null,
   proposals: [],
@@ -208,6 +213,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         recipes: data.recipes || [],
         proposals: data.proposals || [],
         calendarEvents: data.calendarEvents || [],
+        aiMessages: Array.isArray(data.aiMessages) ? data.aiMessages : [],
+        aiChatSummary: typeof data.aiChatSummary === 'string' ? data.aiChatSummary : '',
+        aiCompactedCount: Number(data.aiCompactedCount || 0),
         activeNoteId: validActive,
         darkMode,
         isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
@@ -246,6 +254,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             ? state.activeNoteId
             : mergedNotes.find((n) => !n.archived)?.id ?? null;
 
+        const isStreamingAi = state.aiMessages.some((m) => m.streaming);
         return {
           dbConnected: true,
           user: data.user || state.user,
@@ -255,6 +264,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           recipes: data.recipes || [],
           proposals: data.proposals || [],
           calendarEvents: data.calendarEvents || [],
+          aiMessages:
+            !isStreamingAi && Array.isArray(data.aiMessages)
+              ? data.aiMessages
+              : state.aiMessages,
+          aiChatSummary:
+            typeof data.aiChatSummary === 'string'
+              ? data.aiChatSummary
+              : state.aiChatSummary,
+          aiCompactedCount:
+            typeof data.aiCompactedCount === 'number'
+              ? data.aiCompactedCount
+              : state.aiCompactedCount,
           activeNoteId: validActive,
         };
       });
@@ -688,7 +709,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
       const data = await res.json();
       if (!res.ok) return { ok: false, error: data.error || 'Registration failed.' };
-      set({ activeNoteId: null, aiMessages: [] });
+      set({ activeNoteId: null, aiMessages: [], aiChatSummary: '', aiCompactedCount: 0 });
       await get().hydrate();
       return { ok: true };
     } catch {
@@ -715,7 +736,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   authLogout: async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    set({ activeNoteId: null, aiMessages: [] });
+    set({ activeNoteId: null, aiMessages: [], aiChatSummary: '', aiCompactedCount: 0 });
     await get().hydrate();
   },
 
@@ -727,7 +748,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       copy[copy.length - 1] = updater(copy[copy.length - 1]);
       return { aiMessages: copy };
     }),
-  clearAiMessages: () => set({ aiMessages: [] }),
+  setAiCompactedCount: (count) => set({ aiCompactedCount: count }),
+  clearAiMessages: async () => {
+    set({ aiMessages: [], aiChatSummary: '', aiCompactedCount: 0 });
+    await fetch('/api/ai/chat', {
+      method: 'DELETE',
+      headers: { 'x-folio-client-id': FOLIO_CLIENT_ID },
+    }).catch(() => {});
+  },
   setEnhanceDraft: (enhanceDraft) => set({ enhanceDraft }),
   addProposals: (newItems) => set((s) => ({ proposals: [...newItems, ...s.proposals] })),
 
@@ -765,6 +793,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         view: 'all',
         activeTag: null,
         aiMessages: [],
+        aiChatSummary: '',
+        aiCompactedCount: 0,
         enhanceDraft: null,
       });
       return true;

@@ -1,6 +1,7 @@
 import { requireAdminUser } from '@/lib/auth';
 import { NextResponse } from 'next/server';
 import { AiConfig } from '@/lib/types';
+import { getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
 
 function deriveModelsUrls(endpointUrl: string): string[] {
   const clean = endpointUrl.trim().replace(/\/+$/, '');
@@ -76,42 +77,48 @@ export async function POST(req: Request) {
       );
     }
 
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (aiConfig.apiKey?.trim()) {
-      headers.Authorization = `Bearer ${aiConfig.apiKey.trim()}`;
-    }
-
+    const apiKeys = getCandidateApiKeys(aiConfig);
     let lastError = 'No models endpoint responded.';
 
     for (const url of candidates) {
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 12000);
-        const res = await fetch(url, {
-          method: 'GET',
-          headers,
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
-
-        if (!res.ok) {
-          lastError = `${url} returned HTTP ${res.status}`;
-          continue;
+      for (let k = 0; k < apiKeys.length; k++) {
+        const key = apiKeys[k];
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (key) {
+          headers.Authorization = `Bearer ${key}`;
         }
-
-        const data = await res.json();
-        const models = extractModelIds(data);
-        if (models.length > 0) {
-          return NextResponse.json({
-            ok: true,
-            models,
-            source: url,
-            message: `Found ${models.length} model${models.length === 1 ? '' : 's'}`,
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 12000);
+          const res = await fetch(url, {
+            method: 'GET',
+            headers,
+            signal: controller.signal,
           });
+          clearTimeout(timeout);
+
+          if (!res.ok) {
+            lastError = `${url} returned HTTP ${res.status}`;
+            if (isKeyFailoverError(res.status) && k < apiKeys.length - 1) continue;
+            break;
+          }
+
+          const data = await res.json();
+          const models = extractModelIds(data);
+          if (models.length > 0) {
+            return NextResponse.json({
+              ok: true,
+              models,
+              source: url,
+              message: `Found ${models.length} model${models.length === 1 ? '' : 's'}`,
+            });
+          }
+          lastError = `Connected to ${url}, but no models were listed.`;
+          break;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : 'Network error';
+          break;
         }
-        lastError = `Connected to ${url}, but no models were listed.`;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : 'Network error';
       }
     }
 

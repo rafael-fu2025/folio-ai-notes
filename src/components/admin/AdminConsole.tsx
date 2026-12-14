@@ -914,7 +914,7 @@ export function AdminConsole() {
                     </div>
 
                     <div>
-                      <label className="block font-semibold mb-1">API Key (optional for local)</label>
+                      <label className="block font-semibold mb-1">Primary API Key (optional for local)</label>
                       <input
                         type="password"
                         value={draft.apiKey}
@@ -923,6 +923,74 @@ export function AdminConsole() {
                         className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
                       />
                     </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-paper-200 dark:border-ink-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />
+                        <span className="font-semibold">Backup API Keys (Auto-Failover)</span>
+                        {(draft.apiKeys?.length ?? 0) > 0 && (
+                          <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20">
+                            {draft.apiKeys!.length} backup{draft.apiKeys!.length === 1 ? '' : 's'}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            apiKeys: [...(prev.apiKeys || []), ''],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 r-tag px-2 py-1 text-[11px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-700 dark:text-paper-200"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Backup Key</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-ink-500">
+                      If the primary key hits a quota, billing, or rate limit (HTTP 429 / 401 / 402 / 403), Folio automatically switches to the next saved key in order.
+                    </p>
+                    {(draft.apiKeys || []).length > 0 && (
+                      <div className="space-y-2">
+                        {(draft.apiKeys || []).map((bKey, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span className="shrink-0 w-14 text-[10px] font-mono text-ink-500">
+                              Key #{idx + 2}
+                            </span>
+                            <input
+                              type="password"
+                              value={bKey}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDraft((prev) => {
+                                  const next = [...(prev.apiKeys || [])];
+                                  next[idx] = val;
+                                  return { ...prev, apiKeys: next };
+                                });
+                              }}
+                              placeholder={`Backup API key #${idx + 2} (sk-...)`}
+                              className="flex-1 h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  apiKeys: (prev.apiKeys || []).filter((_, i) => i !== idx),
+                                }))
+                              }
+                              aria-label={`Remove backup key #${idx + 2}`}
+                              className="h-9 w-9 shrink-0 inline-flex items-center justify-center r-control border border-paper-300 dark:border-ink-700 text-ink-500 hover:text-red-600 hover:border-red-300 dark:hover:border-red-800 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

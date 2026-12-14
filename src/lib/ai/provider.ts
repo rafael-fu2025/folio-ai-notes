@@ -12,6 +12,31 @@ export interface ChatTurn {
   content: string;
 }
 
+export function getCandidateApiKeys(config?: AiConfig | null): string[] {
+  const keys: string[] = [];
+  const primary = (config?.apiKey || '').trim();
+  if (primary) keys.push(primary);
+  if (Array.isArray(config?.apiKeys)) {
+    for (const k of config.apiKeys) {
+      const clean = typeof k === 'string' ? k.trim() : '';
+      if (clean && !keys.includes(clean)) {
+        keys.push(clean);
+      }
+    }
+  }
+  return keys.length > 0 ? keys : [''];
+}
+
+export function isKeyFailoverError(status: number, detail?: string): boolean {
+  if (status === 429 || status === 402 || status === 401 || status === 403) {
+    return true;
+  }
+  if (!detail) return false;
+  return /quota|rate[ _-]?limit|insufficient_quota|exceeded|billing|credits|too many requests|invalid[_ ]api[_ ]key|resource_exhausted/i.test(
+    detail
+  );
+}
+
 export function deriveChatCompletionsUrls(endpointUrl: string): string[] {
   const clean = endpointUrl.trim().replace(/\/+$/, '');
   if (!clean) return [];
@@ -76,11 +101,16 @@ function buildMessages(
   userPrompt: string,
   contextText: string,
   systemOverride?: string,
-  history?: ChatTurn[]
+  history?: ChatTurn[],
+  conversationSummary?: string
 ): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
-  const systemContent =
+  const baseSystem =
     systemOverride ||
     `${config.systemPrompt || 'You are Folio, a grounded note-taking assistant.'}\nStyle: ${config.tone || 'concise'}. Cite sources inline with [1], [2] when context is provided.`;
+
+  const systemContent = conversationSummary?.trim()
+    ? `${baseSystem}\n\nEarlier conversation memory (compacted summary of prior turns):\n${conversationSummary.trim().slice(0, 4000)}`
+    : baseSystem;
 
   const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
     { role: 'system', content: systemContent },
@@ -115,7 +145,8 @@ export async function requestOpenAICompatible(
   userPrompt: string,
   contextText: string,
   systemOverride?: string,
-  history?: ChatTurn[]
+  history?: ChatTurn[],
+  conversationSummary?: string
 ): Promise<CompletionResult> {
   const endpoint = (config?.endpointUrl || '').trim();
   const candidates = deriveChatCompletionsUrls(endpoint);
@@ -123,21 +154,22 @@ export async function requestOpenAICompatible(
     return {
       ok: false,
       status: 400,
-      error: 'No AI endpoint URL configured. Open Settings -> AI to set a custom or local endpoint URL.',
+      error: 'No AI endpoint URL configured. Open Admin -> AI Configuration to set an endpoint URL.',
     };
   }
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (config.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
-  }
-
+  const apiKeys = getCandidateApiKeys(config);
   const payload = JSON.stringify({
     model: config.model?.trim() || 'llama3.2',
     temperature: Number.isFinite(config.temperature) ? config.temperature : 0.3,
-    messages: buildMessages(config, userPrompt, contextText, systemOverride, history),
+    messages: buildMessages(
+      config,
+      userPrompt,
+      contextText,
+      systemOverride,
+      history,
+      conversationSummary
+    ),
   });
 
   let lastError: CompletionResult = {
@@ -148,66 +180,127 @@ export async function requestOpenAICompatible(
 
   for (let i = 0; i < candidates.length; i++) {
     const url = candidates[i];
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 45000);
+    let tryNextUrl = false;
 
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: payload,
-      });
+    for (let k = 0; k < apiKeys.length; k++) {
+      const key = apiKeys[k];
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (key) {
+        headers.Authorization = `Bearer ${key}`;
+      }
 
-      clearTimeout(timeout);
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 45000);
 
-      if (!response.ok) {
-        let detail = '';
-        try {
-          const errBody = await response.text();
-          detail = errBody.slice(0, 200);
-        } catch {
-          // ignore body read errors
+        const response = await fetch(url, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: payload,
+        });
+
+        clearTimeout(timeout);
+
+        if (!response.ok) {
+          let detail = '';
+          try {
+            const errBody = await response.text();
+            detail = errBody.slice(0, 200);
+          } catch {
+            // ignore body read errors
+          }
+          lastError = {
+            ok: false,
+            status: response.status,
+            error: `Endpoint returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+          };
+          if (isKeyFailoverError(response.status, detail) && k < apiKeys.length - 1) {
+            continue;
+          }
+          if ((response.status === 404 || response.status === 405) && i < candidates.length - 1) {
+            tryNextUrl = true;
+            break;
+          }
+          if (apiKeys.length > 1 && isKeyFailoverError(response.status, detail)) {
+            return {
+              ...lastError,
+              error: `All ${apiKeys.length} configured API keys hit quota/auth limits (last: HTTP ${response.status}${detail ? `: ${detail}` : ''}).`,
+            };
+          }
+          return lastError;
         }
+
+        const data = (await response.json()) as {
+          choices?: Array<{ message?: { content?: string }; text?: string }>;
+          message?: { content?: string };
+        };
+        const content =
+          data.choices?.[0]?.message?.content?.trim() ||
+          data.choices?.[0]?.text?.trim() ||
+          data.message?.content?.trim();
+
+        if (!content) {
+          return {
+            ok: false,
+            status: 502,
+            error: 'The AI endpoint returned an empty completion.',
+          };
+        }
+        return { ok: true, text: content };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error';
         lastError = {
           ok: false,
-          status: response.status,
-          error: `Endpoint returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
-        };
-        if ((response.status === 404 || response.status === 405) && i < candidates.length - 1) {
-          continue;
-        }
-        return lastError;
-      }
-
-      const data = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string }; text?: string }>;
-        message?: { content?: string };
-      };
-      const content =
-        data.choices?.[0]?.message?.content?.trim() ||
-        data.choices?.[0]?.text?.trim() ||
-        data.message?.content?.trim();
-
-      if (!content) {
-        return {
-          ok: false,
           status: 502,
-          error: 'The AI endpoint returned an empty completion.',
+          error: `Could not reach ${url} (${msg}). Verify your AI server is running or check Settings.`,
         };
+        break;
       }
-      return { ok: true, text: content };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Network error';
-      lastError = {
-        ok: false,
-        status: 502,
-        error: `Could not reach ${url} (${msg}). Verify your AI server is running or check Settings.`,
-      };
     }
+
+    if (tryNextUrl) continue;
   }
 
   return lastError;
+}
+
+export async function compactChatHistory(
+  config: AiConfig,
+  existingSummary: string,
+  olderTurns: ChatTurn[]
+): Promise<string | null> {
+  if (olderTurns.length === 0) return existingSummary || null;
+
+  const transcript = olderTurns
+    .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.content.slice(0, 1500)}`)
+    .join('\n\n');
+
+  const prompt = existingSummary?.trim()
+    ? `Update the running conversation memory by folding in the newer turns below. Keep key facts, decisions, preferences, and referenced note topics concise (under 220 words).
+
+Existing memory:
+${existingSummary.trim()}
+
+Newer turns to fold in:
+${transcript}`
+    : `Summarize the conversation turns below into a concise memory block (under 220 words) capturing key facts, user goals, decisions, and referenced note topics.
+
+Conversation turns:
+${transcript}`;
+
+  const res = await requestOpenAICompatible(
+    { ...config, temperature: 0.2 },
+    prompt,
+    '',
+    'You are a concise conversation memory compressor. Output only bullet points or compact prose capturing facts, decisions, and context without preamble.'
+  );
+  if (res.ok && res.text) {
+    return res.text.trim().slice(0, 4000);
+  }
+  return null;
 }
 
 export interface StreamOpenResult {
@@ -222,7 +315,8 @@ export async function openOpenAICompatibleStream(
   userPrompt: string,
   contextText: string,
   systemOverride?: string,
-  history?: ChatTurn[]
+  history?: ChatTurn[],
+  conversationSummary?: string
 ): Promise<StreamOpenResult> {
   const endpoint = (config?.endpointUrl || '').trim();
   const candidates = deriveChatCompletionsUrls(endpoint);
@@ -230,23 +324,23 @@ export async function openOpenAICompatibleStream(
     return {
       ok: false,
       status: 400,
-      error: 'No AI endpoint URL configured. Open Settings -> AI to connect an endpoint.',
+      error: 'No AI endpoint URL configured. Open Admin -> AI Configuration to connect an endpoint.',
     };
   }
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream, application/json',
-  };
-  if (config.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
-  }
-
+  const apiKeys = getCandidateApiKeys(config);
   const payload = JSON.stringify({
     model: config.model?.trim() || 'llama3.2',
     temperature: Number.isFinite(config.temperature) ? config.temperature : 0.3,
     stream: true,
-    messages: buildMessages(config, userPrompt, contextText, systemOverride, history),
+    messages: buildMessages(
+      config,
+      userPrompt,
+      contextText,
+      systemOverride,
+      history,
+      conversationSummary
+    ),
   });
 
   let lastError: StreamOpenResult = {
@@ -257,40 +351,66 @@ export async function openOpenAICompatibleStream(
 
   for (let i = 0; i < candidates.length; i++) {
     const url = candidates[i];
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: payload,
-      });
+    let tryNextUrl = false;
 
-      if (!response.ok) {
-        let detail = '';
-        try {
-          detail = (await response.text()).slice(0, 200);
-        } catch {
-          // ignore
-        }
-        lastError = {
-          ok: false,
-          status: response.status,
-          error: `Endpoint returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
-        };
-        if ((response.status === 404 || response.status === 405) && i < candidates.length - 1) {
-          continue;
-        }
-        return lastError;
+    for (let k = 0; k < apiKeys.length; k++) {
+      const key = apiKeys[k];
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      };
+      if (key) {
+        headers.Authorization = `Bearer ${key}`;
       }
 
-      return { ok: true, response };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Network error';
-      lastError = {
-        ok: false,
-        status: 502,
-        error: `Could not reach ${url} (${msg}).`,
-      };
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: payload,
+        });
+
+        if (!response.ok) {
+          let detail = '';
+          try {
+            detail = (await response.text()).slice(0, 200);
+          } catch {
+            // ignore
+          }
+          lastError = {
+            ok: false,
+            status: response.status,
+            error: `Endpoint returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+          };
+          if (isKeyFailoverError(response.status, detail) && k < apiKeys.length - 1) {
+            continue;
+          }
+          if ((response.status === 404 || response.status === 405) && i < candidates.length - 1) {
+            tryNextUrl = true;
+            break;
+          }
+          if (apiKeys.length > 1 && isKeyFailoverError(response.status, detail)) {
+            return {
+              ...lastError,
+              error: `All ${apiKeys.length} configured API keys hit quota/auth limits (last: HTTP ${response.status}${detail ? `: ${detail}` : ''}).`,
+            };
+          }
+          return lastError;
+        }
+
+        return { ok: true, response };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error';
+        lastError = {
+          ok: false,
+          status: 502,
+          error: `Could not reach ${url} (${msg}).`,
+        };
+        break;
+      }
     }
+
+    if (tryNextUrl) continue;
   }
 
   return lastError;
@@ -303,42 +423,49 @@ export async function generateEmbedding(
   const candidates = deriveEmbeddingsUrls(config?.endpointUrl || '');
   if (candidates.length === 0 || !input.trim()) return null;
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (config.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
-  }
-
+  const apiKeys = getCandidateApiKeys(config);
   const embedModel =
     process.env.FOLIO_EMBEDDING_MODEL ||
     (config.provider === 'local' ? 'nomic-embed-text' : 'text-embedding-3-small');
 
   for (const url of candidates) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(url, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: embedModel,
-          input: input.slice(0, 4000),
-        }),
-      });
-      clearTimeout(timeout);
-      if (!res.ok) continue;
-      const data = (await res.json()) as {
-        data?: Array<{ embedding?: number[] }>;
-        embedding?: number[];
+    for (let k = 0; k < apiKeys.length; k++) {
+      const key = apiKeys[k];
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
       };
-      const vec = data.data?.[0]?.embedding || data.embedding;
-      if (Array.isArray(vec) && vec.length > 0 && typeof vec[0] === 'number') {
-        return vec;
+      if (key) {
+        headers.Authorization = `Bearer ${key}`;
       }
-    } catch {
-      // Embedding model is optional; fall back to PostgreSQL full-text search
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: embedModel,
+            input: input.slice(0, 4000),
+          }),
+        });
+        clearTimeout(timeout);
+        if (!res.ok) {
+          if (isKeyFailoverError(res.status) && k < apiKeys.length - 1) continue;
+          break;
+        }
+        const data = (await res.json()) as {
+          data?: Array<{ embedding?: number[] }>;
+          embedding?: number[];
+        };
+        const vec = data.data?.[0]?.embedding || data.embedding;
+        if (Array.isArray(vec) && vec.length > 0 && typeof vec[0] === 'number') {
+          return vec;
+        }
+      } catch {
+        // Embedding model is optional; fall back to PostgreSQL full-text search
+        break;
+      }
     }
   }
 

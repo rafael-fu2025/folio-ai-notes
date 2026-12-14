@@ -98,6 +98,7 @@ export interface AiConfig {
   endpointUrl: string;
   model: string;
   apiKey: string;
+  apiKeys?: string[];
   temperature: number;
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;
@@ -108,6 +109,7 @@ export const EMPTY_AI_CONFIG: AiConfig = {
   endpointUrl: 'http://localhost:11434/v1/chat/completions',
   model: 'llama3.2',
   apiKey: '',
+  apiKeys: [],
   temperature: 0.3,
   tone: 'concise',
   systemPrompt:

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { appendTranscriptSegments, getAiConfigFromDb } from '@/lib/workspaceRepo';
-import { deriveAudioTranscriptionUrl } from '@/lib/ai/provider';
+import { deriveAudioTranscriptionUrl, getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
 
 function parseTextTranscript(raw: string): Array<{ speaker: string; time: string; text: string }> {
   const lines = raw
@@ -124,26 +124,33 @@ export async function POST(
         );
       }
 
-      const forwardForm = new FormData();
-      forwardForm.append('file', file, file.name);
-      forwardForm.append('model', process.env.FOLIO_WHISPER_MODEL || 'whisper-1');
-
-      const headers: Record<string, string> = {};
-      if (aiConfig.apiKey?.trim()) {
-        headers.Authorization = `Bearer ${aiConfig.apiKey.trim()}`;
+      const apiKeys = getCandidateApiKeys(aiConfig);
+      let res: Response | null = null;
+      let lastDetail = '';
+      for (let k = 0; k < apiKeys.length; k++) {
+        const forwardForm = new FormData();
+        forwardForm.append('file', file, file.name);
+        forwardForm.append('model', process.env.FOLIO_WHISPER_MODEL || 'whisper-1');
+        const headers: Record<string, string> = {};
+        if (apiKeys[k]) {
+          headers.Authorization = `Bearer ${apiKeys[k]}`;
+        }
+        res = await fetch(transcriptionUrl, {
+          method: 'POST',
+          headers,
+          body: forwardForm,
+        });
+        if (res.ok) break;
+        lastDetail = await res.text().catch(() => '');
+        if (!isKeyFailoverError(res.status, lastDetail) || k === apiKeys.length - 1) {
+          break;
+        }
       }
 
-      const res = await fetch(transcriptionUrl, {
-        method: 'POST',
-        headers,
-        body: forwardForm,
-      });
-
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '');
+      if (!res || !res.ok) {
         return NextResponse.json(
           {
-            error: `Audio transcription endpoint (${transcriptionUrl}) returned HTTP ${res.status}${detail ? `: ${detail.slice(0, 180)}` : ''}.`,
+            error: `Audio transcription endpoint (${transcriptionUrl}) returned HTTP ${res?.status ?? 502}${lastDetail ? `: ${lastDetail.slice(0, 180)}` : ''}.`,
           },
           { status: 502 }
         );
