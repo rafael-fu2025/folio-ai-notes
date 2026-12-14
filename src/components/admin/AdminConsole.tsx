@@ -728,7 +728,7 @@ export function AdminConsole() {
   }
 
   return (
-    <div className="min-h-screen bg-paper-50 dark:bg-ink-950 text-ink-900 dark:text-paper-50 flex flex-col">
+    <div className="h-screen overflow-hidden bg-paper-50 dark:bg-ink-950 text-ink-900 dark:text-paper-50 flex flex-col">
       {/* Top Bar */}
       <header className="h-14 px-5 bg-white dark:bg-ink-900 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between shrink-0 sticky top-0 z-20">
         <div className="flex items-center gap-3">
@@ -802,7 +802,7 @@ export function AdminConsole() {
         </aside>
 
         {/* Main Admin Content */}
-        <main className="flex-1 p-5 md:p-8 space-y-6 overflow-y-auto">
+        <main className="flex-1 min-h-0 p-5 md:p-8 pb-16 space-y-6 overflow-y-auto">
           {loadError && (
             <div className="p-3 r-panel border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
               {loadError}
