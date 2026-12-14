@@ -14,6 +14,7 @@ import {
   AiChatMessage,
   AiCitation,
   AiConfig,
+  AiProviderProfile,
   AiRecipe,
   AuthUser,
   CalendarEvent,
@@ -416,38 +417,8 @@ function parseBackupKeys(enc: string | null | undefined): string[] {
   return [];
 }
 
-export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
-  await ensureDatabaseReady();
-  const res = await getPool().query<{
-    provider: string;
-    base_url: string;
-    model: string;
-    api_key_enc: string | null;
-    api_keys_enc: string | null;
-    temperature: number;
-    tone: string;
-    system_prompt: string;
-  }>(
-    `SELECT provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt
-     FROM system_ai_settings WHERE id = 1`
-  );
-  const row = res.rows[0];
-  if (!row) return { ...EMPTY_AI_CONFIG };
-  return {
-    provider: row.provider === 'custom' ? 'custom' : 'local',
-    endpointUrl: row.base_url || '',
-    model: row.model || '',
-    apiKey: decryptSecret(row.api_key_enc),
-    apiKeys: parseBackupKeys(row.api_keys_enc),
-    temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
-    tone: row.tone === 'executive' || row.tone === 'detailed' ? row.tone : 'concise',
-    systemPrompt: row.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
-  };
-}
-
-export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
-  await ensureDatabaseReady();
-  const provider = body.provider === 'custom' ? 'custom' : 'local';
+function normalizeAiConfigFields(body: AiConfig) {
+  const provider: 'local' | 'custom' = body.provider === 'custom' ? 'custom' : 'local';
   const baseUrl = (body.endpointUrl || '').trim();
   const model = (body.model || '').trim();
   const apiKeyPlain = (body.apiKey || '').trim();
@@ -464,13 +435,62 @@ export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
   const apiKeysEncrypted =
     cleanBackupKeys.length > 0 ? encryptSecret(JSON.stringify(cleanBackupKeys)) : null;
   const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.3;
-  const tone =
+  const tone: AiConfig['tone'] =
     body.tone === 'executive' || body.tone === 'detailed' ? body.tone : 'concise';
   const systemPrompt = body.systemPrompt || '';
+  return {
+    provider,
+    baseUrl,
+    model,
+    apiKeyPlain,
+    apiKeyEncrypted,
+    cleanBackupKeys,
+    apiKeysEncrypted,
+    temperature,
+    tone,
+    systemPrompt,
+  };
+}
+
+export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
+  await ensureDatabaseReady();
+  const res = await getPool().query<{
+    provider: string;
+    base_url: string;
+    model: string;
+    api_key_enc: string | null;
+    api_keys_enc: string | null;
+    temperature: number;
+    tone: string;
+    system_prompt: string;
+    active_profile_id: string | null;
+  }>(
+    `SELECT provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+     FROM system_ai_settings WHERE id = 1`
+  );
+  const row = res.rows[0];
+  if (!row) return { ...EMPTY_AI_CONFIG };
+  return {
+    provider: row.provider === 'custom' ? 'custom' : 'local',
+    endpointUrl: row.base_url || '',
+    model: row.model || '',
+    apiKey: decryptSecret(row.api_key_enc),
+    apiKeys: parseBackupKeys(row.api_keys_enc),
+    temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
+    tone: row.tone === 'executive' || row.tone === 'detailed' ? row.tone : 'concise',
+    systemPrompt: row.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
+    activeProfileId: row.active_profile_id ?? null,
+  };
+}
+
+export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
+  await ensureDatabaseReady();
+  const f = normalizeAiConfigFields(body);
+  const activeProfileId = body.activeProfileId ?? null;
 
   await getPool().query(
-    `INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, now())
+    `INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, now())
      ON CONFLICT (id) DO UPDATE SET
        provider = EXCLUDED.provider,
        base_url = EXCLUDED.base_url,
@@ -480,20 +500,224 @@ export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
        temperature = EXCLUDED.temperature,
        tone = EXCLUDED.tone,
        system_prompt = EXCLUDED.system_prompt,
+       active_profile_id = EXCLUDED.active_profile_id,
        updated_at = now()`,
-    [provider, baseUrl, model, apiKeyEncrypted, apiKeysEncrypted, temperature, tone, systemPrompt]
+    [
+      f.provider,
+      f.baseUrl,
+      f.model,
+      f.apiKeyEncrypted,
+      f.apiKeysEncrypted,
+      f.temperature,
+      f.tone,
+      f.systemPrompt,
+      activeProfileId,
+    ]
   );
 
   return {
-    provider,
-    endpointUrl: baseUrl,
-    model,
-    apiKey: apiKeyPlain,
-    apiKeys: cleanBackupKeys,
-    temperature,
-    tone,
-    systemPrompt,
+    provider: f.provider,
+    endpointUrl: f.baseUrl,
+    model: f.model,
+    apiKey: f.apiKeyPlain,
+    apiKeys: f.cleanBackupKeys,
+    temperature: f.temperature,
+    tone: f.tone,
+    systemPrompt: f.systemPrompt,
+    activeProfileId,
   };
+}
+
+export async function listAiProviderProfiles(): Promise<AiProviderProfile[]> {
+  await ensureDatabaseReady();
+  const res = await getPool().query<{
+    id: string;
+    name: string;
+    provider: string;
+    base_url: string;
+    model: string;
+    api_key_enc: string | null;
+    api_keys_enc: string | null;
+    temperature: number;
+    tone: string;
+    system_prompt: string;
+    updated_at: Date;
+  }>(
+    `SELECT id, name, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
+     FROM system_ai_profiles
+     ORDER BY updated_at DESC`
+  );
+
+  return res.rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    provider: r.provider === 'custom' ? 'custom' : 'local',
+    endpointUrl: r.base_url || '',
+    model: r.model || '',
+    apiKey: decryptSecret(r.api_key_enc),
+    apiKeys: parseBackupKeys(r.api_keys_enc),
+    temperature: Number.isFinite(Number(r.temperature)) ? Number(r.temperature) : 0.3,
+    tone: r.tone === 'executive' || r.tone === 'detailed' ? r.tone : 'concise',
+    systemPrompt: r.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
+    updatedAt: new Date(r.updated_at).getTime(),
+  }));
+}
+
+export async function saveAiProviderProfile(input: {
+  id?: string | null;
+  name: string;
+  config: AiConfig;
+  activate?: boolean;
+}): Promise<{ profile: AiProviderProfile; aiConfig?: AiConfig }> {
+  await ensureDatabaseReady();
+  const cleanName = input.name.trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('Provider profile name is required.');
+  }
+  const f = normalizeAiConfigFields(input.config);
+  const pool = getPool();
+
+  let row: { id: string; updated_at: Date };
+  if (input.id) {
+    const upd = await pool.query<{ id: string; updated_at: Date }>(
+      `UPDATE system_ai_profiles
+       SET name = $1, provider = $2, base_url = $3, model = $4, api_key_enc = $5,
+           api_keys_enc = $6, temperature = $7, tone = $8, system_prompt = $9, updated_at = now()
+       WHERE id = $10
+       RETURNING id, updated_at`,
+      [
+        cleanName,
+        f.provider,
+        f.baseUrl,
+        f.model,
+        f.apiKeyEncrypted,
+        f.apiKeysEncrypted,
+        f.temperature,
+        f.tone,
+        f.systemPrompt,
+        input.id,
+      ]
+    );
+    if (!upd.rows[0]) {
+      throw new Error('Saved provider profile not found.');
+    }
+    row = upd.rows[0];
+  } else {
+    const ins = await pool.query<{ id: string; updated_at: Date }>(
+      `INSERT INTO system_ai_profiles (name, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, updated_at`,
+      [
+        cleanName,
+        f.provider,
+        f.baseUrl,
+        f.model,
+        f.apiKeyEncrypted,
+        f.apiKeysEncrypted,
+        f.temperature,
+        f.tone,
+        f.systemPrompt,
+      ]
+    );
+    row = ins.rows[0];
+  }
+
+  const profile: AiProviderProfile = {
+    id: row.id,
+    name: cleanName,
+    provider: f.provider,
+    endpointUrl: f.baseUrl,
+    model: f.model,
+    apiKey: f.apiKeyPlain,
+    apiKeys: f.cleanBackupKeys,
+    temperature: f.temperature,
+    tone: f.tone,
+    systemPrompt: f.systemPrompt,
+    updatedAt: new Date(row.updated_at).getTime(),
+  };
+
+  if (input.activate) {
+    const aiConfig = await saveGlobalAiConfig({
+      ...input.config,
+      activeProfileId: profile.id,
+    });
+    return { profile, aiConfig };
+  }
+
+  return { profile };
+}
+
+export async function activateAiProviderProfile(profileId: string): Promise<AiConfig | null> {
+  await ensureDatabaseReady();
+  const pool = getPool();
+  const res = await pool.query<{
+    id: string;
+    provider: string;
+    base_url: string;
+    model: string;
+    api_key_enc: string | null;
+    api_keys_enc: string | null;
+    temperature: number;
+    tone: string;
+    system_prompt: string;
+  }>(
+    `SELECT id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt
+     FROM system_ai_profiles
+     WHERE id = $1`,
+    [profileId]
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+
+  await pool.query(
+    `INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+     ON CONFLICT (id) DO UPDATE SET
+       provider = EXCLUDED.provider,
+       base_url = EXCLUDED.base_url,
+       model = EXCLUDED.model,
+       api_key_enc = EXCLUDED.api_key_enc,
+       api_keys_enc = EXCLUDED.api_keys_enc,
+       temperature = EXCLUDED.temperature,
+       tone = EXCLUDED.tone,
+       system_prompt = EXCLUDED.system_prompt,
+       active_profile_id = EXCLUDED.active_profile_id,
+       updated_at = now()`,
+    [
+      row.provider,
+      row.base_url,
+      row.model,
+      row.api_key_enc,
+      row.api_keys_enc,
+      row.temperature,
+      row.tone,
+      row.system_prompt,
+      row.id,
+    ]
+  );
+
+  return {
+    provider: row.provider === 'custom' ? 'custom' : 'local',
+    endpointUrl: row.base_url || '',
+    model: row.model || '',
+    apiKey: decryptSecret(row.api_key_enc),
+    apiKeys: parseBackupKeys(row.api_keys_enc),
+    temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
+    tone: row.tone === 'executive' || row.tone === 'detailed' ? row.tone : 'concise',
+    systemPrompt: row.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
+    activeProfileId: row.id,
+  };
+}
+
+export async function deleteAiProviderProfile(profileId: string): Promise<boolean> {
+  await ensureDatabaseReady();
+  const pool = getPool();
+  const res = await pool.query(`DELETE FROM system_ai_profiles WHERE id = $1`, [profileId]);
+  await pool.query(
+    `UPDATE system_ai_settings SET active_profile_id = NULL WHERE id = 1 AND active_profile_id = $1`,
+    [profileId]
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 export async function appendTranscriptSegments(

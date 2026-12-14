@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { normalizeRole, requireAdminUser } from '@/lib/auth';
 import { normalizeTier } from '@/lib/tiers';
-import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { getAiConfigFromDb, listAiProviderProfiles } from '@/lib/workspaceRepo';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,8 +16,9 @@ export async function GET() {
     await ensureDatabaseReady();
     const pool = getPool();
 
-    const [aiConfig, countsRes, usersRes] = await Promise.all([
+    const [aiConfig, aiProfiles, countsRes, usersRes] = await Promise.all([
       getAiConfigFromDb(),
+      listAiProviderProfiles(),
       pool.query<{
         total_users: string;
         total_notes: string;
@@ -60,6 +61,7 @@ export async function GET() {
     return NextResponse.json({
       admin,
       aiConfig,
+      aiProfiles,
       stats: {
         totalUsers: Number(c?.total_users || 0),
         totalNotes: Number(c?.total_notes || 0),

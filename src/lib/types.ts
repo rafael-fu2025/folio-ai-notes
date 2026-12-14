@@ -102,6 +102,21 @@ export interface AiConfig {
   temperature: number;
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;
+  activeProfileId?: string | null;
+}
+
+export interface AiProviderProfile {
+  id: string;
+  name: string;
+  provider: 'custom' | 'local';
+  endpointUrl: string;
+  model: string;
+  apiKey: string;
+  apiKeys: string[];
+  temperature: number;
+  tone: 'concise' | 'executive' | 'detailed';
+  systemPrompt: string;
+  updatedAt: number;
 }
 
 export const EMPTY_AI_CONFIG: AiConfig = {

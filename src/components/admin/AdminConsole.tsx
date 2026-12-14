@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   Activity,
   ArrowLeft,
+  Bookmark,
   CheckCircle2,
   Cpu,
   Database,
@@ -23,7 +24,14 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { AiConfig, AuthUser, EMPTY_AI_CONFIG, UserRole, WorkspaceTier } from '@/lib/types';
+import {
+  AiConfig,
+  AiProviderProfile,
+  AuthUser,
+  EMPTY_AI_CONFIG,
+  UserRole,
+  WorkspaceTier,
+} from '@/lib/types';
 import { CustomSelect, SelectOption } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
@@ -109,6 +117,12 @@ export function AdminConsole() {
   const [savingAi, setSavingAi] = useState(false);
   const [reindexing, setReindexing] = useState(false);
   const [reindexMsg, setReindexMsg] = useState<string | null>(null);
+  const [aiProfiles, setAiProfiles] = useState<AiProviderProfile[]>([]);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(null);
+  const [pendingDeleteProfile, setPendingDeleteProfile] = useState<AiProviderProfile | null>(null);
 
   // User provisioning state
   const [newName, setNewName] = useState('');
@@ -151,6 +165,7 @@ export function AdminConsole() {
       const data = (await res.json()) as {
         admin: AuthUser;
         aiConfig: AiConfig;
+        aiProfiles?: AiProviderProfile[];
         stats: AdminStats;
         users: AdminUserRow[];
       };
@@ -158,6 +173,15 @@ export function AdminConsole() {
       setAdminUser(data.admin);
       setStats(data.stats);
       setUsers(data.users);
+      const profiles = Array.isArray(data.aiProfiles) ? data.aiProfiles : [];
+      setAiProfiles(profiles);
+      if (data.aiConfig?.activeProfileId) {
+        const activeProf = profiles.find((pr) => pr.id === data.aiConfig.activeProfileId);
+        if (activeProf) {
+          setEditingProfileId(activeProf.id);
+          setProfileName(activeProf.name);
+        }
+      }
       setSavedAi(data.aiConfig);
       setDraft(data.aiConfig);
       const cached = loadCachedModels(data.aiConfig.endpointUrl);
@@ -285,12 +309,34 @@ export function AdminConsole() {
       const res = await fetch('/api/admin/ai', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draft),
+        body: JSON.stringify({
+          ...draft,
+          activeProfileId: editingProfileId ?? draft.activeProfileId ?? null,
+        }),
       });
       const data = (await res.json()) as { ok?: boolean; aiConfig?: AiConfig; error?: string };
       if (res.ok && data.aiConfig) {
         setSavedAi(data.aiConfig);
         setDraft(data.aiConfig);
+        // If editing an existing saved profile, keep it synced too
+        if (editingProfileId && profileName.trim()) {
+          const profRes = await fetch('/api/admin/ai/profiles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: editingProfileId,
+              name: profileName.trim(),
+              aiConfig: data.aiConfig,
+              activate: false,
+            }),
+          });
+          const profData = (await profRes.json().catch(() => ({}))) as {
+            profiles?: AiProviderProfile[];
+          };
+          if (profRes.ok && Array.isArray(profData.profiles)) {
+            setAiProfiles(profData.profiles);
+          }
+        }
         showToast('Global AI configuration saved for all accounts.');
       } else {
         showToast(data.error || 'Failed to save global AI settings.');
@@ -299,6 +345,147 @@ export function AdminConsole() {
       showToast('Network error while saving AI settings.');
     } finally {
       setSavingAi(false);
+    }
+  };
+
+  const handleSaveProfile = async (activate = false) => {
+    const inferredName =
+      profileName.trim() ||
+      (draft.model?.trim() ? `${draft.provider === 'local' ? 'Local' : 'Custom'} (${draft.model.trim()})` : '');
+    if (!inferredName) {
+      showToast('Enter a profile name before saving.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const res = await fetch('/api/admin/ai/profiles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: editingProfileId,
+          name: inferredName,
+          aiConfig: draft,
+          activate,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        profile?: AiProviderProfile;
+        aiConfig?: AiConfig;
+        profiles?: AiProviderProfile[];
+        error?: string;
+      };
+      if (res.ok && data.profile) {
+        if (Array.isArray(data.profiles)) setAiProfiles(data.profiles);
+        setEditingProfileId(data.profile.id);
+        setProfileName(data.profile.name);
+        if (data.aiConfig) {
+          setSavedAi(data.aiConfig);
+          setDraft(data.aiConfig);
+        }
+        showToast(
+          activate
+            ? `Saved and switched to "${data.profile.name}".`
+            : `Saved provider profile "${data.profile.name}".`
+        );
+      } else {
+        showToast(data.error || 'Failed to save provider profile.');
+      }
+    } catch {
+      showToast('Network error while saving provider profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleSwitchProfile = async (profile: AiProviderProfile) => {
+    setSwitchingProfileId(profile.id);
+    setTestState(null);
+    setModelsNotice(null);
+    try {
+      const res = await fetch(`/api/admin/ai/profiles/${profile.id}`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        aiConfig?: AiConfig;
+        profiles?: AiProviderProfile[];
+        error?: string;
+      };
+      if (res.ok && data.aiConfig) {
+        setSavedAi(data.aiConfig);
+        setDraft(data.aiConfig);
+        setEditingProfileId(profile.id);
+        setProfileName(profile.name);
+        if (Array.isArray(data.profiles)) setAiProfiles(data.profiles);
+        showToast(`Switched active provider to "${profile.name}".`);
+      } else {
+        showToast(data.error || 'Failed to switch provider.');
+      }
+    } catch {
+      showToast('Network error while switching provider.');
+    } finally {
+      setSwitchingProfileId(null);
+    }
+  };
+
+  const handleLoadProfileIntoEditor = (profile: AiProviderProfile) => {
+    setDraft({
+      provider: profile.provider,
+      endpointUrl: profile.endpointUrl,
+      model: profile.model,
+      apiKey: profile.apiKey,
+      apiKeys: profile.apiKeys || [],
+      temperature: profile.temperature,
+      tone: profile.tone,
+      systemPrompt: profile.systemPrompt,
+      activeProfileId: profile.id,
+    });
+    setEditingProfileId(profile.id);
+    setProfileName(profile.name);
+    setTestState(null);
+    setModelsNotice(null);
+  };
+
+  const handleStartNewProvider = () => {
+    setEditingProfileId(null);
+    setProfileName('');
+    setDraft({
+      ...EMPTY_AI_CONFIG,
+      systemPrompt: draft.systemPrompt || EMPTY_AI_CONFIG.systemPrompt,
+      activeProfileId: null,
+    });
+    setTestState(null);
+    setModelsNotice(null);
+    showToast('Ready to configure a new provider. Your saved providers are untouched.');
+  };
+
+  const handleDeleteProfile = async (profile: AiProviderProfile) => {
+    setPendingDeleteProfile(null);
+    try {
+      const res = await fetch(`/api/admin/ai/profiles/${profile.id}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        profiles?: AiProviderProfile[];
+        error?: string;
+      };
+      if (res.ok) {
+        if (Array.isArray(data.profiles)) setAiProfiles(data.profiles);
+        if (editingProfileId === profile.id) {
+          setEditingProfileId(null);
+          setProfileName('');
+        }
+        if (savedAi.activeProfileId === profile.id) {
+          setSavedAi((prev) => ({ ...prev, activeProfileId: null }));
+        }
+        showToast(`Deleted saved provider "${profile.name}".`);
+      } else {
+        showToast(data.error || 'Failed to delete provider profile.');
+      }
+    } catch {
+      showToast('Network error while deleting provider profile.');
     }
   };
 
@@ -783,10 +970,139 @@ export function AdminConsole() {
                 </p>
               </div>
 
+              <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 text-xs shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bookmark className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />
+                    <span className="font-semibold">Saved Providers</span>
+                    <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300">
+                      {aiProfiles.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleStartNewProvider}
+                    className="inline-flex items-center gap-1 r-tag px-2.5 py-1 text-[11px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-800 dark:text-paper-100"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>New Provider</span>
+                  </button>
+                </div>
+
+                {aiProfiles.length === 0 ? (
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                    No saved providers yet. Give your current configuration a name below and click <strong>Save Profile</strong> so you can switch between providers anytime without losing keys or settings.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {aiProfiles.map((prof) => {
+                      const isActive = savedAi.activeProfileId === prof.id;
+                      const isEditing = editingProfileId === prof.id;
+                      const totalKeys = (prof.apiKey ? 1 : 0) + (prof.apiKeys?.length || 0);
+                      let hostLabel = prof.endpointUrl;
+                      try {
+                        hostLabel = new URL(prof.endpointUrl).host || prof.endpointUrl;
+                      } catch {
+                        // keep raw
+                      }
+                      return (
+                        <div
+                          key={prof.id}
+                          className={`p-3 r-control border flex flex-col justify-between gap-2 transition-colors ${
+                            isActive
+                              ? 'border-accent-600 bg-accent-50/50 dark:bg-accent-900/20'
+                              : isEditing
+                              ? 'border-ink-400 dark:border-ink-600 bg-paper-50 dark:bg-ink-950'
+                              : 'border-paper-200 dark:border-ink-800 bg-paper-50/60 dark:bg-ink-950/60'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-semibold truncate">{prof.name}</span>
+                              {isActive && (
+                                <span className="shrink-0 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-accent-600 text-white">
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[10px] font-mono text-ink-500 dark:text-ink-400 truncate">
+                              {prof.model || 'No model'} · {hostLabel || 'No URL'}
+                              {totalKeys > 0 ? ` · ${totalKeys} key${totalKeys === 1 ? '' : 's'}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-paper-200/70 dark:border-ink-800/70">
+                            <div className="flex items-center gap-1.5">
+                              {!isActive && (
+                                <button
+                                  type="button"
+                                  disabled={switchingProfileId === prof.id}
+                                  onClick={() => void handleSwitchProfile(prof)}
+                                  className="r-tag px-2 py-0.5 text-[10px] font-medium bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1"
+                                >
+                                  {switchingProfileId === prof.id && (
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                  )}
+                                  <span>Switch</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleLoadProfileIntoEditor(prof)}
+                                className="r-tag px-2 py-0.5 text-[10px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-700 dark:text-paper-200"
+                              >
+                                {isEditing ? 'Editing' : 'Load'}
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteProfile(prof)}
+                              aria-label={`Delete saved provider ${prof.name}`}
+                              className="p-1 r-tag text-ink-400 hover:text-red-600 transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <form
                 onSubmit={handleSaveAi}
                 className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-4 text-xs shadow-sm"
               >
+                <div className="flex flex-col sm:flex-row sm:items-end gap-2 pb-3 border-b border-paper-200 dark:border-ink-800">
+                  <div className="flex-1">
+                    <label className="block font-semibold mb-1">
+                      Provider Profile Name{' '}
+                      <span className="font-normal text-ink-400">
+                        ({editingProfileId ? 'updating saved profile' : 'save to switch later without losing settings'})
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      placeholder="e.g. Local Ollama, OpenRouter Luna, OpenAI Primary"
+                      className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-xs focus:outline-none focus:border-accent-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingProfile}
+                    onClick={() => void handleSaveProfile(false)}
+                    className="h-9 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
+                  >
+                    {savingProfile ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Bookmark className="w-3.5 h-3.5" />
+                    )}
+                    <span>{editingProfileId ? 'Update Profile' : 'Save Profile'}</span>
+                  </button>
+                </div>
                 <div>
                   <label className="block font-semibold mb-1.5">AI Provider Mode</label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1338,6 +1654,18 @@ export function AdminConsole() {
         onCancel={() => setPendingDeleteUser(null)}
         onConfirm={() => {
           if (pendingDeleteUser) void handleDeleteUser(pendingDeleteUser);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteProfile)}
+        title="Delete Saved Provider?"
+        description={`Remove "${pendingDeleteProfile?.name ?? ''}" from your saved provider profiles? Your currently active AI configuration will remain intact.`}
+        confirmLabel="Delete Provider"
+        danger
+        onCancel={() => setPendingDeleteProfile(null)}
+        onConfirm={() => {
+          if (pendingDeleteProfile) void handleDeleteProfile(pendingDeleteProfile);
         }}
       />
     </div>

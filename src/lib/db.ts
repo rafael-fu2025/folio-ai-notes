@@ -222,6 +222,22 @@ export async function ensureDatabaseReady(): Promise<void> {
           );
           CREATE INDEX IF NOT EXISTS idx_flashcards_user_review ON flashcards (user_id, next_review_at);
           ALTER TABLE system_ai_settings ADD COLUMN IF NOT EXISTS api_keys_enc TEXT;
+ALTER TABLE system_ai_settings ADD COLUMN IF NOT EXISTS active_profile_id UUID;
+
+CREATE TABLE IF NOT EXISTS system_ai_profiles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'local',
+  base_url TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  api_key_enc TEXT,
+  api_keys_enc TEXT,
+  temperature DOUBLE PRECISION NOT NULL DEFAULT 0.3,
+  tone TEXT NOT NULL DEFAULT 'concise',
+  system_prompt TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
           CREATE TABLE IF NOT EXISTS ai_chat_sessions (
             user_id         UUID PRIMARY KEY,
             summary         TEXT NOT NULL DEFAULT '',
