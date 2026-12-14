@@ -2736,29 +2736,57 @@ export function FolioWorkspace() {
                     )}
                   </div>
                 </div>
-                {transcription.recording && transcription.mode === 'audio' && (
-                  <div className="px-3 py-1.5 border-b border-accent-600/20 bg-accent-50/70 dark:bg-accent-900/30 flex items-center justify-between gap-3 text-[11px]">
-                    <div className="flex items-center gap-2 text-accent-700 dark:text-emerald-300 font-medium">
-                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                      <span>Capturing tab audio ({transcription.elapsedFormatted})</span>
+                {transcription.modelStatus === 'loading' && (
+                  <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-paper-100/80 dark:bg-ink-950/70 flex items-center justify-between gap-3 text-[11px] text-ink-700 dark:text-paper-200">
+                    <div className="flex items-center gap-2">
+                      <Loader2 className="w-3 h-3 animate-spin text-accent-600 dark:text-emerald-400" />
+                      <span>
+                        Loading local Whisper model (cached after first run)
+                        {transcription.modelProgress > 0 ? ` · ${transcription.modelProgress}%` : '...'}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-2 flex-1 max-w-[160px]">
+                    <div className="w-24 h-1.5 rounded-full bg-paper-200 dark:bg-ink-800 overflow-hidden">
+                      <div
+                        className="h-full bg-accent-600 dark:bg-emerald-400 transition-[width] duration-150"
+                        style={{ width: `${Math.max(8, transcription.modelProgress)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {transcription.recording && (
+                  <div className="px-3 py-1.5 border-b border-accent-600/20 bg-accent-50/70 dark:bg-accent-900/30 flex items-center justify-between gap-3 text-[11px]">
+                    <div className="flex items-center gap-2 text-accent-700 dark:text-emerald-300 font-medium min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+                      <span className="truncate">
+                        {transcription.audioSource === 'meeting' ? 'Live tab audio' : 'Live mic'} ({transcription.elapsedFormatted})
+                        {transcription.modelBackend ? ` · Whisper ${transcription.modelBackend.toUpperCase()}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-1 max-w-[180px]">
                       <div className="flex-1 h-1.5 rounded-full bg-paper-200 dark:bg-ink-800 overflow-hidden">
                         <div
                           className="h-full bg-accent-600 dark:bg-emerald-400 transition-[width] duration-100"
                           style={{ width: `${Math.max(4, transcription.audioLevel)}%` }}
                         />
                       </div>
-                      <span className="text-[10px] text-ink-500 tabular-nums">
-                        {transcription.audioLevel > 5 ? 'Live' : 'Quiet'}
+                      <span className="text-[10px] text-ink-500 tabular-nums shrink-0">
+                        {transcription.pendingChunks > 0
+                          ? `Transcribing (${transcription.pendingChunks})`
+                          : transcription.audioLevel > 5
+                          ? 'Voice'
+                          : 'Listening'}
                       </span>
                     </div>
                   </div>
                 )}
-                {transcription.uploading && (
+                {!transcription.recording && (transcription.pendingChunks > 0 || transcription.uploading) && (
                   <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-paper-100/80 dark:bg-ink-950/70 flex items-center gap-2 text-[11px] text-ink-600 dark:text-paper-300">
                     <Loader2 className="w-3 h-3 animate-spin text-accent-600 dark:text-emerald-400" />
-                    <span>Transcribing captured tab audio...</span>
+                    <span>
+                      {transcription.pendingChunks > 0
+                        ? `Finishing final transcript (${transcription.pendingChunks} chunk${transcription.pendingChunks === 1 ? '' : 's'})...`
+                        : 'Saving recording...'}
+                    </span>
                   </div>
                 )}
                 {activeNote.hasAudio && (
