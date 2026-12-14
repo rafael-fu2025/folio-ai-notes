@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { appendTranscriptSegments, getAiConfigFromDb } from '@/lib/workspaceRepo';
-import { deriveAudioTranscriptionUrl, getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
+import { deriveAudioTranscriptionUrl, deriveChatCompletionsUrls, getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
 
 function parseTextTranscript(raw: string): Array<{ speaker: string; time: string; text: string }> {
   const lines = raw
@@ -111,69 +111,187 @@ export async function POST(
         return NextResponse.json({ segments: inserted }, { status: 201 });
       }
 
-      // Audio file: forward to configured OpenAI-compatible /audio/transcriptions endpoint
+      // Audio file: 1) try /audio/transcriptions (Whisper), 2) fall back to multimodal chat/completions input_audio
       const aiConfig = await getAiConfigFromDb();
       const transcriptionUrl = deriveAudioTranscriptionUrl(aiConfig.endpointUrl);
-      if (!transcriptionUrl) {
+      const chatUrls = deriveChatCompletionsUrls(aiConfig.endpointUrl || '');
+      if (!transcriptionUrl && chatUrls.length === 0) {
         return NextResponse.json(
           {
             error:
-              'Configure an OpenAI-compatible AI endpoint in Settings (with /v1/audio/transcriptions support, e.g. OpenAI Whisper or local faster-whisper) to transcribe audio files, or upload a .vtt/.srt/.txt transcript.',
+              'Configure an AI endpoint in Admin -> AI Configuration to transcribe audio, or upload a .vtt/.srt/.txt transcript.',
           },
           { status: 400 }
         );
       }
 
+      const languageHint = String(form.get('language') || '').trim();
       const apiKeys = getCandidateApiKeys(aiConfig);
-      let res: Response | null = null;
-      let lastDetail = '';
-      for (let k = 0; k < apiKeys.length; k++) {
-        const forwardForm = new FormData();
-        forwardForm.append('file', file, file.name);
-        forwardForm.append('model', process.env.FOLIO_WHISPER_MODEL || 'whisper-1');
-        const headers: Record<string, string> = {};
-        if (apiKeys[k]) {
-          headers.Authorization = `Bearer ${apiKeys[k]}`;
+      const defaultSpeaker = speakerOverride || 'Speaker';
+      let segmentsToInsert: Array<{ speaker: string; startMs: number; text: string }> = [];
+      let whisperErr = '';
+
+      if (transcriptionUrl) {
+        let res: Response | null = null;
+        let lastDetail = '';
+        for (let k = 0; k < apiKeys.length; k++) {
+          const forwardForm = new FormData();
+          forwardForm.append('file', file, file.name);
+          forwardForm.append('model', process.env.FOLIO_WHISPER_MODEL || 'whisper-1');
+          if (languageHint) {
+            forwardForm.append('language', languageHint);
+          }
+          const headers: Record<string, string> = {};
+          if (apiKeys[k]) {
+            headers.Authorization = `Bearer ${apiKeys[k]}`;
+          }
+          try {
+            res = await fetch(transcriptionUrl, {
+              method: 'POST',
+              headers,
+              body: forwardForm,
+            });
+            if (res.ok) break;
+            lastDetail = await res.text().catch(() => '');
+            if (!isKeyFailoverError(res.status, lastDetail) || k === apiKeys.length - 1) {
+              break;
+            }
+          } catch (err) {
+            lastDetail = err instanceof Error ? err.message : 'Network error';
+            break;
+          }
         }
-        res = await fetch(transcriptionUrl, {
-          method: 'POST',
-          headers,
-          body: forwardForm,
-        });
-        if (res.ok) break;
-        lastDetail = await res.text().catch(() => '');
-        if (!isKeyFailoverError(res.status, lastDetail) || k === apiKeys.length - 1) {
-          break;
+
+        if (res && res.ok) {
+          const data = (await res.json()) as {
+            text?: string;
+            segments?: Array<{ start?: number; text?: string }>;
+          };
+          segmentsToInsert =
+            Array.isArray(data.segments) && data.segments.length > 0
+              ? data.segments
+                  .filter((s) => s.text?.trim())
+                  .map((s) => ({
+                    speaker: defaultSpeaker,
+                    startMs: Math.round((s.start || 0) * 1000),
+                    text: s.text!.trim(),
+                  }))
+              : data.text?.trim()
+              ? [{ speaker: defaultSpeaker, startMs: 0, text: data.text.trim() }]
+              : [];
+        } else {
+          whisperErr = `HTTP ${res?.status ?? 502}${lastDetail ? `: ${lastDetail.slice(0, 140)}` : ''}`;
         }
       }
 
-      if (!res || !res.ok) {
+      // Fallback: multimodal chat/completions with input_audio (supported by Gemini, GPT-4o-audio, OpenRouter, etc.)
+      if (segmentsToInsert.length === 0 && chatUrls.length > 0) {
+        const audioBuf = Buffer.from(await file.arrayBuffer());
+        const audioBase64 = audioBuf.toString('base64');
+        const ext = file.name.toLowerCase().endsWith('.mp3')
+          ? 'mp3'
+          : file.name.toLowerCase().endsWith('.wav')
+          ? 'wav'
+          : file.type.includes('mp3') || file.type.includes('mpeg')
+          ? 'mp3'
+          : 'wav';
+
+        let multimodalErr = '';
+        for (const chatUrl of chatUrls) {
+          let stopUrlLoop = false;
+          for (let k = 0; k < apiKeys.length; k++) {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (apiKeys[k]) {
+              headers.Authorization = `Bearer ${apiKeys[k]}`;
+            }
+            try {
+              const mmRes = await fetch(chatUrl, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  model: aiConfig.model,
+                  temperature: 0.1,
+                  messages: [
+                    {
+                      role: 'system',
+                      content:
+                        'You are Folio Transcriber. Accurately transcribe all spoken words in the provided audio. Output only the clean transcript text with punctuation. Do not add commentary or headings.',
+                    },
+                    {
+                      role: 'user',
+                      content: [
+                        {
+                          type: 'text',
+                          text: languageHint
+                            ? `Transcribe this audio accurately (primary language: ${languageHint}).`
+                            : 'Transcribe this audio accurately.',
+                        },
+                        {
+                          type: 'input_audio',
+                          input_audio: {
+                            data: audioBase64,
+                            format: ext,
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                }),
+              });
+
+              if (mmRes.ok) {
+                const mmData = (await mmRes.json()) as {
+                  choices?: Array<{ message?: { content?: string } }>;
+                };
+                const rawText = mmData.choices?.[0]?.message?.content?.trim() || '';
+                if (rawText) {
+                  const lines = rawText
+                    .split(/\n+/)
+                    .map((l) => l.trim())
+                    .filter(Boolean);
+                  segmentsToInsert = lines.map((line, idx) => ({
+                    speaker: defaultSpeaker,
+                    startMs: idx * 5000,
+                    text: line,
+                  }));
+                  stopUrlLoop = true;
+                  break;
+                }
+              } else {
+                const detail = await mmRes.text().catch(() => '');
+                multimodalErr = `HTTP ${mmRes.status}${detail ? `: ${detail.slice(0, 140)}` : ''}`;
+                if (isKeyFailoverError(mmRes.status, detail) && k < apiKeys.length - 1) {
+                  continue;
+                }
+                if (mmRes.status !== 404 && mmRes.status !== 405) {
+                  stopUrlLoop = true;
+                }
+                break;
+              }
+            } catch (err) {
+              multimodalErr = err instanceof Error ? err.message : 'Network error';
+              break;
+            }
+          }
+          if (stopUrlLoop || segmentsToInsert.length > 0) break;
+        }
+
+        if (segmentsToInsert.length === 0) {
+          return NextResponse.json(
+            {
+              error: `Audio transcription failed. Whisper endpoint (${whisperErr || 'unavailable'}) and multimodal audio fallback (${multimodalErr || 'unsupported by current model'}) both failed. Switch to a provider that supports Whisper or audio input in Admin -> AI Configuration.`,
+            },
+            { status: 502 }
+          );
+        }
+      } else if (segmentsToInsert.length === 0) {
         return NextResponse.json(
           {
-            error: `Audio transcription endpoint (${transcriptionUrl}) returned HTTP ${res?.status ?? 502}${lastDetail ? `: ${lastDetail.slice(0, 180)}` : ''}.`,
+            error: `Audio transcription endpoint (${transcriptionUrl}) returned ${whisperErr || 'empty text'}.`,
           },
           { status: 502 }
         );
       }
-
-      const data = (await res.json()) as {
-        text?: string;
-        segments?: Array<{ start?: number; text?: string }>;
-      };
-
-      const defaultSpeaker = speakerOverride || 'Speaker';
-      const segmentsToInsert =
-        Array.isArray(data.segments) && data.segments.length > 0
-          ? data.segments
-              .filter((s) => s.text?.trim())
-              .map((s) => ({
-                speaker: defaultSpeaker,
-                startMs: Math.round((s.start || 0) * 1000),
-                text: s.text!.trim(),
-              }))
-          : data.text?.trim()
-          ? [{ speaker: defaultSpeaker, startMs: 0, text: data.text.trim() }]
-          : [];
 
       if (!segmentsToInsert.length) {
         return NextResponse.json({ error: 'Transcription endpoint returned empty text.' }, { status: 502 });

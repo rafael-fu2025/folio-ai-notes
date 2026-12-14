@@ -51,6 +51,79 @@ function cleanFillerWords(input: string): string {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
+function encodeWav16BitMono(samples: Float32Array, sampleRate: number): Blob {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+async function convertBlobToWav16k(blob: Blob): Promise<{ blob: Blob; filename: string }> {
+  try {
+    const arrayBuffer = await blob.arrayBuffer();
+    const decodeCtx = new AudioContext();
+    let decoded: AudioBuffer;
+    try {
+      decoded = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+    } finally {
+      await decodeCtx.close().catch(() => {});
+    }
+
+    const targetRate = 16000;
+    const frameCount = Math.max(1, Math.ceil(decoded.duration * targetRate));
+    const offline = new OfflineAudioContext(1, frameCount, targetRate);
+    const src = offline.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offline.destination);
+    src.start(0);
+    const rendered = await offline.startRendering();
+    const mono = rendered.getChannelData(0);
+    return { blob: encodeWav16BitMono(mono, targetRate), filename: 'meeting.wav' };
+  } catch {
+    return { blob, filename: 'meeting.webm' };
+  }
+}
+
+function pickSupportedAudioMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ];
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m));
+}
+
 interface Options {
   noteId: string | null;
   speakerLabel?: string;
@@ -74,6 +147,7 @@ export function useLiveTranscription({
   const [noiseCleanup, setNoiseCleanup] = useState<boolean>(true);
   const [interimText, setInterimText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [audioLevel, setAudioLevel] = useState(0);
   const [uploading, setUploading] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -84,6 +158,7 @@ export function useLiveTranscription({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamsRef = useRef<MediaStream[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const meterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const startedAtRef = useRef<number>(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -114,6 +189,11 @@ export function useLiveTranscription({
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (meterTimerRef.current) {
+      clearInterval(meterTimerRef.current);
+      meterTimerRef.current = null;
+    }
+    setAudioLevel(0);
   }, []);
 
   const clearRestartTimer = useCallback(() => {
@@ -174,7 +254,7 @@ export function useLiveTranscription({
   );
 
   const transcribeMeetingBlob = useCallback(
-    async (targetNoteId: string, blob: Blob, durationMs: number) => {
+    async (targetNoteId: string, rawBlob: Blob, durationMs: number) => {
       setUploading(true);
       try {
         const autoDeleteRaw =
@@ -182,9 +262,11 @@ export function useLiveTranscription({
             ? window.localStorage.getItem('folio:auto-delete-audio') !== 'false'
             : true;
 
-        if (!autoDeleteRaw) {
+        const { blob: preparedBlob, filename } = await convertBlobToWav16k(rawBlob);
+
+        const saveAudioToNote = async () => {
           const audioForm = new FormData();
-          audioForm.append('audio', blob, 'meeting.webm');
+          audioForm.append('audio', rawBlob, 'meeting.webm');
           audioForm.append('durationMs', String(durationMs));
           const audioRes = await fetch(`/api/notes/${targetNoteId}/audio`, {
             method: 'POST',
@@ -192,29 +274,48 @@ export function useLiveTranscription({
           });
           if (audioRes.ok) {
             onAudioSaved?.(targetNoteId);
+            return true;
           }
-        }
+          return false;
+        };
 
         const form = new FormData();
-        form.append('file', blob, 'meeting.webm');
+        form.append('file', preparedBlob, filename);
         form.append('speaker', speakerRef.current || 'Meeting');
+        if (languageRef.current) {
+          form.append('language', languageRef.current.split('-')[0]);
+        }
+
         const res = await fetch(`/api/notes/${targetNoteId}/transcript`, {
           method: 'POST',
           body: form,
         });
-        const data = (await res.json()) as { segments?: TranscriptSegment[]; error?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          segments?: TranscriptSegment[];
+          error?: string;
+        };
+
         if (!res.ok) {
+          // Preserve the recorded audio on the note so the meeting isn't lost
+          const saved = await saveAudioToNote();
           onToast(
             data.error ||
-              'Could not transcribe meeting audio. Ask your admin to configure an audio-capable AI endpoint.'
+              (saved
+                ? 'Saved tab audio, but transcription failed. Check your AI provider supports audio in Admin.'
+                : 'Could not transcribe meeting audio. Ask your admin to configure an audio-capable AI endpoint.')
           );
         } else if (data.segments?.length) {
+          if (!autoDeleteRaw) {
+            await saveAudioToNote();
+          }
           onSegmentsSaved(targetNoteId, data.segments);
           onToast(
             autoDeleteRaw
-              ? `Transcribed ${data.segments.length} segment(s) and cleared raw audio.`
+              ? `Transcribed ${data.segments.length} segment(s) from tab audio.`
               : `Saved audio and transcribed ${data.segments.length} segment(s).`
           );
+        } else {
+          onToast('No speech was detected in the captured tab audio.');
         }
       } catch {
         onToast('Could not reach transcription endpoint.');
@@ -366,26 +467,62 @@ export function useLiveTranscription({
       setAudioSource(chosenSource);
       startedAtRef.current = Date.now();
       setElapsedSec(0);
+      setAudioLevel(0);
       consecutiveErrorsRef.current = 0;
       latestInterimRef.current = '';
       setInterimText('');
       shouldKeepRecordingRef.current = true;
 
       if (chosenSource === 'meeting') {
+        if (
+          typeof navigator === 'undefined' ||
+          !navigator.mediaDevices ||
+          typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+        ) {
+          shouldKeepRecordingRef.current = false;
+          onToast(
+            'Tab audio capture requires localhost or HTTPS. Open Folio at http://localhost:3000 to record a browser tab.'
+          );
+          return;
+        }
+
         try {
           const displayStream = await navigator.mediaDevices.getDisplayMedia({
-            audio: true,
-            video: true,
-          });
+            video: { frameRate: 1 },
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+              suppressLocalAudioPlayback: false,
+            } as MediaTrackConstraints,
+            systemAudio: 'include',
+            selfBrowserSurface: 'exclude',
+          } as DisplayMediaStreamOptions);
           streamsRef.current.push(displayStream);
 
+          const tabAudioTracks = displayStream.getAudioTracks();
+          if (tabAudioTracks.length === 0) {
+            shouldKeepRecordingRef.current = false;
+            cleanupStreams();
+            onToast(
+              'No tab audio was shared. Pick a Browser Tab and enable "Also share tab audio" (or Share System Audio).'
+            );
+            return;
+          }
+
           const audioCtx = new AudioContext();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+          }
           audioCtxRef.current = audioCtx;
           const dest = audioCtx.createMediaStreamDestination();
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
 
-          if (displayStream.getAudioTracks().length > 0) {
-            audioCtx.createMediaStreamSource(displayStream).connect(dest);
-          }
+          const tabAudioOnly = new MediaStream(tabAudioTracks);
+          const tabSource = audioCtx.createMediaStreamSource(tabAudioOnly);
+          tabSource.connect(dest);
+          tabSource.connect(analyser);
 
           try {
             const micStream = await navigator.mediaDevices.getUserMedia({
@@ -398,12 +535,18 @@ export function useLiveTranscription({
                 : true,
             });
             streamsRef.current.push(micStream);
-            audioCtx.createMediaStreamSource(micStream).connect(dest);
+            const micSource = audioCtx.createMediaStreamSource(micStream);
+            micSource.connect(dest);
+            micSource.connect(analyser);
           } catch {
             // Mic optional when capturing tab audio
           }
 
-          const recorder = new MediaRecorder(dest.stream);
+          const preferredMime = pickSupportedAudioMimeType();
+          const recorder = preferredMime
+            ? new MediaRecorder(dest.stream, { mimeType: preferredMime })
+            : new MediaRecorder(dest.stream);
+
           chunksRef.current = [];
           recorder.ondataavailable = (ev) => {
             if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -411,15 +554,32 @@ export function useLiveTranscription({
           recorder.onstop = () => {
             const durationMs = Math.max(0, Date.now() - startedAtRef.current);
             cleanupStreams();
-            const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+            const blob = new Blob(chunksRef.current, {
+              type: recorder.mimeType || preferredMime || 'audio/webm',
+            });
             if (blob.size > 0) {
               void transcribeMeetingBlob(targetNoteId, blob, durationMs);
+            } else {
+              onToast('Captured tab audio was empty. Make sure the tab is unmuted and playing audio.');
             }
           };
 
-          displayStream.getVideoTracks()[0]?.addEventListener('ended', () => {
+          const handleTrackEnded = () => {
             if (shouldKeepRecordingRef.current) stop();
-          });
+          };
+          displayStream.getVideoTracks()[0]?.addEventListener('ended', handleTrackEnded);
+          tabAudioTracks[0]?.addEventListener('ended', handleTrackEnded);
+
+          const freqData = new Uint8Array(analyser.frequencyBinCount);
+          meterTimerRef.current = setInterval(() => {
+            analyser.getByteTimeDomainData(freqData);
+            let peak = 0;
+            for (let i = 0; i < freqData.length; i++) {
+              const v = Math.abs(freqData[i] - 128) / 128;
+              if (v > peak) peak = v;
+            }
+            setAudioLevel(Math.min(100, Math.round(peak * 220)));
+          }, 150);
 
           mediaRecorderRef.current = recorder;
           recorder.start(1000);
@@ -428,11 +588,18 @@ export function useLiveTranscription({
           timerRef.current = setInterval(() => {
             setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
           }, 1000);
-          onToast('Quietly capturing meeting tab audio — click Stop when finished to transcribe.');
-        } catch {
+          onToast('Recording tab audio — click Stop when finished to transcribe.');
+        } catch (err) {
           shouldKeepRecordingRef.current = false;
           cleanupStreams();
-          onToast('Screen/tab audio permission was cancelled or unavailable.');
+          const name = err instanceof Error ? err.name : '';
+          if (name === 'NotAllowedError') {
+            onToast('Tab capture was cancelled. Pick a browser tab and enable "Also share tab audio".');
+          } else {
+            onToast(
+              `Could not start tab audio capture${err instanceof Error ? `: ${err.message}` : '.'}`
+            );
+          }
         }
         return;
       }
@@ -514,6 +681,7 @@ export function useLiveTranscription({
     setNoiseCleanup,
     interimText,
     elapsedSec,
+    audioLevel,
     uploading,
     start,
     stop,
