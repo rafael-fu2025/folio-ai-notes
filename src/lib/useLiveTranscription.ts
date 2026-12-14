@@ -21,6 +21,10 @@ interface SpeechRecognitionLike {
   onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
   onerror: ((ev: { error?: string }) => void) | null;
   onend: (() => void) | null;
+  onaudiostart?: (() => void) | null;
+  onsoundstart?: (() => void) | null;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   start: () => void;
   stop: () => void;
   abort?: () => void;
@@ -151,7 +155,13 @@ export function useLiveTranscription({
   const [uploading, setUploading] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechCtorRef = useRef<SpeechRecognitionCtor | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const watchdogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastActivityAtRef = useRef<number>(0);
+  const sessionSpawnedAtRef = useRef<number>(0);
+  const lastFinalAtRef = useRef<number>(0);
+  const audioStartedRef = useRef<boolean>(false);
   const consecutiveErrorsRef = useRef<number>(0);
   const latestInterimRef = useRef<string>('');
   const lastSavedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
@@ -200,6 +210,39 @@ export function useLiveTranscription({
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
+    }
+  }, []);
+
+  const clearWatchdog = useCallback(() => {
+    if (watchdogTimerRef.current) {
+      clearInterval(watchdogTimerRef.current);
+      watchdogTimerRef.current = null;
+    }
+  }, []);
+
+  const teardownRecognition = useCallback(() => {
+    const rec = recognitionRef.current;
+    if (!rec) return;
+    recognitionRef.current = null;
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    rec.onaudiostart = null;
+    rec.onsoundstart = null;
+    rec.onspeechstart = null;
+    rec.onspeechend = null;
+    try {
+      if (typeof rec.abort === 'function') {
+        rec.abort();
+      } else {
+        rec.stop();
+      }
+    } catch {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
     }
   }, []);
 
@@ -331,7 +374,9 @@ export function useLiveTranscription({
     const pendingInterim = latestInterimRef.current.trim();
 
     shouldKeepRecordingRef.current = false;
+    speechCtorRef.current = null;
     clearRestartTimer();
+    clearWatchdog();
     stopTimer();
     setRecording(false);
     setInterimText('');
@@ -342,18 +387,7 @@ export function useLiveTranscription({
       void persistSegment(targetNoteId, pendingInterim, startMs);
     }
 
-    if (recognitionRef.current) {
-      const rec = recognitionRef.current;
-      recognitionRef.current = null;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        rec.stop();
-      } catch {
-        // ignore
-      }
-    }
+    teardownRecognition();
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       try {
@@ -366,25 +400,55 @@ export function useLiveTranscription({
       cleanupStreams();
     }
     setMode(null);
-  }, [cleanupStreams, clearRestartTimer, persistSegment, stopTimer]);
+  }, [cleanupStreams, clearRestartTimer, clearWatchdog, persistSegment, stopTimer, teardownRecognition]);
 
   const spawnSpeechRecognition = useCallback(
     (SpeechCtor: SpeechRecognitionCtor, targetNoteId: string) => {
       if (!shouldKeepRecordingRef.current) return;
+
+      teardownRecognition();
+      const now = Date.now();
+      sessionSpawnedAtRef.current = now;
+      lastActivityAtRef.current = now;
+      audioStartedRef.current = false;
 
       const recognition = new SpeechCtor();
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = languageRef.current || navigator.language || 'en-US';
 
+      recognition.onaudiostart = () => {
+        audioStartedRef.current = true;
+        lastActivityAtRef.current = Date.now();
+        consecutiveErrorsRef.current = 0;
+      };
+
+      recognition.onsoundstart = () => {
+        audioStartedRef.current = true;
+        lastActivityAtRef.current = Date.now();
+      };
+
+      recognition.onspeechstart = () => {
+        audioStartedRef.current = true;
+        lastActivityAtRef.current = Date.now();
+      };
+
+      recognition.onspeechend = () => {
+        lastActivityAtRef.current = Date.now();
+      };
+
       recognition.onresult = (event) => {
+        const ts = Date.now();
+        audioStartedRef.current = true;
+        lastActivityAtRef.current = ts;
         consecutiveErrorsRef.current = 0;
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
           const transcript = res[0]?.transcript || '';
           if (res.isFinal) {
-            const startMs = Math.max(0, Date.now() - startedAtRef.current);
+            lastFinalAtRef.current = ts;
+            const startMs = Math.max(0, ts - startedAtRef.current);
             void persistSegment(targetNoteId, transcript, startMs);
           } else {
             interim += transcript;
@@ -406,7 +470,7 @@ export function useLiveTranscription({
           return;
         }
         consecutiveErrorsRef.current += 1;
-        if (consecutiveErrorsRef.current >= 5) {
+        if (consecutiveErrorsRef.current >= 8) {
           onToast(
             `Live transcription interrupted (${err || 'speech service unavailable'}). Click Transcribe to resume.`
           );
@@ -427,7 +491,10 @@ export function useLiveTranscription({
           return;
         }
 
-        const delayMs = consecutiveErrorsRef.current > 0 ? 1000 : 180;
+        const delayMs =
+          consecutiveErrorsRef.current > 0
+            ? Math.min(2500, 600 * consecutiveErrorsRef.current)
+            : 320;
         clearRestartTimer();
         restartTimerRef.current = setTimeout(() => {
           if (shouldKeepRecordingRef.current) {
@@ -445,10 +512,32 @@ export function useLiveTranscription({
           if (shouldKeepRecordingRef.current) {
             spawnSpeechRecognition(SpeechCtor, targetNoteId);
           }
-        }, 400);
+        }, 450);
       }
     },
-    [clearRestartTimer, onToast, persistSegment, stop]
+    [clearRestartTimer, onToast, persistSegment, stop, teardownRecognition]
+  );
+
+  const recycleSpeechRecognition = useCallback(
+    (targetNoteId: string, delayMs = 350) => {
+      const SpeechCtor = speechCtorRef.current;
+      if (!shouldKeepRecordingRef.current || !SpeechCtor) return;
+      const leftover = latestInterimRef.current.trim();
+      if (leftover) {
+        latestInterimRef.current = '';
+        setInterimText('');
+        const startMs = Math.max(0, Date.now() - startedAtRef.current);
+        void persistSegment(targetNoteId, leftover, startMs);
+      }
+      teardownRecognition();
+      clearRestartTimer();
+      restartTimerRef.current = setTimeout(() => {
+        if (shouldKeepRecordingRef.current && speechCtorRef.current) {
+          spawnSpeechRecognition(speechCtorRef.current, targetNoteId);
+        }
+      }, delayMs);
+    },
+    [clearRestartTimer, persistSegment, spawnSpeechRecognition, teardownRecognition]
   );
 
   const start = useCallback(
@@ -618,20 +707,44 @@ export function useLiveTranscription({
         return;
       }
 
+      speechCtorRef.current = SpeechCtor;
+      lastFinalAtRef.current = 0;
       setMode('speech');
       setRecording(true);
       timerRef.current = setInterval(() => {
         setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
       }, 1000);
+
+      // Watchdog: Chrome Web Speech API often stalls silently after a final segment or silence
+      clearWatchdog();
+      watchdogTimerRef.current = setInterval(() => {
+        if (!shouldKeepRecordingRef.current || !speechCtorRef.current) return;
+        const now = Date.now();
+        const micStartStalled = !audioStartedRef.current && now - sessionSpawnedAtRef.current > 4500;
+        const postFinalStalled =
+          lastFinalAtRef.current > 0 &&
+          now - lastFinalAtRef.current > 7000 &&
+          now - lastActivityAtRef.current > 7000 &&
+          !latestInterimRef.current;
+        const longIdleStalled = now - lastActivityAtRef.current > 14000;
+
+        if (micStartStalled || postFinalStalled || longIdleStalled) {
+          lastFinalAtRef.current = 0;
+          recycleSpeechRecognition(targetNoteId, 320);
+        }
+      }, 2500);
+
       spawnSpeechRecognition(SpeechCtor, targetNoteId);
       onToast('Live transcription started — speak into your microphone.');
     },
     [
       audioSource,
       cleanupStreams,
+      clearWatchdog,
       noiseCleanup,
       onToast,
       recording,
+      recycleSpeechRecognition,
       spawnSpeechRecognition,
       stop,
       transcribeMeetingBlob,
@@ -639,18 +752,31 @@ export function useLiveTranscription({
   );
 
   useEffect(() => {
+    const onVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        shouldKeepRecordingRef.current &&
+        speechCtorRef.current &&
+        activeNoteIdRef.current &&
+        Date.now() - lastActivityAtRef.current > 5000
+      ) {
+        recycleSpeechRecognition(activeNoteIdRef.current, 250);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [recycleSpeechRecognition]);
+
+  useEffect(() => {
     return () => {
       shouldKeepRecordingRef.current = false;
+      speechCtorRef.current = null;
       clearRestartTimer();
+      clearWatchdog();
       stopTimer();
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-        recognitionRef.current = null;
-      }
+      teardownRecognition();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
           mediaRecorderRef.current.stop();
@@ -660,7 +786,7 @@ export function useLiveTranscription({
       }
       cleanupStreams();
     };
-  }, [cleanupStreams, clearRestartTimer, stopTimer]);
+  }, [cleanupStreams, clearRestartTimer, clearWatchdog, stopTimer, teardownRecognition]);
 
   const elapsedFormatted = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(
     elapsedSec % 60
