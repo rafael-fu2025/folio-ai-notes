@@ -1,11 +1,14 @@
+import crypto from 'node:crypto';
 import { PoolClient } from 'pg';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { AiConfig } from '@/lib/types';
-import { generateEmbedding } from './provider';
+import { generateEmbedding, getEmbeddingModel } from './provider';
 
-const TARGET_DIM = 1536;
 const CHUNK_SIZE = 900;
 const CHUNK_OVERLAP = 150;
+const MAX_INDEX_SOURCE_CHARS = 200_000;
+/** Default minimum cosine similarity for semantic RAG hits. */
+const DEFAULT_MIN_SIMILARITY = 0.2;
 
 export function chunkNoteText(title: string, content: string): string[] {
   const normalized = `${title ? `# ${title}\n\n` : ''}${content || ''}`.trim();
@@ -34,49 +37,158 @@ export function chunkNoteText(title: string, content: string): string[] {
   return chunks;
 }
 
-export function normalizeVector1536(vec: number[]): string {
-  const out = new Array<number>(TARGET_DIM).fill(0);
-  const limit = Math.min(vec.length, TARGET_DIM);
-  for (let i = 0; i < limit; i++) {
-    const val = vec[i];
-    out[i] = Number.isFinite(val) ? val : 0;
-  }
-  return `[${out.join(',')}]`;
+/**
+ * Serialize an embedding as a pgvector literal without padding or truncation.
+ * The stored dimension is the raw model dimension.
+ */
+export function formatVectorLiteral(vec: number[]): string {
+  const sanitized = vec.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+  return `[${sanitized.join(',')}]`;
 }
 
+function hashChunk(content: string): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+function isEmbeddingConfigured(aiConfig?: AiConfig | null): aiConfig is AiConfig {
+  const endpoint = (aiConfig?.endpointUrl || '').trim();
+  return Boolean(aiConfig && endpoint && endpoint !== 'configured-by-admin');
+}
+
+interface ExistingChunkRow {
+  chunk_index: number;
+  content_hash: string | null;
+  embedding_text: string | null;
+  embedding_model: string | null;
+  embedding_dim: number | null;
+}
+
+/**
+ * Re-index a note's chunks and embeddings.
+ *
+ * - Embeds only new/changed chunks; unchanged chunks (same sha256 content hash and
+ *   embedding model) reuse the stored embedding from the previous row.
+ * - Stores content_hash, embedding_model and the raw embedding dimension (no padding).
+ * - Without an AI config, chunks are still stored with NULL embeddings so full-text
+ *   search keeps working.
+ *
+ * @returns the number of chunks stored with a non-null embedding at the end of the sync
+ *          (reused + newly generated).
+ */
 export async function syncNoteChunks(
   client: PoolClient,
   userId: string,
   noteId: string,
   title: string,
   content: string,
-  aiConfig?: AiConfig | null
+  aiConfig: AiConfig | null | undefined,
+  options?: { transcriptText?: string }
 ): Promise<number> {
+  let body = content || '';
+  const transcript = (options?.transcriptText || '').trim();
+  if (transcript) {
+    body = `${body}\n\nTranscript:\n${transcript}`;
+  }
+  if (body.length > MAX_INDEX_SOURCE_CHARS) {
+    body = body.slice(0, MAX_INDEX_SOURCE_CHARS);
+  }
+
+  const chunks = chunkNoteText(title, body);
+
+  const existingRes = await client.query<ExistingChunkRow>(
+    `SELECT chunk_index, content_hash,
+            embedding::text AS embedding_text,
+            embedding_model, embedding_dim
+     FROM note_chunks
+     WHERE note_id = $1 AND user_id = $2`,
+    [noteId, userId]
+  );
+
+  const reuseByHash = new Map<
+    string,
+    { embeddingText: string; embeddingModel: string; embeddingDim: number }
+  >();
+  for (const row of existingRes.rows) {
+    if (!row.content_hash || !row.embedding_text || !row.embedding_model) continue;
+    if (reuseByHash.has(row.content_hash)) continue;
+    const dim = row.embedding_dim ?? Number(row.embedding_text.split(',').length);
+    if (!Number.isFinite(dim) || dim <= 0) continue;
+    reuseByHash.set(row.content_hash, {
+      embeddingText: row.embedding_text,
+      embeddingModel: row.embedding_model,
+      embeddingDim: dim,
+    });
+  }
+
+  const canEmbed = isEmbeddingConfigured(aiConfig);
+  const currentModel = getEmbeddingModel(aiConfig);
+
+  let embeddedCount = 0;
+  const rows: Array<{
+    index: number;
+    text: string;
+    hash: string;
+    vectorLiteral: string | null;
+    embeddingModel: string | null;
+    embeddingDim: number | null;
+  }> = [];
+
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const chunkText = chunks[idx];
+    const hash = hashChunk(chunkText);
+    let vectorLiteral: string | null = null;
+    let embeddingModel: string | null = null;
+    let embeddingDim: number | null = null;
+
+    const reusable = reuseByHash.get(hash);
+    if (reusable && reusable.embeddingModel === currentModel) {
+      vectorLiteral = reusable.embeddingText;
+      embeddingModel = reusable.embeddingModel;
+      embeddingDim = reusable.embeddingDim;
+    } else if (canEmbed) {
+      const embedding = await generateEmbedding(aiConfig, chunkText);
+      if (embedding && embedding.length > 0) {
+        vectorLiteral = formatVectorLiteral(embedding);
+        embeddingModel = currentModel;
+        embeddingDim = embedding.length;
+      }
+    }
+
+    if (vectorLiteral) embeddedCount += 1;
+    rows.push({
+      index: idx,
+      text: chunkText,
+      hash,
+      vectorLiteral,
+      embeddingModel,
+      embeddingDim,
+    });
+  }
+
   await client.query(`DELETE FROM note_chunks WHERE note_id = $1 AND user_id = $2`, [
     noteId,
     userId,
   ]);
 
-  const chunks = chunkNoteText(title, content);
-  if (chunks.length === 0) return 0;
-
-  let embeddedCount = 0;
-  for (let idx = 0; idx < chunks.length; idx++) {
-    const chunkText = chunks[idx];
-    let vecLiteral: string | null = null;
-    if (aiConfig?.endpointUrl) {
-      const emb = await generateEmbedding(aiConfig, chunkText);
-      if (emb) {
-        vecLiteral = normalizeVector1536(emb);
-        embeddedCount += 1;
-      }
-    }
+  for (const row of rows) {
     await client.query(
-      `INSERT INTO note_chunks (user_id, note_id, chunk_index, content, embedding, updated_at)
-       VALUES ($1, $2, $3, $4, $5::vector, now())`,
-      [userId, noteId, idx, chunkText, vecLiteral]
+      `INSERT INTO note_chunks
+         (user_id, note_id, chunk_index, content, embedding, content_hash,
+          embedding_model, embedding_dim, updated_at)
+       VALUES ($1, $2, $3, $4, $5::vector, $6, $7, $8, now())`,
+      [
+        userId,
+        noteId,
+        row.index,
+        row.text,
+        row.vectorLiteral,
+        row.hash,
+        row.embeddingModel,
+        row.embeddingDim,
+      ]
     );
   }
+
   return embeddedCount;
 }
 
@@ -89,6 +201,42 @@ export interface RetrievedChunk {
   score: number;
 }
 
+interface RetrievedRow {
+  note_id: string;
+  title: string | null;
+  note_type: string;
+  folder: string | null;
+  content: string;
+  score: number;
+}
+
+function meetingsFilter(boolParam: string): string {
+  return `(${boolParam}::boolean = false OR n.note_type = 'Meeting' OR EXISTS (
+    SELECT 1 FROM transcript_segments ts WHERE ts.note_id = n.id AND ts.user_id = $1
+  ))`;
+}
+
+function mapRetrievedRows(rows: RetrievedRow[]): RetrievedChunk[] {
+  return rows.map((r) => ({
+    noteId: r.note_id,
+    title: r.title || 'Untitled',
+    noteType: r.note_type,
+    folder: r.folder || 'Unfiled',
+    content: r.content,
+    score: Number(r.score || 0),
+  }));
+}
+
+function escapeLikePattern(query: string): string {
+  return query.replace(/[\\%_]/g, '\\$&');
+}
+
+function getMinSimilarity(): number {
+  const raw = Number(process.env.FOLIO_RAG_MIN_SIMILARITY);
+  if (!Number.isFinite(raw)) return DEFAULT_MIN_SIMILARITY;
+  return Math.min(1, Math.max(0, raw));
+}
+
 export async function retrieveRelevantChunks(
   userId: string,
   query: string,
@@ -98,63 +246,63 @@ export async function retrieveRelevantChunks(
 ): Promise<RetrievedChunk[]> {
   await ensureDatabaseReady();
   const pool = getPool();
+  const cleanQuery = (query || '').trim().slice(0, 1000);
+  if (!cleanQuery) return [];
 
-  const queryVec = await generateEmbedding(aiConfig, query);
+  // 1) Semantic search using the query embedding (model/dimension filtered).
+  if (isEmbeddingConfigured(aiConfig)) {
+    try {
+      const queryVec = await generateEmbedding(aiConfig, cleanQuery);
+      if (queryVec && queryVec.length > 0) {
+        const vecLiteral = formatVectorLiteral(queryVec);
+        const model = getEmbeddingModel(aiConfig);
+        const dim = queryVec.length;
+        const threshold = getMinSimilarity();
 
-  if (queryVec) {
-    const vecLiteral = normalizeVector1536(queryVec);
-    const res = await pool.query<{
-      note_id: string;
-      title: string;
-      note_type: string;
-      folder: string | null;
-      content: string;
-      score: number;
-    }>(
-      `SELECT
-         c.note_id,
-         n.title,
-         n.note_type,
-         nb.name AS folder,
-         c.content,
-         (
-           CASE WHEN c.embedding IS NOT NULL
-             THEN (1 - (c.embedding <=> $2::vector)) * 0.75
-             ELSE 0
-           END
-           + ts_rank_cd(to_tsvector('english', c.content), plainto_tsquery('english', $3)) * 0.25
-         ) AS score
-       FROM note_chunks c
-       JOIN notes n ON n.id = c.note_id
-       LEFT JOIN notebooks nb ON nb.id = n.notebook_id
-       WHERE c.user_id = $1 AND n.is_archived = false AND n.is_private = false
-         AND ($5::boolean = false OR n.note_type = 'Meeting' OR EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.note_id = n.id))
-       ORDER BY score DESC, n.updated_at DESC
-       LIMIT $4`,
-      [userId, vecLiteral, query, limit, meetingsOnly]
-    );
+        const semanticRes = await pool.query<RetrievedRow>(
+          `SELECT
+             c.note_id,
+             n.title,
+             n.note_type,
+             nb.name AS folder,
+             c.content,
+             (
+               (1 - (c.embedding <=> $2::vector)) * 0.75
+               + ts_rank_cd(to_tsvector('english', c.content), plainto_tsquery('english', $3)) * 0.25
+             ) AS score
+           FROM note_chunks c
+           JOIN notes n ON n.id = c.note_id
+           LEFT JOIN notebooks nb ON nb.id = n.notebook_id
+           WHERE c.user_id = $1
+             AND n.user_id = $1
+             AND n.is_archived = false
+             AND n.is_private = false
+             AND c.embedding IS NOT NULL
+             AND (c.embedding_model = $6 OR c.embedding_model IS NULL)
+             AND vector_dims(c.embedding) = $7
+             AND (1 - (c.embedding <=> $2::vector)) >= $8
+             AND ${meetingsFilter('$5')}
+           ORDER BY score DESC, n.updated_at DESC
+           LIMIT $4`,
+          [userId, vecLiteral, cleanQuery, limit, meetingsOnly, model, dim, threshold]
+        );
 
-    if (res.rows.length > 0) {
-      return res.rows.map((r) => ({
-        noteId: r.note_id,
-        title: r.title || 'Untitled',
-        noteType: r.note_type,
-        folder: r.folder || 'Unfiled',
-        content: r.content,
-        score: Number(r.score || 0),
-      }));
+        if (semanticRes.rows.length > 0) {
+          return mapRetrievedRows(semanticRes.rows);
+        }
+      }
+    } catch (err) {
+      // Dimension mismatch / missing pgvector function / endpoint error: fall back to FTS.
+      console.error(
+        '[rag] semantic retrieval failed, falling back to full-text search:',
+        err instanceof Error ? err.message : err
+      );
     }
   }
 
-  // Hybrid PostgreSQL Full-Text Search + ILIKE fallback (always works even without an embedding model)
-  const ftsRes = await pool.query<{
-    note_id: string;
-    title: string;
-    note_type: string;
-    folder: string | null;
-    content: string;
-    score: number;
-  }>(
+  // 2) PostgreSQL full-text search + escaped ILIKE fallback (no embedding model required).
+  const escaped = escapeLikePattern(cleanQuery);
+  const ftsRes = await pool.query<RetrievedRow>(
     `SELECT
        c.note_id,
        n.title,
@@ -163,34 +311,29 @@ export async function retrieveRelevantChunks(
        c.content,
        (
          ts_rank_cd(to_tsvector('english', c.content), plainto_tsquery('english', $2))
-         + CASE WHEN n.title ILIKE '%' || $2 || '%' THEN 0.5 ELSE 0 END
+         + CASE WHEN n.title ILIKE '%' || $5 || '%' ESCAPE '\\' THEN 0.5 ELSE 0 END
+         + CASE WHEN c.content ILIKE '%' || $5 || '%' ESCAPE '\\' THEN 0.1 ELSE 0 END
        ) AS score
      FROM note_chunks c
      JOIN notes n ON n.id = c.note_id
      LEFT JOIN notebooks nb ON nb.id = n.notebook_id
      WHERE c.user_id = $1
+       AND n.user_id = $1
        AND n.is_archived = false
        AND n.is_private = false
-       AND ($4::boolean = false OR n.note_type = 'Meeting' OR EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.note_id = n.id))
+       AND ${meetingsFilter('$4')}
        AND (
          to_tsvector('english', c.content) @@ plainto_tsquery('english', $2)
-         OR c.content ILIKE '%' || $2 || '%'
-         OR n.title ILIKE '%' || $2 || '%'
+         OR c.content ILIKE '%' || $5 || '%' ESCAPE '\\'
+         OR n.title ILIKE '%' || $5 || '%' ESCAPE '\\'
        )
      ORDER BY score DESC, n.updated_at DESC
      LIMIT $3`,
-    [userId, query, limit, meetingsOnly]
+    [userId, cleanQuery, limit, meetingsOnly, escaped]
   );
 
   if (ftsRes.rows.length > 0) {
-    return ftsRes.rows.map((r) => ({
-      noteId: r.note_id,
-      title: r.title || 'Untitled',
-      noteType: r.note_type,
-      folder: r.folder || 'Unfiled',
-      content: r.content,
-      score: Number(r.score || 0),
-    }));
+    return mapRetrievedRows(ftsRes.rows);
   }
 
   return [];

@@ -1,30 +1,173 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } from '@/lib/db';
+import { getCurrentUserId, requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
-import { NoteType } from '@/lib/types';
+import { getOwnedNote } from '@/lib/ownership';
+import { resyncWikiLinksForTitle, resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import {
+  apiError,
+  assertSameOrigin,
+  NotFoundError,
+  parseUuidParam,
+  readJson,
+} from '@/lib/api';
+import { notePatchSchema } from '@/lib/validation';
+import { Note, NoteSnapshot, NoteType, TranscriptSegment } from '@/lib/types';
+
+export const dynamic = 'force-dynamic';
+
+const MAX_JSON_BYTES = 5 * 1024 * 1024;
+
+function toMsOrNull(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export async function GET(
+  _req: Request,
+  context: { params: { id: string } }
+) {
+  try {
+    const userId = await getCurrentUserId();
+    const noteId = parseUuidParam(context.params.id);
+    await ensureDatabaseReady();
+    const pool = getPool();
+
+    const noteRes = await pool.query<{
+      id: string;
+      notebook_id: string | null;
+      notebook_name: string | null;
+      title: string;
+      note_type: NoteType;
+      content_md: string;
+      properties: Record<string, string> | null;
+      tags: string[] | null;
+      is_pinned: boolean;
+      is_archived: boolean;
+      is_private: boolean;
+      share_token: string | null;
+      share_expires_at: Date | string | null;
+      has_transcript: boolean;
+      has_audio: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>(
+      `SELECT n.id, n.notebook_id, nb.name AS notebook_name, n.title, n.note_type, n.content_md,
+              n.properties, n.tags, n.is_pinned, n.is_archived, n.is_private, n.share_token,
+              n.share_expires_at, n.created_at, n.updated_at,
+              EXISTS(
+                SELECT 1 FROM transcript_segments ts
+                WHERE ts.note_id = n.id AND ts.user_id = n.user_id
+              ) AS has_transcript,
+              EXISTS(
+                SELECT 1 FROM audio_recordings ar
+                WHERE ar.note_id = n.id AND ar.user_id = n.user_id
+              ) AS has_audio
+       FROM notes n
+       LEFT JOIN notebooks nb ON nb.id = n.notebook_id
+       WHERE n.id = $1 AND n.user_id = $2
+       LIMIT 1`,
+      [noteId, userId]
+    );
+    const row = noteRes.rows[0];
+    if (!row) {
+      throw new NotFoundError('Note not found.');
+    }
+
+    const [snapRes, transRes] = await Promise.all([
+      pool.query<{
+        id: string;
+        reason: string;
+        title: string;
+        content_md: string;
+        metadata: Record<string, unknown> | null;
+        created_at: Date;
+      }>(
+        `SELECT id, reason, title, content_md,
+                CASE WHEN metadata IS NULL OR jsonb_typeof(metadata) = 'object' THEN metadata ELSE NULL END AS metadata,
+                created_at
+         FROM note_snapshots
+         WHERE note_id = $1 AND user_id = $2
+         ORDER BY created_at DESC`,
+        [noteId, userId]
+      ),
+      pool.query<{
+        id: string;
+        speaker: string;
+        start_ms: number;
+        text: string;
+      }>(
+        `SELECT id, speaker, start_ms, text
+         FROM transcript_segments
+         WHERE note_id = $1 AND user_id = $2
+         ORDER BY start_ms ASC, created_at ASC`,
+        [noteId, userId]
+      ),
+    ]);
+
+    const snapshots: NoteSnapshot[] = snapRes.rows.map((s) => ({
+      id: s.id,
+      reason: s.reason,
+      savedAt: new Date(s.created_at).getTime(),
+      title: s.title,
+      content: s.content_md,
+      metadata:
+        s.metadata && typeof s.metadata === 'object' && !Array.isArray(s.metadata)
+          ? s.metadata
+          : null,
+    }));
+
+    const transcript: TranscriptSegment[] = transRes.rows.map((t) => ({
+      id: t.id,
+      speaker: t.speaker,
+      startMs: t.start_ms,
+      time: formatMsToTimestamp(t.start_ms),
+      text: t.text,
+    }));
+
+    const note: Note = {
+      id: row.id,
+      title: row.title,
+      notebookId: row.notebook_id,
+      folder: row.notebook_name || 'Unfiled',
+      type: row.note_type,
+      properties: row.properties ?? {},
+      tags: row.tags ?? [],
+      pinned: row.is_pinned,
+      archived: row.is_archived,
+      isPrivate: Boolean(row.is_private),
+      shareToken: row.share_token ?? null,
+      shareExpiresAt: toMsOrNull(row.share_expires_at),
+      hasTranscript: Boolean(row.has_transcript),
+      hasAudio: Boolean(row.has_audio),
+      transcript,
+      snapshots,
+      createdAt: new Date(row.created_at).getTime(),
+      updatedAt: new Date(row.updated_at).getTime(),
+      content: row.content_md,
+    };
+
+    return NextResponse.json(note);
+  } catch (err) {
+    return apiError(err);
+  }
+}
 
 export async function PATCH(
   req: Request,
   context: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
-    const noteId = context.params.id;
-    const body = (await req.json()) as {
-      title?: string;
-      folder?: string;
-      type?: NoteType;
-      content?: string;
-      tags?: string[];
-      properties?: Record<string, string>;
-      pinned?: boolean;
-      archived?: boolean;
-      isPrivate?: boolean;
-    };
+    const user = await requireUser();
+    const userId = user.id;
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id);
+    const body = await readJson(req, notePatchSchema, MAX_JSON_BYTES);
 
     const updated = await withTransaction(async (client) => {
+      const existing = await getOwnedNote(client, userId, noteId);
+
       const sets: string[] = [];
       const params: unknown[] = [];
       let idx = 1;
@@ -65,26 +208,43 @@ export async function PATCH(
       if (body.isPrivate !== undefined) {
         sets.push(`is_private = $${idx++}`);
         params.push(Boolean(body.isPrivate));
+        if (body.isPrivate === true) {
+          sets.push('share_token = NULL', 'share_expires_at = NULL');
+        }
       }
 
       sets.push(`updated_at = now()`);
+      const idParam = `$${idx++}`;
+      const userParam = `$${idx++}`;
       params.push(noteId, userId);
 
-      const res = await client.query<{ id: string; content_md: string; updated_at: Date }>(
+      const res = await client.query<{ id: string; updated_at: Date }>(
         `UPDATE notes SET ${sets.join(', ')}
-         WHERE id = $${idx++} AND user_id = $${idx++}
-         RETURNING id, content_md, updated_at`,
+         WHERE id = ${idParam} AND user_id = ${userParam}
+         RETURNING id, updated_at`,
         params
       );
-
       if (!res.rows[0]) {
-        return null;
+        throw new NotFoundError('Note not found.');
       }
 
-      if (body.isPrivate === true) {
-        await client.query(`DELETE FROM note_chunks WHERE note_id = $1 AND user_id = $2`, [noteId, userId]);
-      } else if (body.content !== undefined || body.isPrivate === false) {
-        await syncNoteDerivedTables(client, noteId, res.rows[0].content_md, undefined, userId);
+      if (body.content !== undefined || body.title !== undefined || body.isPrivate !== undefined) {
+        const nextContent = body.content !== undefined ? body.content : existing.content_md;
+        const nextTitle = body.title !== undefined ? body.title : existing.title;
+        const nextIsPrivate =
+          body.isPrivate !== undefined ? Boolean(body.isPrivate) : existing.is_private;
+        await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, userId, {
+          isPrivate: nextIsPrivate,
+        });
+      }
+
+      // Keep wiki-links accurate when a title changes: re-resolve inbound links
+      // that referenced the old title and backfill links to the new title.
+      if (body.title !== undefined && body.title !== existing.title) {
+        const oldTitle = existing.title.trim();
+        const newTitle = body.title.trim();
+        if (oldTitle) await resyncWikiLinksForTitle(client, userId, oldTitle);
+        if (newTitle) await resyncWikiLinksForTitle(client, userId, newTitle);
       }
 
       return {
@@ -93,32 +253,47 @@ export async function PATCH(
       };
     });
 
-    if (!updated) {
-      return NextResponse.json({ error: 'Note not found.' }, { status: 404 });
-    }
-    publishWorkspaceEvent(userId, { resource: 'note', id: noteId, clientId: req.headers.get('x-folio-client-id') });
+    publishWorkspaceEvent(userId, {
+      resource: 'note',
+      id: noteId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
     return NextResponse.json(updated);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to update note';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: { id: string } }
 ) {
   try {
     const userId = await getCurrentUserId();
-    await ensureDatabaseReady();
-    await getPool().query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [
-      context.params.id,
-      userId,
-    ]);
-    publishWorkspaceEvent(userId, { resource: 'note', id: context.params.id, clientId: _req.headers.get('x-folio-client-id') });
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id);
+
+    await withTransaction(async (client) => {
+      await client.query(`DELETE FROM attachments WHERE note_id = $1 AND user_id = $2`, [
+        noteId,
+        userId,
+      ]);
+      const res = await client.query<{ id: string }>(
+        `DELETE FROM notes WHERE id = $1 AND user_id = $2 RETURNING id`,
+        [noteId, userId]
+      );
+      if (!res.rows[0]) {
+        throw new NotFoundError('Note not found.');
+      }
+    });
+
+    publishWorkspaceEvent(userId, {
+      resource: 'note',
+      id: noteId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to delete note';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

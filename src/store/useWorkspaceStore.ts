@@ -20,17 +20,66 @@ import {
   enqueueNotePatch,
   flushOfflineQueue,
   getOfflineQueueCount,
+  getQueuedNoteIds,
 } from '@/lib/offlineQueue';
 
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlightSaves = new Set<string>();
+const DEFERRED_DELETE_MS = 6000;
+
+interface PendingNoteDelete {
+  note: Note;
+  noteIndex: number;
+  proposals: ActionProposal[];
+  wasActive: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  fired: boolean;
+}
+const pendingNoteDeletes = new Map<string, PendingNoteDelete>();
+
+interface PendingNotebookDelete {
+  notebook: Notebook;
+  notebookIndex: number;
+  affectedNotes: Array<{ id: string; notebookId: string | null; folder: string }>;
+  previousView: WorkspaceView;
+  timer: ReturnType<typeof setTimeout>;
+  fired: boolean;
+}
+const pendingNotebookDeletes = new Map<string, PendingNotebookDelete>();
 
 export const FOLIO_CLIENT_ID =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `folio-${Math.random().toString(36).slice(2)}-${Date.now()}`;
 
+export interface TranscriptionInfo {
+  geminiConfigured: boolean;
+  geminiModel: string;
+  vocabulary: string;
+}
+
+const EMPTY_TRANSCRIPTION: TranscriptionInfo = {
+  geminiConfigured: false,
+  geminiModel: 'gemini-transcribe-live-1',
+  vocabulary: '',
+};
+
+function normalizeTranscriptionInfo(raw: unknown): TranscriptionInfo {
+  if (!raw || typeof raw !== 'object') return { ...EMPTY_TRANSCRIPTION };
+  const r = raw as Record<string, unknown>;
+  return {
+    geminiConfigured: Boolean(r.geminiConfigured),
+    geminiModel:
+      typeof r.geminiModel === 'string' && r.geminiModel.trim()
+        ? r.geminiModel.trim()
+        : EMPTY_TRANSCRIPTION.geminiModel,
+    vocabulary: typeof r.vocabulary === 'string' ? r.vocabulary : '',
+  };
+}
+
 interface WorkspaceState {
   loading: boolean;
+  authRequired: boolean;
   dbConnected: boolean;
   dbError: string | null;
   saving: boolean;
@@ -41,6 +90,7 @@ interface WorkspaceState {
   notebooks: Notebook[];
   notes: Note[];
   aiConfig: AiConfig;
+  transcription: TranscriptionInfo;
   recipes: AiRecipe[];
   calendarEvents: CalendarEvent[];
   activeNoteId: string | null;
@@ -57,7 +107,8 @@ interface WorkspaceState {
   enhanceDraft: EnhanceBlock[] | null;
   proposals: ActionProposal[];
 
-  hydrate: () => Promise<void>;
+  hydrate: (opts?: { silent?: boolean }) => Promise<void>;
+  refreshWorkspace: () => Promise<void>;
   syncFromServer: () => Promise<void>;
   setOfflineStatus: (offline: boolean) => void;
   syncOfflineQueue: () => Promise<number>;
@@ -71,11 +122,11 @@ interface WorkspaceState {
   toggleDarkMode: () => void;
   setAiScope: (scope: 'note' | 'meetings' | 'all') => void;
 
-  saveAiConfig: (cfg: AiConfig) => Promise<boolean>;
   addRecipe: (name: string, prompt: string) => Promise<boolean>;
   deleteRecipe: (id: string) => Promise<void>;
   addNotebook: (name: string) => Promise<Notebook | null>;
   deleteNotebook: (id: string) => Promise<void>;
+  undoDeleteNotebook: (id: string) => boolean;
 
   createNote: (
     opts?: Partial<Pick<Note, 'title' | 'folder' | 'type' | 'content' | 'tags' | 'properties'>>
@@ -93,6 +144,9 @@ interface WorkspaceState {
   ) => Promise<boolean>;
   markNoteHasAudio: (noteId: string) => void;
   deleteNote: (id: string) => Promise<void>;
+  undoDeleteNote: (id: string) => boolean;
+  upsertNoteFromServer: (note: Note) => void;
+  removeNoteFromServer: (id: string) => void;
 
   clipWebPage: (url: string, folder?: string) => Promise<{ ok: boolean; note?: Note; error?: string }>;
   importFiles: (files: Array<{ name: string; content: string }>) => Promise<{ ok: boolean; count: number; error?: string }>;
@@ -123,27 +177,74 @@ interface WorkspaceState {
   clearWorkspace: () => Promise<boolean>;
 }
 
+function savingActive(): boolean {
+  return pendingTimers.size > 0 || inFlightSaves.size > 0;
+}
+
+function hasPendingLocalChanges(noteId: string, queuedIds: Set<string>): boolean {
+  return pendingTimers.has(noteId) || inFlightSaves.has(noteId) || queuedIds.has(noteId);
+}
+
+function notePatchPayload(patch: Partial<Note>) {
+  return {
+    title: patch.title,
+    folder: patch.folder,
+    type: patch.type,
+    content: patch.content,
+    tags: patch.tags,
+    properties: patch.properties,
+    pinned: patch.pinned,
+    archived: patch.archived,
+    isPrivate: patch.isPrivate,
+  };
+}
+
+/**
+ * Merge server notes with local state, preserving local copies that still have
+ * unsaved/pending mutations and excluding notes/notebooks with deferred deletes.
+ */
+function mergeServerNotes(serverNotes: Note[], localNotes: Note[]): Note[] {
+  const queued = new Set(getQueuedNoteIds());
+  const localById = new Map(localNotes.map((n) => [n.id, n]));
+  const merged: Note[] = [];
+
+  for (const serverNote of serverNotes) {
+    if (pendingNoteDeletes.has(serverNote.id)) continue;
+
+    let note = serverNote;
+    if (note.notebookId && pendingNotebookDeletes.has(note.notebookId)) {
+      note = { ...note, notebookId: null, folder: 'Unfiled' };
+    }
+
+    if (hasPendingLocalChanges(note.id, queued)) {
+      const local = localById.get(note.id);
+      if (local) {
+        const mappedLocal =
+          local.notebookId && pendingNotebookDeletes.has(local.notebookId)
+            ? { ...local, notebookId: null, folder: 'Unfiled' }
+            : local;
+        merged.push(mappedLocal);
+        continue;
+      }
+    }
+    merged.push(note);
+  }
+
+  return merged;
+}
+
 async function patchNoteOnServer(id: string, patch: Partial<Note>): Promise<boolean> {
   const res = await fetch(`/api/notes/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
-    body: JSON.stringify({
-      title: patch.title,
-      folder: patch.folder,
-      type: patch.type,
-      content: patch.content,
-      tags: patch.tags,
-      properties: patch.properties,
-      pinned: patch.pinned,
-      archived: patch.archived,
-      isPrivate: patch.isPrivate,
-    }),
+    body: JSON.stringify(notePatchPayload(patch)),
   });
   return res.ok;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   loading: true,
+  authRequired: false,
   dbConnected: false,
   dbError: null,
   saving: false,
@@ -154,6 +255,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   notebooks: [],
   notes: [],
   aiConfig: { ...EMPTY_AI_CONFIG },
+  transcription: { ...EMPTY_TRANSCRIPTION },
   recipes: [],
   calendarEvents: [],
   activeNoteId: null,
@@ -170,51 +272,114 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   enhanceDraft: null,
   proposals: [],
 
-  hydrate: async () => {
-    set({ loading: true, dbError: null });
-    try {
-      const savedTheme =
-        typeof window !== 'undefined' ? window.localStorage.getItem('folio-theme') : null;
-      const darkMode = savedTheme === 'dark';
+  hydrate: async (opts) => {
+    const silent = Boolean(opts?.silent);
+    const savedTheme =
+      typeof window !== 'undefined' ? window.localStorage.getItem('folio-theme') : null;
+    const darkMode = savedTheme === 'dark';
 
-      // Flush any queued offline patches before loading fresh state
-      if (typeof navigator !== 'undefined' && navigator.onLine) {
-        await flushOfflineQueue().catch(() => {});
+    if (!silent) {
+      set({ loading: true, dbError: null, darkMode });
+    } else {
+      set({ dbError: null });
+    }
+
+    try {
+      // Flush any queued offline patches/transcripts before loading fresh state
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        await flushOfflineQueue(FOLIO_CLIENT_ID).catch(() => {});
       }
 
       const res = await fetch('/api/workspace', { cache: 'no-store' });
-      const data = await res.json();
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await res.json()) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+
+      if (res.status === 401) {
+        set({
+          loading: false,
+          authRequired: true,
+          dbConnected: true,
+          dbError: null,
+          darkMode,
+          user: null,
+          notebooks: [],
+          notes: [],
+          aiConfig: { ...EMPTY_AI_CONFIG },
+          transcription: { ...EMPTY_TRANSCRIPTION },
+          recipes: [],
+          proposals: [],
+          calendarEvents: [],
+          activeNoteId: null,
+          aiMessages: [],
+          aiChatSummary: '',
+          aiCompactedCount: 0,
+          enhanceDraft: null,
+          isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+          offlineQueueCount: getOfflineQueueCount(),
+        });
+        return;
+      }
+
       if (!res.ok || !data.dbConnected) {
         set({
           loading: false,
-          dbConnected: false,
-          dbError: data.error || 'Could not connect to workspace storage.',
+          dbConnected: silent ? get().dbConnected : false,
+          dbError:
+            typeof data.error === 'string' && data.error
+              ? data.error
+              : 'Could not connect to workspace storage.',
           darkMode,
           offlineQueueCount: getOfflineQueueCount(),
         });
         return;
       }
 
-      const notes: Note[] = data.notes || [];
-      const currentActive = get().activeNoteId;
+      const serverNotes = Array.isArray(data.notes) ? (data.notes as Note[]) : [];
+      const state = get();
+      const notes = mergeServerNotes(serverNotes, state.notes);
+      const serverNotebooks = Array.isArray(data.notebooks)
+        ? (data.notebooks as Notebook[])
+        : [];
+      const notebooks = serverNotebooks.filter((nb) => !pendingNotebookDeletes.has(nb.id));
+      const serverProposals = Array.isArray(data.proposals)
+        ? (data.proposals as ActionProposal[])
+        : [];
+      const proposals = serverProposals.filter((p) => !pendingNoteDeletes.has(p.noteId));
+
+      const currentActive = state.activeNoteId;
       const validActive =
         currentActive && notes.some((n) => n.id === currentActive)
           ? currentActive
           : notes.find((n) => !n.archived)?.id ?? null;
+      const isStreamingAi = state.aiMessages.some((m) => m.streaming);
 
       set({
         loading: false,
+        authRequired: false,
         dbConnected: true,
         dbError: null,
-        user: data.user || null,
-        notebooks: data.notebooks || [],
+        user: (data.user as AuthUser | null) || null,
+        notebooks,
         notes,
-        aiConfig: data.aiConfig || { ...EMPTY_AI_CONFIG },
-        recipes: data.recipes || [],
-        proposals: data.proposals || [],
-        calendarEvents: data.calendarEvents || [],
-        aiMessages: Array.isArray(data.aiMessages) ? data.aiMessages : [],
-        aiChatSummary: typeof data.aiChatSummary === 'string' ? data.aiChatSummary : '',
+        aiConfig: (data.aiConfig as AiConfig) || { ...EMPTY_AI_CONFIG },
+        transcription: normalizeTranscriptionInfo(data.transcription),
+        recipes: Array.isArray(data.recipes) ? (data.recipes as AiRecipe[]) : [],
+        proposals,
+        calendarEvents: Array.isArray(data.calendarEvents)
+          ? (data.calendarEvents as CalendarEvent[])
+          : [],
+        aiMessages:
+          !isStreamingAi && Array.isArray(data.aiMessages)
+            ? (data.aiMessages as AiChatMessage[])
+            : state.aiMessages,
+        aiChatSummary:
+          typeof data.aiChatSummary === 'string'
+            ? data.aiChatSummary
+            : state.aiChatSummary,
         aiCompactedCount: Number(data.aiCompactedCount || 0),
         activeNoteId: validActive,
         darkMode,
@@ -224,31 +389,60 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     } catch (err) {
       set({
         loading: false,
-        dbConnected: false,
+        dbConnected: silent ? get().dbConnected : false,
         dbError: err instanceof Error ? err.message : 'Failed to load workspace.',
+        darkMode,
         isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : true,
         offlineQueueCount: getOfflineQueueCount(),
       });
     }
   },
 
+  refreshWorkspace: async () => {
+    await get().hydrate({ silent: true });
+  },
+
   syncFromServer: async () => {
     try {
       const res = await fetch('/api/workspace', { cache: 'no-store' });
+      if (res.status === 401) {
+        set({
+          loading: false,
+          authRequired: true,
+          dbConnected: true,
+          dbError: null,
+          user: null,
+          notebooks: [],
+          notes: [],
+          aiConfig: { ...EMPTY_AI_CONFIG },
+          transcription: { ...EMPTY_TRANSCRIPTION },
+          recipes: [],
+          proposals: [],
+          calendarEvents: [],
+          activeNoteId: null,
+          aiMessages: [],
+          aiChatSummary: '',
+          aiCompactedCount: 0,
+          enhanceDraft: null,
+        });
+        return;
+      }
       if (!res.ok) return;
-      const data = await res.json();
+      const data = (await res.json()) as Record<string, unknown>;
       if (!data.dbConnected) return;
 
-      const serverNotes: Note[] = data.notes || [];
       set((state) => {
-        const localById = new Map(state.notes.map((n) => [n.id, n]));
-        const mergedNotes = serverNotes.map((sn) => {
-          if (pendingTimers.has(sn.id)) {
-            const local = localById.get(sn.id);
-            if (local) return local;
-          }
-          return sn;
-        });
+        const serverNotes = Array.isArray(data.notes) ? (data.notes as Note[]) : [];
+        const mergedNotes = mergeServerNotes(serverNotes, state.notes);
+        const serverNotebooks = Array.isArray(data.notebooks)
+          ? (data.notebooks as Notebook[])
+          : [];
+        const notebooks = serverNotebooks.filter((nb) => !pendingNotebookDeletes.has(nb.id));
+        const serverProposals = Array.isArray(data.proposals)
+          ? (data.proposals as ActionProposal[])
+          : [];
+        const proposals = serverProposals.filter((p) => !pendingNoteDeletes.has(p.noteId));
+
         const validActive =
           state.activeNoteId && mergedNotes.some((n) => n.id === state.activeNoteId)
             ? state.activeNoteId
@@ -257,16 +451,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         const isStreamingAi = state.aiMessages.some((m) => m.streaming);
         return {
           dbConnected: true,
-          user: data.user || state.user,
-          notebooks: data.notebooks || [],
+          authRequired: false,
+          user: (data.user as AuthUser | null) || state.user,
+          notebooks,
           notes: mergedNotes,
-          aiConfig: data.aiConfig || state.aiConfig,
-          recipes: data.recipes || [],
-          proposals: data.proposals || [],
-          calendarEvents: data.calendarEvents || [],
+          aiConfig: (data.aiConfig as AiConfig) || state.aiConfig,
+          transcription: data.transcription
+            ? normalizeTranscriptionInfo(data.transcription)
+            : state.transcription,
+          recipes: Array.isArray(data.recipes) ? (data.recipes as AiRecipe[]) : [],
+          proposals,
+          calendarEvents: Array.isArray(data.calendarEvents)
+            ? (data.calendarEvents as CalendarEvent[])
+            : [],
           aiMessages:
             !isStreamingAi && Array.isArray(data.aiMessages)
-              ? data.aiMessages
+              ? (data.aiMessages as AiChatMessage[])
               : state.aiMessages,
           aiChatSummary:
             typeof data.aiChatSummary === 'string'
@@ -287,8 +487,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setOfflineStatus: (isOffline) => set({ isOffline }),
 
   syncOfflineQueue: async () => {
-    const result = await flushOfflineQueue();
+    const result = await flushOfflineQueue(FOLIO_CLIENT_ID);
     set({ offlineQueueCount: result.remaining });
+    if (result.flushed > 0) {
+      await get().syncFromServer().catch(() => {});
+    }
     return result.flushed;
   },
 
@@ -307,22 +510,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return { darkMode: next };
     }),
   setAiScope: (aiScope) => set({ aiScope }),
-
-  saveAiConfig: async (cfg) => {
-    try {
-      const res = await fetch('/api/settings', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg),
-      });
-      if (!res.ok) return false;
-      const saved = (await res.json()) as AiConfig;
-      set({ aiConfig: saved });
-      return true;
-    } catch {
-      return false;
-    }
-  },
 
   addRecipe: async (name, prompt) => {
     try {
@@ -364,15 +551,93 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   deleteNotebook: async (id) => {
-    const target = get().notebooks.find((n) => n.id === id);
+    const state = get();
+    const notebookIndex = state.notebooks.findIndex((n) => n.id === id);
+    if (notebookIndex === -1) {
+      await fetch(`/api/notebooks/${id}`, {
+        method: 'DELETE',
+        headers: { 'x-folio-client-id': FOLIO_CLIENT_ID },
+      }).catch(() => {});
+      return;
+    }
+
+    const notebook = state.notebooks[notebookIndex];
+    const affectedNotes = state.notes
+      .filter((n) => n.notebookId === id || n.folder === notebook.name)
+      .map((n) => ({ id: n.id, notebookId: n.notebookId, folder: n.folder }));
+    const previousView = state.view;
+
+    const existingPending = pendingNotebookDeletes.get(id);
+    if (existingPending) clearTimeout(existingPending.timer);
+
+    const entry: PendingNotebookDelete = {
+      notebook,
+      notebookIndex,
+      affectedNotes,
+      previousView,
+      fired: false,
+      timer: setTimeout(() => {
+        const pending = pendingNotebookDeletes.get(id);
+        if (!pending) return;
+        pending.fired = true;
+        void fetch(`/api/notebooks/${id}`, {
+          method: 'DELETE',
+          headers: { 'x-folio-client-id': FOLIO_CLIENT_ID },
+        })
+          .then((res) => {
+            if (!res.ok && res.status !== 404) {
+              console.warn(`[folio] Failed to delete notebook ${id}: HTTP ${res.status}`);
+            }
+          })
+          .catch((err) => {
+            console.warn(`[folio] Failed to delete notebook ${id}`, err);
+          })
+          .finally(() => {
+            const current = pendingNotebookDeletes.get(id);
+            if (current && current.fired) pendingNotebookDeletes.delete(id);
+          });
+      }, DEFERRED_DELETE_MS),
+    };
+    pendingNotebookDeletes.set(id, entry);
+
     set((s) => ({
       notebooks: s.notebooks.filter((n) => n.id !== id),
       notes: s.notes.map((n) =>
-        n.notebookId === id ? { ...n, notebookId: null, folder: 'Unfiled' } : n
+        n.notebookId === id || n.folder === notebook.name
+          ? { ...n, notebookId: null, folder: 'Unfiled' }
+          : n
       ),
-      view: target && s.view === `folder:${target.name}` ? 'all' : s.view,
+      view: s.view === `folder:${notebook.name}` ? 'all' : s.view,
+      saving: savingActive(),
     }));
-    await fetch(`/api/notebooks/${id}`, { method: 'DELETE' }).catch(() => {});
+  },
+
+  undoDeleteNotebook: (id) => {
+    const pending = pendingNotebookDeletes.get(id);
+    if (!pending || pending.fired) return false;
+    clearTimeout(pending.timer);
+    pendingNotebookDeletes.delete(id);
+    set((s) => {
+      const notebooks = [...s.notebooks];
+      if (!notebooks.some((n) => n.id === pending.notebook.id)) {
+        const index = Math.max(0, Math.min(pending.notebookIndex, notebooks.length));
+        notebooks.splice(index, 0, pending.notebook);
+      }
+      const affectedById = new Map(pending.affectedNotes.map((a) => [a.id, a]));
+      const notes = s.notes.map((n) => {
+        const original = affectedById.get(n.id);
+        if (!original) return n;
+        return { ...n, notebookId: original.notebookId, folder: original.folder };
+      });
+      const shouldRestoreView =
+        pending.previousView === `folder:${pending.notebook.name}` && s.view === 'all';
+      return {
+        notebooks,
+        notes,
+        view: shouldRestoreView ? pending.previousView : s.view,
+      };
+    });
+    return true;
   },
 
   createNote: async (opts) => {
@@ -440,8 +705,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   updateNote: (id, patch, immediate = false) => {
+    const hasContentChange = ['title', 'folder', 'type', 'content', 'tags', 'properties'].some(
+      (key) => key in patch
+    );
     set((s) => ({
-      notes: s.notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: Date.now() } : n)),
+      notes: s.notes.map((n) =>
+        n.id === id
+          ? { ...n, ...patch, updatedAt: hasContentChange ? Date.now() : n.updatedAt }
+          : n
+      ),
       saving: true,
     }));
 
@@ -452,9 +724,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       pendingTimers.delete(id);
       const current = get().notes.find((n) => n.id === id);
       if (!current) {
-        set({ saving: false });
+        set({ saving: savingActive() });
         return;
       }
+      inFlightSaves.add(id);
+      set({ saving: true });
       try {
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           const count = enqueueNotePatch(id, current);
@@ -470,7 +744,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         const count = enqueueNotePatch(id, current);
         set({ isOffline: true, offlineQueueCount: count });
       } finally {
-        set({ saving: false });
+        inFlightSaves.delete(id);
+        set({ saving: savingActive() });
       }
     };
 
@@ -566,7 +841,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       const res = await fetch(`/api/notes/${noteId}/transcript/${segmentId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
         body: JSON.stringify(patch),
       });
       return res.ok;
@@ -586,15 +861,143 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clearTimeout(timer);
       pendingTimers.delete(id);
     }
+
+    const state = get();
+    const noteIndex = state.notes.findIndex((n) => n.id === id);
+    if (noteIndex === -1) {
+      await fetch(`/api/notes/${id}`, {
+        method: 'DELETE',
+        headers: { 'x-folio-client-id': FOLIO_CLIENT_ID },
+      }).catch(() => {});
+      set({ saving: savingActive() });
+      return;
+    }
+
+    const note = state.notes[noteIndex];
+    const proposals = state.proposals.filter((p) => p.noteId === id);
+    const wasActive = state.activeNoteId === id;
+    const remaining = state.notes.filter((n) => n.id !== id);
+    const nextActive = wasActive
+      ? remaining.find((n) => !n.archived)?.id ?? null
+      : state.activeNoteId;
+
+    const existingPending = pendingNoteDeletes.get(id);
+    if (existingPending) clearTimeout(existingPending.timer);
+
+    const entry: PendingNoteDelete = {
+      note,
+      noteIndex,
+      proposals,
+      wasActive,
+      fired: false,
+      timer: setTimeout(() => {
+        const pending = pendingNoteDeletes.get(id);
+        if (!pending) return;
+        pending.fired = true;
+        void fetch(`/api/notes/${id}`, {
+          method: 'DELETE',
+          headers: { 'x-folio-client-id': FOLIO_CLIENT_ID },
+        })
+          .then((res) => {
+            if (!res.ok && res.status !== 404) {
+              console.warn(`[folio] Failed to delete note ${id}: HTTP ${res.status}`);
+            }
+          })
+          .catch((err) => {
+            console.warn(`[folio] Failed to delete note ${id}`, err);
+          })
+          .finally(() => {
+            const current = pendingNoteDeletes.get(id);
+            if (!current || !current.fired) return;
+            pendingNoteDeletes.delete(id);
+            // If a concurrent sync resurrected the note while DELETE was in flight, remove it again.
+            if (get().notes.some((n) => n.id === id)) {
+              set((s) => {
+                const notes = s.notes.filter((n) => n.id !== id);
+                return {
+                  notes,
+                  proposals: s.proposals.filter((p) => p.noteId !== id),
+                  activeNoteId:
+                    s.activeNoteId === id
+                      ? notes.find((n) => !n.archived)?.id ?? null
+                      : s.activeNoteId,
+                };
+              });
+            }
+          });
+      }, DEFERRED_DELETE_MS),
+    };
+    pendingNoteDeletes.set(id, entry);
+
+    set({
+      notes: remaining,
+      proposals: state.proposals.filter((p) => p.noteId !== id),
+      activeNoteId: nextActive,
+      saving: savingActive(),
+    });
+  },
+
+  undoDeleteNote: (id) => {
+    const pending = pendingNoteDeletes.get(id);
+    if (!pending || pending.fired) return false;
+    clearTimeout(pending.timer);
+    pendingNoteDeletes.delete(id);
     set((s) => {
+      if (s.notes.some((n) => n.id === id)) {
+        return { activeNoteId: pending.wasActive ? id : s.activeNoteId };
+      }
+      const restored = [...s.notes];
+      const index = Math.max(0, Math.min(pending.noteIndex, restored.length));
+      restored.splice(index, 0, pending.note);
+      const existingProposalIds = new Set(s.proposals.map((p) => p.id));
+      const restoredProposals = pending.proposals.filter((p) => !existingProposalIds.has(p.id));
+      return {
+        notes: restored,
+        proposals: [...restoredProposals, ...s.proposals],
+        activeNoteId: pending.wasActive ? id : s.activeNoteId,
+      };
+    });
+    return true;
+  },
+
+  upsertNoteFromServer: (note) => {
+    if (!note || !note.id) return;
+    if (pendingNoteDeletes.has(note.id)) return;
+    const queued = new Set(getQueuedNoteIds());
+    if (hasPendingLocalChanges(note.id, queued)) return;
+    set((s) => {
+      const incoming =
+        note.notebookId && pendingNotebookDeletes.has(note.notebookId)
+          ? { ...note, notebookId: null, folder: 'Unfiled' }
+          : note;
+      const exists = s.notes.some((n) => n.id === incoming.id);
+      const notes = exists
+        ? s.notes.map((n) => (n.id === incoming.id ? incoming : n))
+        : [incoming, ...s.notes];
+      const activeNoteId =
+        s.activeNoteId && notes.some((n) => n.id === s.activeNoteId)
+          ? s.activeNoteId
+          : !incoming.archived
+          ? incoming.id
+          : s.activeNoteId;
+      return { notes, activeNoteId };
+    });
+  },
+
+  removeNoteFromServer: (id) => {
+    if (pendingNoteDeletes.has(id)) return;
+    const queued = new Set(getQueuedNoteIds());
+    if (hasPendingLocalChanges(id, queued)) return;
+    set((s) => {
+      if (!s.notes.some((n) => n.id === id)) return {};
       const remaining = s.notes.filter((n) => n.id !== id);
       return {
         notes: remaining,
         proposals: s.proposals.filter((p) => p.noteId !== id),
-        activeNoteId: s.activeNoteId === id ? remaining.find((n) => !n.archived)?.id ?? null : s.activeNoteId,
+        activeNoteId:
+          s.activeNoteId === id ? remaining.find((n) => !n.archived)?.id ?? null : s.activeNoteId,
       };
     });
-    await fetch(`/api/notes/${id}`, { method: 'DELETE', headers: { 'x-folio-client-id': FOLIO_CLIENT_ID } }).catch(() => {});
   },
 
   clipWebPage: async (url, folder) => {
@@ -635,7 +1038,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (!res.ok) {
         return { ok: false, count: 0, error: data.error || 'Import failed.' };
       }
-      await get().hydrate();
+      await get().hydrate({ silent: true });
       return { ok: true, count: Number(data.importedCount || 0) };
     } catch {
       return { ok: false, count: 0, error: 'Network error while importing files.' };
@@ -707,10 +1110,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) return { ok: false, error: data.error || 'Registration failed.' };
       set({ activeNoteId: null, aiMessages: [], aiChatSummary: '', aiCompactedCount: 0 });
-      await get().hydrate();
+      await get().hydrate({ silent: true });
       return { ok: true };
     } catch {
       return { ok: false, error: 'Network error during registration.' };
@@ -724,10 +1127,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) return { ok: false, error: data.error || 'Sign in failed.' };
-      set({ activeNoteId: null, aiMessages: [] });
-      await get().hydrate();
+      set({
+        activeNoteId: null,
+        aiMessages: [],
+        aiChatSummary: '',
+        aiCompactedCount: 0,
+      });
+      await get().hydrate({ silent: true });
       return { ok: true };
     } catch {
       return { ok: false, error: 'Network error during sign in.' };
@@ -737,7 +1145,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   authLogout: async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     set({ activeNoteId: null, aiMessages: [], aiChatSummary: '', aiCompactedCount: 0 });
-    await get().hydrate();
+    await get().hydrate({ silent: true });
   },
 
   pushAiMessage: (msg) => set((s) => ({ aiMessages: [...s.aiMessages, msg] })),
@@ -783,6 +1191,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       const res = await fetch('/api/workspace', { method: 'DELETE' });
       if (!res.ok) return false;
+      for (const timer of Array.from(pendingTimers.values())) clearTimeout(timer);
+      pendingTimers.clear();
+      for (const pending of Array.from(pendingNoteDeletes.values())) clearTimeout(pending.timer);
+      pendingNoteDeletes.clear();
+      for (const pending of Array.from(pendingNotebookDeletes.values())) clearTimeout(pending.timer);
+      pendingNotebookDeletes.clear();
+      inFlightSaves.clear();
       set({
         notebooks: [],
         notes: [],
@@ -792,10 +1207,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         activeNoteId: null,
         view: 'all',
         activeTag: null,
+        searchQuery: '',
+        sortBy: 'updated',
+        editorMode: 'write',
         aiMessages: [],
         aiChatSummary: '',
         aiCompactedCount: 0,
         enhanceDraft: null,
+        saving: false,
       });
       return true;
     } catch {
@@ -803,3 +1222,43 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 }));
+
+/**
+ * Best-effort synchronous flush of debounced note saves for page teardown.
+ * Uses fetch keepalive PATCH (sendBeacon cannot issue PATCH requests).
+ */
+export function flushPendingSavesSync(): void {
+  if (pendingTimers.size === 0) return;
+  const state = useWorkspaceStore.getState();
+  let enqueued = false;
+
+  for (const [id, timer] of Array.from(pendingTimers.entries())) {
+    clearTimeout(timer);
+    pendingTimers.delete(id);
+    const note = state.notes.find((n) => n.id === id);
+    if (!note) continue;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const count = enqueueNotePatch(id, note);
+      enqueued = true;
+      useWorkspaceStore.setState({ offlineQueueCount: count, isOffline: true });
+      continue;
+    }
+
+    try {
+      void fetch(`/api/notes/${id}`, {
+        method: 'PATCH',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
+        body: JSON.stringify(notePatchPayload(note)),
+      }).catch(() => {});
+    } catch {
+      // ignore teardown errors
+    }
+  }
+
+  useWorkspaceStore.setState({
+    saving: savingActive(),
+    ...(enqueued ? { offlineQueueCount: getOfflineQueueCount() } : {}),
+  });
+}

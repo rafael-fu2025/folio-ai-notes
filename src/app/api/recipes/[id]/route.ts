@@ -1,21 +1,35 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, NotFoundError, parseUuidParam } from '@/lib/api';
+import { enforceRateLimit } from '@/lib/rateLimit';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'recipes-delete', { max: 120, windowMs: 60_000 });
+
+    const recipeId = parseUuidParam(context.params?.id, 'recipe id');
     await ensureDatabaseReady();
-    await getPool().query(`DELETE FROM ai_recipes WHERE id = $1 AND user_id = $2`, [
-      context.params.id,
-      userId,
-    ]);
+
+    const res = await getPool().query<{ id: string }>(
+      `DELETE FROM ai_recipes WHERE id = $1 AND user_id = $2 RETURNING id`,
+      [recipeId, user.id]
+    );
+    if (res.rows.length === 0) {
+      throw new NotFoundError('Recipe not found.');
+    }
+
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
+    publishWorkspaceEvent(user.id, { resource: 'recipe', id: recipeId, clientId });
+
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to delete recipe';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

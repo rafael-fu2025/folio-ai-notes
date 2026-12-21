@@ -1,65 +1,98 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import {
+  NotFoundError,
+  apiError,
+  assertSameOrigin,
+  parseUuidParam,
+  readJson,
+} from '@/lib/api';
+import { requireUser } from '@/lib/auth';
+import { ensureDatabaseReady, withTransaction } from '@/lib/db';
+import { publishWorkspaceEvent } from '@/lib/realtime';
+import { transcriptSegmentPatchSchema } from '@/lib/validation';
+
+export const dynamic = 'force-dynamic';
 
 export async function PATCH(
   req: Request,
   context: { params: { id: string; segmentId: string } }
 ) {
   try {
+    const user = await requireUser();
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id, 'id');
+    const segmentId = parseUuidParam(context.params.segmentId, 'segmentId');
+    const body = await readJson(req, transcriptSegmentPatchSchema, 64 * 1024);
+
     await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
-    const body = (await req.json()) as { speaker?: string; text?: string };
 
-    const fields: string[] = [];
-    const params: unknown[] = [];
-    let idx = 1;
+    const segment = await withTransaction(async (client) => {
+      const res = await client.query<{ id: string; speaker: string; text: string }>(
+        `UPDATE transcript_segments
+         SET speaker = COALESCE($1, speaker), text = COALESCE($2, text)
+         WHERE id = $3 AND note_id = $4 AND user_id = $5
+         RETURNING id, speaker, text`,
+        [body.speaker ?? null, body.text ?? null, segmentId, noteId, user.id]
+      );
+      const row = res.rows[0];
+      if (!row) {
+        throw new NotFoundError('Segment not found.');
+      }
+      await client.query(
+        `UPDATE notes SET updated_at = now() WHERE id = $1 AND user_id = $2`,
+        [noteId, user.id]
+      );
+      return row;
+    });
 
-    if (typeof body.speaker === 'string' && body.speaker.trim()) {
-      fields.push(`speaker = $${idx++}`);
-      params.push(body.speaker.trim());
-    }
-    if (typeof body.text === 'string' && body.text.trim()) {
-      fields.push(`text = $${idx++}`);
-      params.push(body.text.trim());
-    }
+    publishWorkspaceEvent(user.id, {
+      resource: 'transcript',
+      id: noteId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
 
-    if (fields.length === 0) {
-      return NextResponse.json({ error: 'Nothing to update.' }, { status: 400 });
-    }
-
-    params.push(context.params.segmentId, context.params.id, userId);
-    const res = await getPool().query(
-      `UPDATE transcript_segments
-       SET ${fields.join(', ')}
-       WHERE id = $${idx++} AND note_id = $${idx++} AND user_id = $${idx}
-       RETURNING id, speaker, text`,
-      params
-    );
-    if (!res.rows[0]) {
-      return NextResponse.json({ error: 'Segment not found.' }, { status: 404 });
-    }
-    return NextResponse.json({ ok: true, segment: res.rows[0] });
+    return NextResponse.json({ ok: true, segment });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to update segment';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: { id: string; segmentId: string } }
 ) {
   try {
+    const user = await requireUser();
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id, 'id');
+    const segmentId = parseUuidParam(context.params.segmentId, 'segmentId');
+
     await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
-    await getPool().query(
-      `DELETE FROM transcript_segments WHERE id = $1 AND note_id = $2 AND user_id = $3`,
-      [context.params.segmentId, context.params.id, userId]
-    );
+
+    await withTransaction(async (client) => {
+      const res = await client.query<{ id: string }>(
+        `DELETE FROM transcript_segments
+         WHERE id = $1 AND note_id = $2 AND user_id = $3
+         RETURNING id`,
+        [segmentId, noteId, user.id]
+      );
+      if (!res.rows[0]) {
+        throw new NotFoundError('Segment not found.');
+      }
+      await client.query(
+        `UPDATE notes SET updated_at = now() WHERE id = $1 AND user_id = $2`,
+        [noteId, user.id]
+      );
+    });
+
+    publishWorkspaceEvent(user.id, {
+      resource: 'transcript',
+      id: noteId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
+
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to delete segment';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

@@ -1,22 +1,44 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { cookies } from 'next/headers';
-import { deleteSessionByToken, SESSION_COOKIE } from '@/lib/auth';
+import { deleteSessionByToken, SESSION_COOKIE, sessionCookieOptions } from '@/lib/auth';
+import { assertSameOrigin, apiError } from '@/lib/api';
 
-export async function POST() {
+export const dynamic = 'force-dynamic';
+
+function readCookieToken(req: Request): string | null {
+  const nextReq = req as unknown as NextRequest;
+  const fromRequest = nextReq.cookies?.get?.(SESSION_COOKIE)?.value;
+  if (fromRequest) return fromRequest;
   try {
-    const token = cookies().get(SESSION_COOKIE)?.value;
+    return cookies().get(SESSION_COOKIE)?.value || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function POST(req: Request) {
+  try {
+    assertSameOrigin(req);
+    const token = readCookieToken(req);
     if (token) {
-      await deleteSessionByToken(token).catch(() => {});
+      try {
+        await deleteSessionByToken(token);
+      } catch (err) {
+        console.warn(
+          '[auth/logout] Failed to delete session:',
+          err instanceof Error ? err.message : err
+        );
+      }
     }
+
     const res = NextResponse.json({ ok: true });
     res.cookies.set(SESSION_COOKIE, '', {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
+      ...sessionCookieOptions(0),
       maxAge: 0,
+      expires: new Date(0),
     });
     return res;
-  } catch {
-    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return apiError(err);
   }
 }

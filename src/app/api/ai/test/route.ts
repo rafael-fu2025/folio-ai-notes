@@ -1,33 +1,69 @@
 import { requireAdminUser } from '@/lib/auth';
 import { NextResponse } from 'next/server';
-import { AiConfig } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { mergeAiConfigSecrets, AiConfigMergeInput } from '@/lib/aiConfigMask';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { aiConfigSchema } from '@/lib/validation';
+import { validateAiEndpoint, UnsafeUrlError } from '@/lib/safeFetch';
+import { enforceRateLimit } from '@/lib/rateLimit';
+import { z } from 'zod';
+
+const testBodySchema = z
+  .object({ aiConfig: aiConfigSchema.optional() })
+  .passthrough();
 
 export async function POST(req: Request) {
   try {
-    const admin = await requireAdminUser();
-    if (!admin) {
-      return NextResponse.json({ ok: false, error: 'Admin access required.' }, { status: 403 });
-    }
-    const { aiConfig } = (await req.json()) as { aiConfig: AiConfig };
-    if (!aiConfig?.endpointUrl?.trim()) {
+    assertSameOrigin(req);
+    await requireAdminUser();
+    enforceRateLimit(req, 'ai-test', { max: 30, windowMs: 60_000 });
+
+    const parsedBody = await readJson(req, testBodySchema, 100_000);
+    const existing = await getAiConfigFromDb();
+    const incoming = (parsedBody.aiConfig || parsedBody) as AiConfigMergeInput;
+    const merged = mergeAiConfigSecrets(incoming, existing);
+    const provider = merged.provider === 'local' ? 'local' : 'custom';
+
+    if (!merged.endpointUrl?.trim() || merged.endpointUrl.trim() === 'configured-by-admin') {
       return NextResponse.json(
         { ok: false, message: 'Enter an OpenAI-compatible endpoint URL first.' },
         { status: 400 }
       );
     }
-    const res = await requestOpenAICompatible(aiConfig, 'Reply with OK.', 'Connection health check');
+
+    try {
+      await validateAiEndpoint(merged.endpointUrl, provider);
+    } catch (err) {
+      if (err instanceof UnsafeUrlError) {
+        return NextResponse.json(
+          { ok: false, message: 'Endpoint URL is not allowed.' },
+          { status: 400 }
+        );
+      }
+      throw err;
+    }
+
+    const res = await requestOpenAICompatible(
+      merged,
+      'Reply with OK.',
+      'Connection health check',
+      undefined,
+      undefined,
+      undefined,
+      { timeoutMs: 45_000 }
+    );
     if (res.ok) {
       return NextResponse.json({
         ok: true,
-        message: `Connected to ${aiConfig.model || 'endpoint'}: "${(res.text || 'OK').slice(0, 80)}"`,
+        message: `Connected to ${merged.model || 'endpoint'}: "${(res.text || 'OK').slice(0, 80)}"`,
       });
     }
     return NextResponse.json({
       ok: false,
       message: res.error || 'Endpoint unreachable.',
     });
-  } catch {
-    return NextResponse.json({ ok: false, message: 'Failed to test endpoint.' }, { status: 400 });
+  } catch (err) {
+    return apiError(err);
   }
 }

@@ -6,9 +6,17 @@ import {
   parseTimestampToMs,
   withTransaction,
 } from '@/lib/db';
-import { getCurrentUser, getCurrentUserId } from '@/lib/auth';
+import { getCurrentUserId, requireUser } from '@/lib/auth';
 import { decryptSecret, encryptSecret } from '@/lib/crypto';
 import { syncNoteChunks } from '@/lib/ai/rag';
+import {
+  maskAiConfig,
+  mergeAiConfigSecrets,
+  type AiConfigMergeInput,
+} from '@/lib/aiConfigMask';
+import { getTranscriptionConfig } from '@/lib/transcriptionConfig';
+import { NotFoundError } from '@/lib/api';
+import { assertNotebookCapacityByUserId } from '@/lib/tierGuards';
 import {
   ActionProposal,
   AiChatMessage,
@@ -38,11 +46,17 @@ export interface WorkspacePayload {
   aiMessages: AiChatMessage[];
   aiChatSummary: string;
   aiCompactedCount: number;
+  /** Masked global transcription availability (no secrets). */
+  transcription: {
+    geminiConfigured: boolean;
+    geminiModel: string;
+    vocabulary: string;
+  };
 }
 
 export async function loadWorkspace(): Promise<WorkspacePayload> {
   await ensureDatabaseReady();
-  const user = await getCurrentUser();
+  const user = await requireUser();
   const userId = user.id;
   const pool = getPool();
 
@@ -76,11 +90,13 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         is_archived: boolean;
         is_private: boolean;
         share_token: string | null;
+        share_expires_at: Date | null;
         created_at: Date;
         updated_at: Date;
       }>(
         `SELECT n.id, n.notebook_id, nb.name AS notebook_name, n.title, n.note_type, n.content_md,
-                n.properties, n.tags, n.is_pinned, n.is_archived, n.is_private, n.share_token, n.created_at, n.updated_at
+                n.properties, n.tags, n.is_pinned, n.is_archived, n.is_private, n.share_token,
+                n.share_expires_at, n.created_at, n.updated_at
          FROM notes n
          LEFT JOIN notebooks nb ON nb.id = n.notebook_id
          WHERE n.user_id = $1
@@ -93,9 +109,10 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         reason: string;
         title: string;
         content_md: string;
+        metadata: Record<string, unknown> | null;
         created_at: Date;
       }>(
-        `SELECT id, note_id, reason, title, content_md, created_at
+        `SELECT id, note_id, reason, title, content_md, metadata, created_at
          FROM note_snapshots
          WHERE user_id = $1
          ORDER BY created_at DESC`,
@@ -118,18 +135,9 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         `SELECT DISTINCT note_id FROM audio_recordings WHERE user_id = $1`,
         [userId]
       ),
-      pool.query<{
-        provider: string;
-        base_url: string;
-        model: string;
-        api_key_enc: string | null;
-        temperature: number;
-        tone: string;
-        system_prompt: string;
-      }>(
-        `SELECT provider, base_url, model, api_key_enc, temperature, tone, system_prompt
-         FROM system_ai_settings
-         WHERE id = 1`
+      getPool().query<AiSettingsRow>(
+        `SELECT provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+         FROM system_ai_settings WHERE id = 1`
       ),
       pool.query<{ id: string; name: string; prompt: string }>(
         `SELECT id, name, prompt FROM ai_recipes WHERE user_id = $1 ORDER BY created_at ASC`,
@@ -199,6 +207,7 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
       savedAt: new Date(row.created_at).getTime(),
       title: row.title,
       content: row.content_md,
+      metadata: (row.metadata as Record<string, unknown> | null) ?? null,
     });
     snapshotsByNote.set(row.note_id, list);
   }
@@ -238,6 +247,7 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
       archived: r.is_archived,
       isPrivate: Boolean(r.is_private),
       shareToken: r.share_token ?? null,
+      shareExpiresAt: r.share_expires_at ? new Date(r.share_expires_at).getTime() : null,
       hasTranscript: segs.length > 0,
       hasAudio: notesWithAudio.has(r.id),
       transcript: segs,
@@ -248,20 +258,10 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
     };
   });
 
-  const sRow = settingsRes.rows[0];
-  const aiConfig: AiConfig = sRow
-    ? {
-        provider: sRow.provider === 'custom' ? 'custom' : 'local',
-        endpointUrl: sRow.base_url ? 'configured-by-admin' : '',
-        model: sRow.model || '',
-        apiKey: '',
-        apiKeys: [],
-        temperature: Number.isFinite(Number(sRow.temperature)) ? Number(sRow.temperature) : 0.3,
-        tone:
-          sRow.tone === 'executive' || sRow.tone === 'detailed' ? sRow.tone : 'concise',
-        systemPrompt: sRow.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
-      }
-    : { ...EMPTY_AI_CONFIG };
+  // Never expose endpoint URLs or API keys to regular workspace clients.
+  const settingsRow = settingsRes.rows[0];
+  const realAiConfig: AiConfig = settingsRow ? rowToAiConfig(settingsRow) : { ...EMPTY_AI_CONFIG };
+  const aiConfig: AiConfig = maskAiConfig(realAiConfig, { includeEndpointUrl: false });
 
   const recipes: AiRecipe[] = recipesRes.rows.map((r) => ({
     id: r.id,
@@ -304,6 +304,13 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
   const aiChatSummary = chatSessRes.rows[0]?.summary || '';
   const aiCompactedCount = Number(chatSessRes.rows[0]?.compacted_count || 0);
 
+  const transcriptionCfg = await getTranscriptionConfig();
+  const transcription = {
+    geminiConfigured: Boolean(transcriptionCfg.geminiApiKey),
+    geminiModel: transcriptionCfg.geminiModel,
+    vocabulary: transcriptionCfg.vocabulary,
+  };
+
   return {
     user,
     notebooks,
@@ -315,7 +322,69 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
     aiMessages,
     aiChatSummary,
     aiCompactedCount,
+    transcription,
   };
+}
+
+async function syncWikiLinks(
+  client: PoolClient,
+  userId: string,
+  noteId: string,
+  content: string
+): Promise<void> {
+  await client.query(`DELETE FROM note_links WHERE user_id = $1 AND source_note_id = $2`, [
+    userId,
+    noteId,
+  ]);
+  const links = extractWikiLinks(content);
+  if (links.length === 0) return;
+
+  const lowerLinks = Array.from(new Set(links.map((l) => l.toLowerCase())));
+  const targets = await client.query<{ id: string }>(
+    `SELECT id FROM notes
+     WHERE user_id = $1 AND id != $2 AND LOWER(title) = ANY($3::text[])`,
+    [userId, noteId, lowerLinks]
+  );
+  for (const row of targets.rows) {
+    await client.query(
+      `INSERT INTO note_links (source_note_id, target_note_id, user_id)
+       VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING`,
+      [noteId, row.id, userId]
+    );
+  }
+}
+
+type SyncNoteChunksWithOptions = (
+  client: PoolClient,
+  userId: string,
+  noteId: string,
+  title: string,
+  content: string,
+  aiConfig: AiConfig | null | undefined,
+  options: { transcriptText?: string }
+) => Promise<number>;
+
+// rag.ts is updated concurrently to accept a 7th `{ transcriptText }` argument.
+// Typing the call this way keeps this module compiling either way; plain JS
+// ignores the extra argument on the older signature.
+const syncChunks: SyncNoteChunksWithOptions =
+  syncNoteChunks as unknown as SyncNoteChunksWithOptions;
+
+export interface SyncNoteDerivedOptions {
+  aiConfig?: AiConfig | null;
+  isPrivate?: boolean;
+  transcriptText?: string;
+}
+
+async function loadAiConfigForClient(client: PoolClient): Promise<AiConfig> {
+  const res = await client.query<AiSettingsRow>(
+    `SELECT provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+     FROM system_ai_settings WHERE id = 1`
+  );
+  const row = res.rows[0];
+  if (!row) return { ...EMPTY_AI_CONFIG };
+  return rowToAiConfig(row);
 }
 
 export async function syncNoteDerivedTables(
@@ -323,9 +392,26 @@ export async function syncNoteDerivedTables(
   noteId: string,
   content: string,
   title?: string,
-  userIdOverride?: string
+  userIdOverride?: string,
+  options?: SyncNoteDerivedOptions
 ): Promise<void> {
   const userId = userIdOverride || (await getCurrentUserId());
+
+  let noteRow: { title: string; is_private: boolean; note_type: string } | null = null;
+  if (
+    title === undefined ||
+    options?.isPrivate === undefined ||
+    options?.transcriptText === undefined
+  ) {
+    const res = await client.query<{ title: string; is_private: boolean; note_type: string }>(
+      `SELECT title, is_private, note_type FROM notes WHERE id = $1 AND user_id = $2`,
+      [noteId, userId]
+    );
+    noteRow = res.rows[0] ?? null;
+  }
+  const resolvedTitle = title !== undefined ? title : noteRow?.title ?? '';
+  const isPrivate =
+    options?.isPrivate !== undefined ? Boolean(options.isPrivate) : Boolean(noteRow?.is_private);
 
   // 1. Sync tasks
   await client.query(`DELETE FROM tasks WHERE user_id = $1 AND note_id = $2`, [
@@ -342,39 +428,64 @@ export async function syncNoteDerivedTables(
     );
   }
 
-  // 2. Sync wiki-links
-  await client.query(`DELETE FROM note_links WHERE user_id = $1 AND source_note_id = $2`, [
-    userId,
-    noteId,
-  ]);
-  const links = extractWikiLinks(content);
-  if (links.length > 0) {
-    const lowerLinks = links.map((l) => l.toLowerCase());
-    const targets = await client.query<{ id: string }>(
-      `SELECT id FROM notes
-       WHERE user_id = $1 AND id != $2 AND LOWER(title) = ANY($3::text[])`,
-      [userId, noteId, lowerLinks]
-    );
-    for (const row of targets.rows) {
-      await client.query(
-        `INSERT INTO note_links (source_note_id, target_note_id, user_id)
-         VALUES ($1, $2, $3)
-         ON CONFLICT DO NOTHING`,
-        [noteId, row.id, userId]
-      );
-    }
-  }
+  // 2. Sync wiki-links (titles resolve to existing notes of the same user)
+  await syncWikiLinks(client, userId, noteId, content);
 
   // 3. Sync searchable note_chunks for full-text & pgvector RAG
-  let resolvedTitle = title;
-  if (resolvedTitle === undefined) {
-    const tRes = await client.query<{ title: string }>(
-      `SELECT title FROM notes WHERE id = $1 AND user_id = $2`,
+  if (isPrivate) {
+    // Privacy-locked notes must never be indexed for retrieval.
+    await client.query(`DELETE FROM note_chunks WHERE note_id = $1 AND user_id = $2`, [
+      noteId,
+      userId,
+    ]);
+    return;
+  }
+
+  let aiConfig: AiConfig | null;
+  if (options && options.aiConfig !== undefined) {
+    aiConfig = options.aiConfig;
+  } else {
+    // Use the same client so callers inside a transaction never deadlock on the pool.
+    aiConfig = await loadAiConfigForClient(client);
+  }
+
+  let transcriptText = options?.transcriptText;
+  if (transcriptText === undefined) {
+    const segRes = await client.query<{ text: string }>(
+      `SELECT text FROM transcript_segments
+       WHERE note_id = $1 AND user_id = $2
+       ORDER BY start_ms ASC, created_at ASC`,
       [noteId, userId]
     );
-    resolvedTitle = tRes.rows[0]?.title || '';
+    transcriptText = segRes.rows.map((r) => r.text).filter(Boolean).join('\n');
   }
-  await syncNoteChunks(client, userId, noteId, resolvedTitle, content, null);
+
+  await syncChunks(client, userId, noteId, resolvedTitle, content, aiConfig, {
+    transcriptText,
+  });
+}
+
+/**
+ * Re-resolve wiki-links for notes whose content references `[[title]]`.
+ * Useful after a note title changes so inbound links stay accurate.
+ */
+export async function resyncWikiLinksForTitle(
+  client: PoolClient,
+  userId: string,
+  title: string
+): Promise<void> {
+  const cleanTitle = (title || '').trim();
+  if (!cleanTitle) return;
+  const escaped = cleanTitle.replace(/([!%_])/g, '!$1');
+  const pattern = `%[[${escaped}]]%`;
+  const res = await client.query<{ id: string; content_md: string | null }>(
+    `SELECT id, content_md FROM notes
+     WHERE user_id = $1 AND content_md ILIKE $2 ESCAPE '!'`,
+    [userId, pattern]
+  );
+  for (const row of res.rows) {
+    await syncWikiLinks(client, userId, row.id, row.content_md || '');
+  }
 }
 
 export async function resolveNotebookIdByName(
@@ -382,22 +493,28 @@ export async function resolveNotebookIdByName(
   folderName?: string | null,
   userIdOverride?: string
 ): Promise<string | null> {
-  if (!folderName || !folderName.trim() || folderName === 'Unfiled') {
+  const clean = (folderName || '').trim();
+  if (!clean || clean === 'Unfiled') {
     return null;
   }
   const userId = userIdOverride || (await getCurrentUserId());
-  const clean = folderName.trim();
   const existing = await client.query<{ id: string }>(
     `SELECT id FROM notebooks WHERE user_id = $1 AND name = $2`,
     [userId, clean]
   );
   if (existing.rows[0]) return existing.rows[0].id;
 
+  // Implicit notebook creation must respect the same tier limits as the
+  // explicit notebook endpoint.
+  await assertNotebookCapacityByUserId(client, userId);
+
   const created = await client.query<{ id: string }>(
-    `INSERT INTO notebooks (user_id, name) VALUES ($1, $2) RETURNING id`,
+    `INSERT INTO notebooks (user_id, name) VALUES ($1, $2)
+     ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name
+     RETURNING id`,
     [userId, clean]
   );
-  return created.rows[0].id;
+  return created.rows[0]?.id ?? null;
 }
 
 function parseBackupKeys(enc: string | null | undefined): string[] {
@@ -417,59 +534,33 @@ function parseBackupKeys(enc: string | null | undefined): string[] {
   return [];
 }
 
-function normalizeAiConfigFields(body: AiConfig) {
-  const provider: 'local' | 'custom' = body.provider === 'custom' ? 'custom' : 'local';
-  const baseUrl = (body.endpointUrl || '').trim();
-  const model = (body.model || '').trim();
-  const apiKeyPlain = (body.apiKey || '').trim();
-  const apiKeyEncrypted = encryptSecret(apiKeyPlain);
-  const rawBackupKeys = Array.isArray(body.apiKeys) ? body.apiKeys : [];
-  const cleanBackupKeys = Array.from(
-    new Set(
-      rawBackupKeys
-        .filter((k): k is string => typeof k === 'string')
-        .map((k) => k.trim())
-        .filter((k) => Boolean(k) && k !== apiKeyPlain)
-    )
-  );
-  const apiKeysEncrypted =
-    cleanBackupKeys.length > 0 ? encryptSecret(JSON.stringify(cleanBackupKeys)) : null;
-  const temperature = Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.3;
-  const tone: AiConfig['tone'] =
-    body.tone === 'executive' || body.tone === 'detailed' ? body.tone : 'concise';
-  const systemPrompt = body.systemPrompt || '';
-  return {
-    provider,
-    baseUrl,
-    model,
-    apiKeyPlain,
-    apiKeyEncrypted,
-    cleanBackupKeys,
-    apiKeysEncrypted,
-    temperature,
-    tone,
-    systemPrompt,
-  };
+interface AiSettingsRow {
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key_enc: string | null;
+  api_keys_enc: string | null;
+  temperature: number;
+  tone: string;
+  system_prompt: string;
+  active_profile_id?: string | null;
 }
 
-export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
-  await ensureDatabaseReady();
-  const res = await getPool().query<{
-    provider: string;
-    base_url: string;
-    model: string;
-    api_key_enc: string | null;
-    api_keys_enc: string | null;
-    temperature: number;
-    tone: string;
-    system_prompt: string;
-    active_profile_id: string | null;
-  }>(
-    `SELECT provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
-     FROM system_ai_settings WHERE id = 1`
-  );
-  const row = res.rows[0];
-  if (!row) return { ...EMPTY_AI_CONFIG };
+interface AiProfileRow extends AiSettingsRow {
+  id: string;
+  name: string;
+  updated_at: Date;
+}
+
+function normalizeTone(tone: string | null | undefined): AiConfig['tone'] {
+  return tone === 'executive' || tone === 'detailed' ? tone : 'concise';
+}
+
+function rowToAiConfig(row: AiSettingsRow, activeProfileIdOverride?: string | null): AiConfig {
+  const activeProfileId =
+    activeProfileIdOverride !== undefined
+      ? activeProfileIdOverride
+      : row.active_profile_id ?? null;
   return {
     provider: row.provider === 'custom' ? 'custom' : 'local',
     endpointUrl: row.base_url || '',
@@ -477,17 +568,69 @@ export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiCon
     apiKey: decryptSecret(row.api_key_enc),
     apiKeys: parseBackupKeys(row.api_keys_enc),
     temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
-    tone: row.tone === 'executive' || row.tone === 'detailed' ? row.tone : 'concise',
+    tone: normalizeTone(row.tone),
     systemPrompt: row.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
-    activeProfileId: row.active_profile_id ?? null,
+    activeProfileId,
   };
 }
 
-export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
-  await ensureDatabaseReady();
-  const f = normalizeAiConfigFields(body);
-  const activeProfileId = body.activeProfileId ?? null;
+function rowToAiProviderProfile(row: AiProfileRow): AiProviderProfile {
+  const config = rowToAiConfig(row);
+  return {
+    id: row.id,
+    name: row.name,
+    provider: config.provider,
+    endpointUrl: config.endpointUrl,
+    model: config.model,
+    apiKey: config.apiKey,
+    apiKeys: config.apiKeys ?? [],
+    temperature: config.temperature,
+    tone: config.tone,
+    systemPrompt: config.systemPrompt,
+    updatedAt: new Date(row.updated_at).getTime(),
+  };
+}
 
+/**
+ * Encrypt secrets for storage and normalize the backup-key list (deduped and
+ * never repeating the primary key).
+ */
+function sealAiConfigSecrets(config: AiConfig): {
+  apiKeyPlain: string;
+  backupKeys: string[];
+  apiKeyEncrypted: string | null;
+  apiKeysEncrypted: string | null;
+} {
+  const apiKeyPlain = (config.apiKey || '').trim();
+  const backupKeys = Array.from(
+    new Set(
+      (Array.isArray(config.apiKeys) ? config.apiKeys : [])
+        .map((k) => (typeof k === 'string' ? k.trim() : ''))
+        .filter((k) => Boolean(k) && k !== apiKeyPlain)
+    )
+  );
+  return {
+    apiKeyPlain,
+    backupKeys,
+    apiKeyEncrypted: apiKeyPlain ? encryptSecret(apiKeyPlain) : null,
+    apiKeysEncrypted: backupKeys.length > 0 ? encryptSecret(JSON.stringify(backupKeys)) : null,
+  };
+}
+
+/** Ignore the client-side placeholder so stored endpoint URLs are preserved. */
+function sanitizeAiConfigInput(input: AiConfigMergeInput): AiConfigMergeInput {
+  const out: AiConfigMergeInput = { ...input };
+  if (typeof out.endpointUrl === 'string' && out.endpointUrl.trim() === 'configured-by-admin') {
+    out.endpointUrl = undefined;
+  }
+  return out;
+}
+
+async function persistSystemAiSettings(
+  config: AiConfig,
+  activeProfileId: string | null
+): Promise<ReturnType<typeof sealAiConfigSecrets>> {
+  const stored = sealAiConfigSecrets(config);
   await getPool().query(
     `INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
      VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, now())
@@ -503,70 +646,75 @@ export async function saveGlobalAiConfig(body: AiConfig): Promise<AiConfig> {
        active_profile_id = EXCLUDED.active_profile_id,
        updated_at = now()`,
     [
-      f.provider,
-      f.baseUrl,
-      f.model,
-      f.apiKeyEncrypted,
-      f.apiKeysEncrypted,
-      f.temperature,
-      f.tone,
-      f.systemPrompt,
+      config.provider,
+      config.endpointUrl,
+      config.model,
+      stored.apiKeyEncrypted,
+      stored.apiKeysEncrypted,
+      config.temperature,
+      config.tone,
+      config.systemPrompt,
       activeProfileId,
     ]
   );
+  return stored;
+}
+
+export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
+  await ensureDatabaseReady();
+  const res = await getPool().query<AiSettingsRow>(
+    `SELECT provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+     FROM system_ai_settings WHERE id = 1`
+  );
+  const row = res.rows[0];
+  if (!row) return { ...EMPTY_AI_CONFIG };
+  return rowToAiConfig(row);
+}
+
+/**
+ * Save the global AI configuration. Blank secrets/fields in the incoming body
+ * preserve stored values (use clearApiKey/clearApiKeys to remove secrets).
+ * Returns the REAL saved config (including secrets); callers must mask it.
+ */
+export async function saveGlobalAiConfig(body: AiConfigMergeInput): Promise<AiConfig> {
+  await ensureDatabaseReady();
+  const existing = await getAiConfigFromDb();
+  const merged = mergeAiConfigSecrets(sanitizeAiConfigInput(body), existing);
+  const activeProfileId = merged.activeProfileId ?? null;
+
+  const stored = await persistSystemAiSettings(merged, activeProfileId);
 
   return {
-    provider: f.provider,
-    endpointUrl: f.baseUrl,
-    model: f.model,
-    apiKey: f.apiKeyPlain,
-    apiKeys: f.cleanBackupKeys,
-    temperature: f.temperature,
-    tone: f.tone,
-    systemPrompt: f.systemPrompt,
+    provider: merged.provider,
+    endpointUrl: merged.endpointUrl,
+    model: merged.model,
+    apiKey: stored.apiKeyPlain,
+    apiKeys: stored.backupKeys,
+    temperature: merged.temperature,
+    tone: merged.tone,
+    systemPrompt: merged.systemPrompt,
     activeProfileId,
   };
 }
 
+/**
+ * Returns REAL profiles including decrypted keys; admin routes mask them.
+ */
 export async function listAiProviderProfiles(): Promise<AiProviderProfile[]> {
   await ensureDatabaseReady();
-  const res = await getPool().query<{
-    id: string;
-    name: string;
-    provider: string;
-    base_url: string;
-    model: string;
-    api_key_enc: string | null;
-    api_keys_enc: string | null;
-    temperature: number;
-    tone: string;
-    system_prompt: string;
-    updated_at: Date;
-  }>(
+  const res = await getPool().query<AiProfileRow>(
     `SELECT id, name, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
      FROM system_ai_profiles
      ORDER BY updated_at DESC`
   );
 
-  return res.rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    provider: r.provider === 'custom' ? 'custom' : 'local',
-    endpointUrl: r.base_url || '',
-    model: r.model || '',
-    apiKey: decryptSecret(r.api_key_enc),
-    apiKeys: parseBackupKeys(r.api_keys_enc),
-    temperature: Number.isFinite(Number(r.temperature)) ? Number(r.temperature) : 0.3,
-    tone: r.tone === 'executive' || r.tone === 'detailed' ? r.tone : 'concise',
-    systemPrompt: r.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
-    updatedAt: new Date(r.updated_at).getTime(),
-  }));
+  return res.rows.map(rowToAiProviderProfile);
 }
 
 export async function saveAiProviderProfile(input: {
   id?: string | null;
   name: string;
-  config: AiConfig;
+  config: AiConfigMergeInput;
   activate?: boolean;
 }): Promise<{ profile: AiProviderProfile; aiConfig?: AiConfig }> {
   await ensureDatabaseReady();
@@ -574,8 +722,27 @@ export async function saveAiProviderProfile(input: {
   if (!cleanName) {
     throw new Error('Provider profile name is required.');
   }
-  const f = normalizeAiConfigFields(input.config);
   const pool = getPool();
+
+  let existingProfile: AiProfileRow | null = null;
+  if (input.id) {
+    const ex = await pool.query<AiProfileRow>(
+      `SELECT id, name, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
+       FROM system_ai_profiles
+       WHERE id = $1`,
+      [input.id]
+    );
+    existingProfile = ex.rows[0] ?? null;
+    if (!existingProfile) {
+      throw new Error('Saved provider profile not found.');
+    }
+  }
+
+  const baseConfig: AiConfig = existingProfile
+    ? rowToAiConfig(existingProfile)
+    : { ...EMPTY_AI_CONFIG, endpointUrl: '', model: '' };
+  const merged = mergeAiConfigSecrets(sanitizeAiConfigInput(input.config), baseConfig);
+  const stored = sealAiConfigSecrets(merged);
 
   let row: { id: string; updated_at: Date };
   if (input.id) {
@@ -587,14 +754,14 @@ export async function saveAiProviderProfile(input: {
        RETURNING id, updated_at`,
       [
         cleanName,
-        f.provider,
-        f.baseUrl,
-        f.model,
-        f.apiKeyEncrypted,
-        f.apiKeysEncrypted,
-        f.temperature,
-        f.tone,
-        f.systemPrompt,
+        merged.provider,
+        merged.endpointUrl,
+        merged.model,
+        stored.apiKeyEncrypted,
+        stored.apiKeysEncrypted,
+        merged.temperature,
+        merged.tone,
+        merged.systemPrompt,
         input.id,
       ]
     );
@@ -609,14 +776,14 @@ export async function saveAiProviderProfile(input: {
        RETURNING id, updated_at`,
       [
         cleanName,
-        f.provider,
-        f.baseUrl,
-        f.model,
-        f.apiKeyEncrypted,
-        f.apiKeysEncrypted,
-        f.temperature,
-        f.tone,
-        f.systemPrompt,
+        merged.provider,
+        merged.endpointUrl,
+        merged.model,
+        stored.apiKeyEncrypted,
+        stored.apiKeysEncrypted,
+        merged.temperature,
+        merged.tone,
+        merged.systemPrompt,
       ]
     );
     row = ins.rows[0];
@@ -625,23 +792,31 @@ export async function saveAiProviderProfile(input: {
   const profile: AiProviderProfile = {
     id: row.id,
     name: cleanName,
-    provider: f.provider,
-    endpointUrl: f.baseUrl,
-    model: f.model,
-    apiKey: f.apiKeyPlain,
-    apiKeys: f.cleanBackupKeys,
-    temperature: f.temperature,
-    tone: f.tone,
-    systemPrompt: f.systemPrompt,
+    provider: merged.provider,
+    endpointUrl: merged.endpointUrl,
+    model: merged.model,
+    apiKey: stored.apiKeyPlain,
+    apiKeys: stored.backupKeys,
+    temperature: merged.temperature,
+    tone: merged.tone,
+    systemPrompt: merged.systemPrompt,
     updatedAt: new Date(row.updated_at).getTime(),
   };
 
   if (input.activate) {
-    const aiConfig = await saveGlobalAiConfig({
-      ...input.config,
+    const activeConfig: AiConfig = {
+      provider: merged.provider,
+      endpointUrl: merged.endpointUrl,
+      model: merged.model,
+      apiKey: stored.apiKeyPlain,
+      apiKeys: stored.backupKeys,
+      temperature: merged.temperature,
+      tone: merged.tone,
+      systemPrompt: merged.systemPrompt,
       activeProfileId: profile.id,
-    });
-    return { profile, aiConfig };
+    };
+    await persistSystemAiSettings(activeConfig, profile.id);
+    return { profile, aiConfig: activeConfig };
   }
 
   return { profile };
@@ -650,18 +825,8 @@ export async function saveAiProviderProfile(input: {
 export async function activateAiProviderProfile(profileId: string): Promise<AiConfig | null> {
   await ensureDatabaseReady();
   const pool = getPool();
-  const res = await pool.query<{
-    id: string;
-    provider: string;
-    base_url: string;
-    model: string;
-    api_key_enc: string | null;
-    api_keys_enc: string | null;
-    temperature: number;
-    tone: string;
-    system_prompt: string;
-  }>(
-    `SELECT id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt
+  const res = await pool.query<AiProfileRow>(
+    `SELECT id, name, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
      FROM system_ai_profiles
      WHERE id = $1`,
     [profileId]
@@ -669,50 +834,17 @@ export async function activateAiProviderProfile(profileId: string): Promise<AiCo
   const row = res.rows[0];
   if (!row) return null;
 
-  await pool.query(
-    `INSERT INTO system_ai_settings (id, provider, base_url, model, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-     ON CONFLICT (id) DO UPDATE SET
-       provider = EXCLUDED.provider,
-       base_url = EXCLUDED.base_url,
-       model = EXCLUDED.model,
-       api_key_enc = EXCLUDED.api_key_enc,
-       api_keys_enc = EXCLUDED.api_keys_enc,
-       temperature = EXCLUDED.temperature,
-       tone = EXCLUDED.tone,
-       system_prompt = EXCLUDED.system_prompt,
-       active_profile_id = EXCLUDED.active_profile_id,
-       updated_at = now()`,
-    [
-      row.provider,
-      row.base_url,
-      row.model,
-      row.api_key_enc,
-      row.api_keys_enc,
-      row.temperature,
-      row.tone,
-      row.system_prompt,
-      row.id,
-    ]
-  );
-
-  return {
-    provider: row.provider === 'custom' ? 'custom' : 'local',
-    endpointUrl: row.base_url || '',
-    model: row.model || '',
-    apiKey: decryptSecret(row.api_key_enc),
-    apiKeys: parseBackupKeys(row.api_keys_enc),
-    temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
-    tone: row.tone === 'executive' || row.tone === 'detailed' ? row.tone : 'concise',
-    systemPrompt: row.system_prompt || EMPTY_AI_CONFIG.systemPrompt,
-    activeProfileId: row.id,
-  };
+  const config = rowToAiConfig(row);
+  const activeConfig: AiConfig = { ...config, activeProfileId: row.id };
+  await persistSystemAiSettings(activeConfig, row.id);
+  return activeConfig;
 }
 
 export async function deleteAiProviderProfile(profileId: string): Promise<boolean> {
   await ensureDatabaseReady();
   const pool = getPool();
   const res = await pool.query(`DELETE FROM system_ai_profiles WHERE id = $1`, [profileId]);
+  // Keep the live AI settings values; only clear the active profile pointer.
   await pool.query(
     `UPDATE system_ai_settings SET active_profile_id = NULL WHERE id = 1 AND active_profile_id = $1`,
     [profileId]
@@ -722,28 +854,64 @@ export async function deleteAiProviderProfile(profileId: string): Promise<boolea
 
 export async function appendTranscriptSegments(
   noteId: string,
-  segments: Array<{ speaker: string; time?: string; startMs?: number; text: string }>
+  segments: Array<{
+    speaker?: string;
+    time?: string;
+    startMs?: number;
+    endMs?: number;
+    text: string;
+  }>
 ): Promise<TranscriptSegment[]> {
   const userId = await getCurrentUserId();
   return withTransaction(async (client) => {
-    const inserted: TranscriptSegment[] = [];
-    for (const seg of segments) {
+    const owned = await client.query<{ id: string }>(
+      `SELECT id FROM notes WHERE id = $1 AND user_id = $2`,
+      [noteId, userId]
+    );
+    if (!owned.rows[0]) {
+      throw new NotFoundError('Note not found.');
+    }
+
+    const normalized = segments.map((seg) => {
       const startMs =
-        typeof seg.startMs === 'number'
-          ? seg.startMs
+        typeof seg.startMs === 'number' && Number.isFinite(seg.startMs)
+          ? Math.max(0, Math.round(seg.startMs))
           : seg.time
-          ? parseTimestampToMs(seg.time)
+          ? Math.max(0, parseTimestampToMs(seg.time))
           : 0;
+      const endMs =
+        typeof seg.endMs === 'number' && Number.isFinite(seg.endMs)
+          ? Math.max(0, Math.round(seg.endMs))
+          : null;
+      return {
+        speaker: (seg.speaker || '').trim() || 'Speaker',
+        startMs,
+        endMs,
+        text: seg.text,
+      };
+    });
+
+    for (let i = 0; i < normalized.length; i++) {
+      if (normalized[i].endMs === null && i + 1 < normalized.length) {
+        const nextStart = normalized[i + 1].startMs;
+        if (nextStart > normalized[i].startMs) {
+          normalized[i].endMs = nextStart;
+        }
+      }
+    }
+
+    const inserted: TranscriptSegment[] = [];
+    for (const seg of normalized) {
       const res = await client.query<{
         id: string;
         speaker: string;
         start_ms: number;
         text: string;
       }>(
-        `INSERT INTO transcript_segments (user_id, note_id, speaker, start_ms, text)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO transcript_segments (user_id, note_id, speaker, start_ms, end_ms, text)
+         VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id, speaker, start_ms, text`,
-        [userId, noteId, seg.speaker || 'Speaker', startMs, seg.text]
+        [userId, noteId, seg.speaker, seg.startMs, seg.endMs, seg.text]
       );
       const r = res.rows[0];
       inserted.push({
@@ -765,19 +933,26 @@ export async function appendTranscriptSegments(
 export async function clearWorkspaceData(): Promise<void> {
   const userId = await getCurrentUserId();
   await withTransaction(async (client) => {
-    await client.query(`DELETE FROM action_proposals WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM note_snapshots WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM transcript_segments WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM audio_recordings WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM attachments WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM calendar_events WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM tasks WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM note_links WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM note_chunks WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM notes WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM notebooks WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM ai_recipes WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [userId]);
+    const userTables = [
+      'action_proposals',
+      'note_snapshots',
+      'transcript_segments',
+      'audio_recordings',
+      'attachments',
+      'calendar_events',
+      'tasks',
+      'note_links',
+      'note_chunks',
+      'flashcards',
+      'ai_chat_messages',
+      'ai_chat_sessions',
+      'whiteboard_boards',
+      'ai_recipes',
+      'notes',
+      'notebooks',
+    ];
+    for (const table of userTables) {
+      await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
+    }
   });
 }

@@ -1,40 +1,56 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { hashPassword, normalizeRole, requireAdminUser } from '@/lib/auth';
 import { normalizeTier } from '@/lib/tiers';
+import { assertSameOrigin, apiError, HttpError, readJson } from '@/lib/api';
+
+const adminCreateUserSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  role: z.enum(['admin', 'member']).optional().default('member'),
+  tier: z.enum(['personal', 'pro', 'team']).optional().default('personal'),
+});
+
+async function writeAuditLog(
+  actorId: string,
+  action: string,
+  targetId: string,
+  metadata: Record<string, unknown>
+): Promise<void> {
+  try {
+    await getPool().query(
+      `INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, metadata)
+       VALUES ($1, $2, 'user', $3, $4::jsonb)`,
+      [actorId, action, targetId, JSON.stringify(metadata)]
+    );
+  } catch (err) {
+    console.warn(
+      '[admin/users] Failed to write audit log:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
 
 export async function POST(req: Request) {
   try {
+    assertSameOrigin(req);
     const admin = await requireAdminUser();
-    if (!admin) {
-      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
-    }
+
+    const body = await readJson(req, adminCreateUserSchema);
+    const { email, password, role, tier } = body;
+    const name = body.name?.trim() || email.split('@')[0] || 'User';
 
     await ensureDatabaseReady();
-    const body = (await req.json()) as {
-      email?: string;
-      name?: string;
-      password?: string;
-      role?: string;
-      tier?: string;
-    };
-    const email = (body.email || '').trim().toLowerCase();
-    const password = body.password || '';
-    const name = (body.name || '').trim() || email.split('@')[0] || 'User';
-    const role = body.role === 'admin' ? 'admin' : 'member';
-    const tier = normalizeTier(body.tier);
-
-    if (!email || !email.includes('@')) {
-      return NextResponse.json({ error: 'Enter a valid email address.' }, { status: 400 });
-    }
-    if (password.length < 6) {
-      return NextResponse.json({ error: 'Password must be at least 6 characters.' }, { status: 400 });
-    }
-
     const pool = getPool();
-    const existing = await pool.query<{ id: string }>(`SELECT id FROM users WHERE email = $1`, [email]);
+
+    const existing = await pool.query<{ id: string }>(
+      `SELECT id FROM users WHERE lower(email) = $1 LIMIT 1`,
+      [email]
+    );
     if (existing.rows[0]) {
-      return NextResponse.json({ error: 'An account with this email already exists.' }, { status: 409 });
+      throw new HttpError(409, 'An account with this email already exists.');
     }
 
     const passwordHash = hashPassword(password);
@@ -46,20 +62,29 @@ export async function POST(req: Request) {
       tier: string;
       created_at: Date;
     }>(
-      `INSERT INTO users (email, name, password_hash, role, tier) VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO users (email, name, password_hash, role, tier)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING id, email, name, role, tier, created_at`,
       [email, name, passwordHash, role, tier]
     );
 
     const u = created.rows[0];
+    const normalizedRole = normalizeRole(u.role, u.email);
+    const normalizedTier = normalizeTier(u.tier);
+    await writeAuditLog(admin.id, 'user.create', u.id, {
+      email: u.email,
+      role: normalizedRole,
+      tier: normalizedTier,
+    });
+
     return NextResponse.json(
       {
         user: {
           id: u.id,
           email: u.email,
           name: u.name,
-          role: normalizeRole(u.role, u.email),
-          tier: normalizeTier(u.tier),
+          role: normalizedRole,
+          tier: normalizedTier,
           noteCount: 0,
           createdAt: new Date(u.created_at).getTime(),
         },
@@ -67,7 +92,9 @@ export async function POST(req: Request) {
       { status: 201 }
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to create user';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {
+      return apiError(new HttpError(409, 'An account with this email already exists.'));
+    }
+    return apiError(err);
   }
 }

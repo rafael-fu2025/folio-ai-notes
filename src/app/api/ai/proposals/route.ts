@@ -1,26 +1,36 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
-import { ActionProposal, AiConfig, Note } from '@/lib/types';
+import { ActionProposal } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
 import { withTransaction } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { aiProposalsSchema } from '@/lib/validation';
+import { loadOwnedNoteForAi } from '@/lib/ownership';
+import { publishWorkspaceEvent } from '@/lib/realtime';
+import { enforceRateLimit } from '@/lib/rateLimit';
 
 interface RawProposal {
-  target?: string;
-  title?: string;
-  payload?: string;
+  target?: unknown;
+  title?: unknown;
+  payload?: unknown;
+}
+
+function asTrimmedString(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
 export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
-    const { note } = (await req.json()) as {
-      note: Note;
-      aiConfig?: AiConfig;
-    };
-    if (note?.isPrivate) {
-      return NextResponse.json({ error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header first.' }, { status: 403 });
-    }
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-proposals', { max: 30, windowMs: 60_000 });
+
+    const body = await readJson(req, aiProposalsSchema, 100_000);
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
+
+    const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
+    const note = noteCtx.note;
     const aiConfig = await getAiConfigFromDb();
 
     const systemOverride =
@@ -29,8 +39,11 @@ export async function POST(req: Request) {
     const res = await requestOpenAICompatible(
       aiConfig,
       'Draft concrete follow-up action proposals from this note.',
-      `# ${note.title || 'Untitled'}\n${note.content}`,
-      systemOverride
+      `# ${note.title || 'Untitled'}\n${note.content_md || ''}`,
+      systemOverride,
+      undefined,
+      undefined,
+      { signal: req.signal }
     );
 
     if (!res.ok || !res.text) {
@@ -42,7 +55,7 @@ export async function POST(req: Request) {
 
     const cleaned = res.text
       .replace(/^```(?:json)?\s*/i, '')
-      .replace(/```$/i, '')
+      .replace(/```\s*$/i, '')
       .trim();
 
     let parsed: RawProposal[] = [];
@@ -50,6 +63,9 @@ export async function POST(req: Request) {
       const json = JSON.parse(cleaned);
       if (Array.isArray(json)) parsed = json as RawProposal[];
     } catch {
+      parsed = [];
+    }
+    if (parsed.length === 0) {
       parsed = [
         {
           target: 'Draft',
@@ -62,9 +78,10 @@ export async function POST(req: Request) {
     const saved = await withTransaction<ActionProposal[]>(async (client) => {
       const out: ActionProposal[] = [];
       for (const item of parsed.slice(0, 5)) {
-        const target = (item.target || 'Draft').trim();
-        const title = (item.title || 'Follow-up Action').trim();
-        const payloadText = (item.payload || '').trim();
+        if (!item || typeof item !== 'object') continue;
+        const target = asTrimmedString(item.target, 'Draft').slice(0, 120);
+        const title = asTrimmedString(item.title, 'Follow-up Action').slice(0, 500);
+        const payloadText = asTrimmedString(item.payload, '');
         if (!payloadText) continue;
 
         const rowRes = await client.query<{
@@ -78,7 +95,7 @@ export async function POST(req: Request) {
           `INSERT INTO action_proposals (user_id, note_id, target_app, title, payload, status)
            VALUES ($1, $2, $3, $4, $5::jsonb, 'pending')
            RETURNING id, note_id, target_app, title, status, created_at`,
-          [userId, note.id, target, title, JSON.stringify({ text: payloadText })]
+          [user.id, note.id, target, title, JSON.stringify({ text: payloadText })]
         );
         const r = rowRes.rows[0];
         out.push({
@@ -94,9 +111,12 @@ export async function POST(req: Request) {
       return out;
     });
 
+    if (saved.length > 0) {
+      publishWorkspaceEvent(user.id, { resource: 'proposal', clientId });
+    }
+
     return NextResponse.json({ proposals: saved }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to generate proposals';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

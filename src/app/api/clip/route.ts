@@ -1,143 +1,334 @@
+import * as cheerio from 'cheerio';
 import { NextResponse } from 'next/server';
+import {
+  HttpError,
+  ValidationError,
+  apiError,
+  assertSameOrigin,
+  readJson,
+} from '@/lib/api';
+import { requireUser } from '@/lib/auth';
 import { withTransaction } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { enforceRateLimit } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
+import { safeFetchBuffer, UnsafeUrlError, validateOutboundUrl } from '@/lib/safeFetch';
+import { assertNoteCapacity } from '@/lib/tierGuards';
+import { clipCreateSchema } from '@/lib/validation';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 
-function decodeEntities(str: string): string {
-  return str
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+export const dynamic = 'force-dynamic';
+
+interface DomNode {
+  type?: string;
+  name?: string;
+  data?: string;
+  attribs?: Record<string, string>;
+  children?: DomNode[];
 }
 
-function htmlToReadableMarkdown(html: string, fallbackUrl: string): { title: string; markdown: string } {
-  const titleMatch =
-    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
-    html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = decodeEntities((titleMatch?.[1] || fallbackUrl).replace(/\s+/g, ' ').trim()).slice(0, 140);
+const SKIP_TAGS = new Set([
+  'script',
+  'style',
+  'noscript',
+  'svg',
+  'nav',
+  'footer',
+  'aside',
+  'header',
+  'iframe',
+  'form',
+  'button',
+  'template',
+  'canvas',
+  'object',
+  'embed',
+  'select',
+  'textarea',
+  'input',
+]);
 
-  // Prefer <article> or <main> if present
-  const mainMatch =
-    html.match(/<article[^>]*>([\s\S]*?)<\/article>/i) ||
-    html.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ||
-    html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+const BLOCK_TAGS = new Set([
+  'p',
+  'div',
+  'section',
+  'article',
+  'main',
+  'figure',
+  'figcaption',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'ul',
+  'ol',
+  'dl',
+  'dt',
+  'dd',
+  'details',
+  'summary',
+]);
 
-  let body = mainMatch ? mainMatch[1] : html;
+function collectRawText(node: DomNode): string {
+  if (node.type === 'text') return node.data || '';
+  if (!node.children) return '';
+  return node.children.map(collectRawText).join('');
+}
 
-  body = body
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
-    .replace(/<(nav|footer|aside|header)[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n\n# $1\n\n')
-    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n\n## $1\n\n')
-    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n\n### $1\n\n')
-    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1')
-    .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, '\n\n> $1\n\n')
-    .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, '\n\n```\n$1\n```\n\n')
-    .replace(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
-    .replace(/<(p|div|br|tr)[^>]*>/gi, '\n\n')
-    .replace(/<[^>]+>/g, '');
+function serializeNode(node: DomNode, baseUrl: string): string {
+  if (node.type === 'text') {
+    return (node.data || '').replace(/\s+/g, ' ');
+  }
+  if (node.type === 'comment' || node.type === 'directive' || node.type === 'cdata') {
+    return '';
+  }
 
-  const cleaned = decodeEntities(body)
+  const tag = (node.name || '').toLowerCase();
+  const children = node.children || [];
+
+  if (tag && SKIP_TAGS.has(tag)) return '';
+  if (tag === 'br') return '\n';
+  if (tag === 'hr') return '\n\n---\n\n';
+
+  if (tag === 'pre') {
+    const raw = collectRawText(node).replace(/\r\n?/g, '\n').trim();
+    return `\n\n\`\`\`\n${raw}\n\`\`\`\n\n`;
+  }
+
+  if (tag === 'a') {
+    const href = node.attribs?.href;
+    const text = children
+      .map((c) => serializeNode(c, baseUrl))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!href) return text;
+    let absolute: string | null = null;
+    try {
+      const resolved = new URL(href, baseUrl);
+      if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+        absolute = resolved.toString();
+      }
+    } catch {
+      absolute = null;
+    }
+    if (!absolute) return text;
+    if (!text) return absolute;
+    return `[${text}](${absolute})`;
+  }
+
+  if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
+    const level = Number(tag[1]);
+    const text = children
+      .map((c) => serializeNode(c, baseUrl))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) return '';
+    return `\n\n${'#'.repeat(level)} ${text}\n\n`;
+  }
+
+  if (tag === 'h4' || tag === 'h5' || tag === 'h6') {
+    const text = children
+      .map((c) => serializeNode(c, baseUrl))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) return '';
+    return `\n\n${text}\n\n`;
+  }
+
+  if (tag === 'li') {
+    const text = children
+      .map((c) => serializeNode(c, baseUrl))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) return '';
+    return `\n- ${text}\n`;
+  }
+
+  if (tag === 'blockquote') {
+    const text = children
+      .map((c) => serializeNode(c, baseUrl))
+      .join('')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!text) return '';
+    return `\n\n${text
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n')}\n\n`;
+  }
+
+  if (tag === 'td' || tag === 'th') {
+    const text = children
+      .map((c) => serializeNode(c, baseUrl))
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return text ? `${text} | ` : '';
+  }
+
+  if (tag === 'img') return '';
+
+  const inner = children.map((c) => serializeNode(c, baseUrl)).join('');
+  if (tag && BLOCK_TAGS.has(tag)) {
+    return `\n\n${inner}\n\n`;
+  }
+  return inner;
+}
+
+function extractClippedPage(
+  html: string,
+  sourceUrl: string,
+  baseUrl: string
+): { title: string; markdown: string } {
+  const $ = cheerio.load(html);
+
+  const ogTitle =
+    $('meta[property="og:title"]').attr('content') ||
+    $('meta[name="og:title"]').attr('content');
+  const rawTitle = ((ogTitle || $('title').first().text()) || '').replace(/\s+/g, ' ').trim();
+  const title = (rawTitle || sourceUrl).slice(0, 140);
+
+  const article = $('article').first();
+  const main = $('main').first();
+  const body = $('body').first();
+
+  let rootNode: DomNode | undefined;
+  if (article.length) {
+    rootNode = article.get(0) as unknown as DomNode;
+  } else if (main.length) {
+    rootNode = main.get(0) as unknown as DomNode;
+  } else if (body.length) {
+    rootNode = body.get(0) as unknown as DomNode;
+  } else {
+    rootNode = $.root().get(0) as unknown as DomNode;
+  }
+
+  let markdownBody = rootNode ? serializeNode(rootNode, baseUrl) : '';
+  markdownBody = markdownBody
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .slice(0, 20000);
+    .slice(0, 20_000);
 
-  const markdown = `> Clipped from [${fallbackUrl}](${fallbackUrl}) on ${new Date().toISOString().slice(0, 10)}\n\n${cleaned || 'No readable text could be extracted from this page.'}`;
+  const date = new Date().toISOString().slice(0, 10);
+  const markdown = `> Clipped from [${sourceUrl}](${sourceUrl}) on ${date}\n\n${
+    markdownBody || '(No readable text found.)'
+  }`;
   return { title, markdown };
 }
 
 export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
-    const body = (await req.json()) as { url?: string; folder?: string };
-    const rawUrl = (body.url || '').trim();
+    const user = await requireUser();
+    assertSameOrigin(req);
+    enforceRateLimit(req, 'clip', { max: 20, windowMs: 60_000 });
+
+    const body = await readJson(req, clipCreateSchema, 2 * 1024 * 1024);
 
     let parsedUrl: URL;
     try {
-      parsedUrl = new URL(rawUrl);
-      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        throw new Error('Only http and https URLs are supported.');
-      }
-    } catch {
-      return NextResponse.json({ error: 'Enter a valid http:// or https:// URL.' }, { status: 400 });
+      parsedUrl = await validateOutboundUrl(body.url, { allowLocal: false });
+    } catch (err) {
+      if (err instanceof UnsafeUrlError) throw new ValidationError(err.message);
+      throw err;
+    }
+    const sourceUrl = parsedUrl.toString();
+
+    let result;
+    try {
+      result = await safeFetchBuffer(sourceUrl, {
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024,
+        allowedContentTypes: ['text/html', 'text/plain', 'application/xhtml+xml'],
+        allowLocal: false,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; FolioWebClipper/1.0)',
+          Accept: 'text/html, text/plain, application/xhtml+xml',
+        },
+      });
+    } catch (err) {
+      if (err instanceof UnsafeUrlError) throw new ValidationError(err.message);
+      console.error('[clip] Fetch failed:', err instanceof Error ? err.message : 'unknown');
+      throw new HttpError(502, 'Could not fetch page.');
     }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    const res = await fetch(parsedUrl.toString(), {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; FolioWebClipper/1.0)',
-        Accept: 'text/html, text/plain, application/xhtml+xml',
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-
-    if (!res.ok) {
-      return NextResponse.json(
-        { error: `Could not fetch page (HTTP ${res.status}).` },
-        { status: 502 }
-      );
+    if (!result.ok) {
+      throw new HttpError(502, `Could not fetch page (HTTP ${result.status}).`);
     }
 
-    const html = await res.text();
-    const { title, markdown } = htmlToReadableMarkdown(html, parsedUrl.toString());
+    const { title, markdown } = extractClippedPage(
+      result.text,
+      sourceUrl,
+      result.finalUrl || sourceUrl
+    );
     const folder = (body.folder || '').trim() || 'Reading';
+    const properties = { sourceUrl, domain: parsedUrl.hostname };
+    const tags = ['web-clip'];
 
     const note = await withTransaction(async (client) => {
-      const nbId = await resolveNotebookIdByName(client, folder, userId);
+      await assertNoteCapacity(client, user);
+      const notebookId = await resolveNotebookIdByName(client, folder, user.id);
+
       const inserted = await client.query<{
         id: string;
+        notebook_id: string | null;
+        title: string;
+        note_type: string;
+        content_md: string;
+        properties: Record<string, unknown>;
+        tags: string[];
+        is_pinned: boolean;
+        is_archived: boolean;
+        is_private: boolean;
         created_at: Date;
         updated_at: Date;
       }>(
         `INSERT INTO notes (user_id, notebook_id, title, note_type, content_md, properties, tags)
          VALUES ($1, $2, $3, 'Web Clip', $4, $5::jsonb, $6::text[])
-         RETURNING id, created_at, updated_at`,
-        [
-          userId,
-          nbId,
-          title,
-          markdown,
-          JSON.stringify({ sourceUrl: parsedUrl.toString(), domain: parsedUrl.hostname }),
-          ['web-clip'],
-        ]
+         RETURNING id, notebook_id, title, note_type, content_md, properties, tags,
+                   is_pinned, is_archived, is_private, created_at, updated_at`,
+        [user.id, notebookId, title, markdown, JSON.stringify(properties), tags]
       );
       const row = inserted.rows[0];
-      await syncNoteDerivedTables(client, row.id, markdown, title, userId);
+      await syncNoteDerivedTables(client, row.id, row.content_md, row.title, user.id);
+
       return {
         id: row.id,
-        title,
-        notebookId: nbId,
+        title: row.title,
+        notebookId: row.notebook_id,
         folder,
-        type: 'Web Clip' as const,
-        properties: { sourceUrl: parsedUrl.toString(), domain: parsedUrl.hostname },
-        tags: ['web-clip'],
-        pinned: false,
-        archived: false,
+        type: row.note_type,
+        properties: row.properties ?? properties,
+        tags: row.tags ?? tags,
+        pinned: row.is_pinned,
+        archived: row.is_archived,
+        isPrivate: Boolean(row.is_private),
         hasTranscript: false,
         hasAudio: false,
         transcript: [],
         snapshots: [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
-        content: markdown,
+        content: row.content_md,
       };
     });
 
-    publishWorkspaceEvent(userId, { resource: 'note', id: note.id });
+    publishWorkspaceEvent(user.id, {
+      resource: 'note',
+      id: note.id,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
+
     return NextResponse.json({ ok: true, note }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to clip web page';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    if (err instanceof UnsafeUrlError) {
+      return apiError(new ValidationError(err.message));
+    }
+    return apiError(err);
   }
 }

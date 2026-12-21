@@ -44,6 +44,18 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
     }
   }, [open, initialTab]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const mcpJson = JSON.stringify(
@@ -51,7 +63,7 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
       mcpServers: {
         'folio-notes': {
           command: 'npx',
-          args: ['-y', 'folio-mcp-server', '--db', 'postgresql://folio:folio_dev_password@localhost:5432/folio'],
+          args: ['-y', 'folio-mcp-server', '--db', 'postgresql://<user>:<password>@<host>:5432/<db>'],
         },
       },
     },
@@ -60,12 +72,21 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45 animate-backdrop-in">
-      <div className="w-full max-w-2xl max-h-[86vh] flex flex-col r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden animate-dialog-in">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45 animate-backdrop-in"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        className="w-full max-w-2xl max-h-[86vh] flex flex-col r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl overflow-hidden animate-dialog-in"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="h-12 px-5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
           <div className="flex items-center gap-2">
             <Settings className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
-            <h3 className="text-sm font-semibold">Workspace Settings</h3>
+            <h3 id="settings-modal-title" className="text-sm font-semibold">Workspace Settings</h3>
           </div>
           <button
             onClick={onClose}
@@ -189,7 +210,8 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                   </button>
                 </div>
                 <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Connect external AI tools like Claude Desktop or Cursor to your Folio notes.
+                  Connect external AI tools like Claude Desktop or Cursor to your Folio notes. Replace the placeholders with your own{' '}
+                  <code className="font-mono">DATABASE_URL</code> connection details — never commit real credentials.
                 </p>
                 <pre className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
                   {mcpJson}

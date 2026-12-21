@@ -1,10 +1,23 @@
 import { requireAdminUser } from '@/lib/auth';
 import { NextResponse } from 'next/server';
-import { AiConfig } from '@/lib/types';
 import { getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
+import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { mergeAiConfigSecrets, AiConfigMergeInput } from '@/lib/aiConfigMask';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { aiConfigSchema } from '@/lib/validation';
+import { safeFetchBuffer, validateAiEndpoint, UnsafeUrlError } from '@/lib/safeFetch';
+import { enforceRateLimit } from '@/lib/rateLimit';
+import { z } from 'zod';
+
+const modelsBodySchema = z
+  .object({ aiConfig: aiConfigSchema.optional() })
+  .passthrough();
+
+const MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MODELS_TIMEOUT_MS = 12_000;
 
 function deriveModelsUrls(endpointUrl: string): string[] {
-  const clean = endpointUrl.trim().replace(/\/+$/, '');
+  const clean = (endpointUrl || '').trim().replace(/\/+$/, '');
   if (!clean) return [];
 
   const urls: string[] = [];
@@ -15,6 +28,15 @@ function deriveModelsUrls(endpointUrl: string): string[] {
     if (base.endsWith('/v1')) {
       urls.push(`${base.slice(0, -'/v1'.length)}/api/tags`);
     }
+  } else if (clean.endsWith('/responses')) {
+    const base = clean.slice(0, -'/responses'.length);
+    urls.push(`${base}/models`);
+    if (base.endsWith('/v1')) {
+      urls.push(`${base.slice(0, -'/v1'.length)}/api/tags`);
+    }
+  } else if (clean.endsWith('/api/chat')) {
+    const base = clean.slice(0, -'/api/chat'.length);
+    urls.push(`${base}/v1/models`, `${base}/api/tags`, `${base}/models`);
   } else if (clean.endsWith('/v1')) {
     urls.push(`${clean}/models`);
     urls.push(`${clean.slice(0, -'/v1'.length)}/api/tags`);
@@ -64,12 +86,37 @@ function extractModelIds(payload: unknown): string[] {
 
 export async function POST(req: Request) {
   try {
+    assertSameOrigin(req);
     const admin = await requireAdminUser();
-    if (!admin) {
-      return NextResponse.json({ ok: false, error: 'Admin access required.' }, { status: 403 });
+    enforceRateLimit(req, 'ai-models', { max: 30, windowMs: 60_000 });
+
+    const parsedBody = await readJson(req, modelsBodySchema, 100_000);
+    const existing = await getAiConfigFromDb();
+    const incoming = (parsedBody.aiConfig || parsedBody) as AiConfigMergeInput;
+    const merged = mergeAiConfigSecrets(incoming, existing);
+    const provider = merged.provider === 'local' ? 'local' : 'custom';
+
+    const endpoint = (merged.endpointUrl || '').trim();
+    if (!endpoint || endpoint === 'configured-by-admin') {
+      return NextResponse.json(
+        { ok: false, models: [], message: 'Enter an endpoint URL first.' },
+        { status: 400 }
+      );
     }
-    const { aiConfig } = (await req.json()) as { aiConfig: AiConfig };
-    const candidates = deriveModelsUrls(aiConfig?.endpointUrl || '');
+
+    try {
+      await validateAiEndpoint(endpoint, provider);
+    } catch (err) {
+      if (err instanceof UnsafeUrlError) {
+        return NextResponse.json(
+          { ok: false, models: [], message: 'Endpoint URL is not allowed.' },
+          { status: 400 }
+        );
+      }
+      throw err;
+    }
+
+    const candidates = deriveModelsUrls(endpoint);
     if (candidates.length === 0) {
       return NextResponse.json(
         { ok: false, models: [], message: 'Enter an endpoint URL first.' },
@@ -77,33 +124,44 @@ export async function POST(req: Request) {
       );
     }
 
-    const apiKeys = getCandidateApiKeys(aiConfig);
+    const apiKeys = getCandidateApiKeys(merged);
     let lastError = 'No models endpoint responded.';
 
     for (const url of candidates) {
-      for (let k = 0; k < apiKeys.length; k++) {
+      urlLoop: for (let k = 0; k < apiKeys.length; k++) {
         const key = apiKeys[k];
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (key) {
           headers.Authorization = `Bearer ${key}`;
         }
         try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 12000);
-          const res = await fetch(url, {
+          const res = await safeFetchBuffer(url, {
             method: 'GET',
             headers,
-            signal: controller.signal,
+            allowLocal: provider === 'local',
+            timeoutMs: MODELS_TIMEOUT_MS,
+            maxBytes: MAX_MODELS_RESPONSE_BYTES,
+            allowedContentTypes: ['application/json'],
           });
-          clearTimeout(timeout);
 
           if (!res.ok) {
-            lastError = `${url} returned HTTP ${res.status}`;
-            if (isKeyFailoverError(res.status) && k < apiKeys.length - 1) continue;
-            break;
+            console.error(`[ai/models] ${url} returned HTTP ${res.status}.`);
+            lastError = `Endpoint returned HTTP ${res.status}.`;
+            const detail = res.text.slice(0, 300);
+            if (isKeyFailoverError(res.status, detail) && k < apiKeys.length - 1) {
+              continue;
+            }
+            break urlLoop;
           }
 
-          const data = await res.json();
+          let data: unknown;
+          try {
+            data = JSON.parse(res.text);
+          } catch {
+            lastError = 'Models endpoint returned invalid JSON.';
+            break urlLoop;
+          }
+
           const models = extractModelIds(data);
           if (models.length > 0) {
             return NextResponse.json({
@@ -113,23 +171,31 @@ export async function POST(req: Request) {
               message: `Found ${models.length} model${models.length === 1 ? '' : 's'}`,
             });
           }
-          lastError = `Connected to ${url}, but no models were listed.`;
-          break;
+          lastError = 'Connected, but no models were listed.';
+          break urlLoop;
         } catch (err) {
-          lastError = err instanceof Error ? err.message : 'Network error';
-          break;
+          if (err instanceof UnsafeUrlError) {
+            console.error('[ai/models] request blocked:', err.message);
+            lastError = 'Endpoint URL is not allowed.';
+            break urlLoop;
+          }
+          console.error(
+            '[ai/models] request failed:',
+            err instanceof Error ? err.message : 'network error'
+          );
+          lastError = /timed out/i.test(err instanceof Error ? err.message : '')
+            ? 'Request timed out.'
+            : 'Could not reach the endpoint.';
+          break urlLoop;
         }
       }
     }
 
     return NextResponse.json(
-      { ok: false, models: [], message: `Could not fetch models (${lastError}).` },
+      { ok: false, models: [], message: `Could not fetch models (${lastError})` },
       { status: 502 }
     );
-  } catch {
-    return NextResponse.json(
-      { ok: false, models: [], message: 'Invalid request payload.' },
-      { status: 400 }
-    );
+  } catch (err) {
+    return apiError(err);
   }
 }

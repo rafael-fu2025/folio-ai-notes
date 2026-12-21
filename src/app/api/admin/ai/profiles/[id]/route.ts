@@ -5,47 +5,50 @@ import {
   deleteAiProviderProfile,
   listAiProviderProfiles,
 } from '@/lib/workspaceRepo';
+import { assertSameOrigin, apiError, NotFoundError, parseUuidParam } from '@/lib/api';
+import { maskAiConfig, maskAiProviderProfile } from '@/lib/aiConfigMask';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(
-  _req: Request,
-  context: { params: { id: string } }
-) {
+export async function POST(req: Request, context: { params: { id: string } }) {
   try {
-    const admin = await requireAdminUser();
-    if (!admin) {
-      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
-    }
-    const aiConfig = await activateAiProviderProfile(context.params.id);
+    assertSameOrigin(req);
+    await requireAdminUser();
+    const profileId = parseUuidParam(context.params.id);
+    const aiConfig = await activateAiProviderProfile(profileId);
     if (!aiConfig) {
-      return NextResponse.json({ error: 'Saved provider profile not found.' }, { status: 404 });
+      throw new NotFoundError('Saved provider profile not found.');
     }
     const profiles = await listAiProviderProfiles();
-    return NextResponse.json({ ok: true, aiConfig, profiles });
+    return NextResponse.json({
+      ok: true,
+      aiConfig: maskAiConfig(aiConfig, { includeEndpointUrl: true }),
+      profiles: profiles.map((profile) =>
+        maskAiProviderProfile(profile, { includeEndpointUrl: true })
+      ),
+    });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to switch AI provider profile.';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
-export async function DELETE(
-  _req: Request,
-  context: { params: { id: string } }
-) {
+export async function DELETE(req: Request, context: { params: { id: string } }) {
   try {
-    const admin = await requireAdminUser();
-    if (!admin) {
-      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
-    }
-    const deleted = await deleteAiProviderProfile(context.params.id);
+    assertSameOrigin(req);
+    await requireAdminUser();
+    const profileId = parseUuidParam(context.params.id);
+    const deleted = await deleteAiProviderProfile(profileId);
     if (!deleted) {
-      return NextResponse.json({ error: 'Saved provider profile not found.' }, { status: 404 });
+      throw new NotFoundError('Saved provider profile not found.');
     }
     const profiles = await listAiProviderProfiles();
-    return NextResponse.json({ ok: true, profiles });
+    return NextResponse.json({
+      ok: true,
+      profiles: profiles.map((profile) =>
+        maskAiProviderProfile(profile, { includeEndpointUrl: true })
+      ),
+    });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to delete AI provider profile.';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

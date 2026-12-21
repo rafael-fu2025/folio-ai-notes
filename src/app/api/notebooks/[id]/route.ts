@@ -1,23 +1,38 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { withTransaction } from '@/lib/db';
+import { requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
+import { apiError, assertSameOrigin, NotFoundError, parseUuidParam } from '@/lib/api';
+
+export const dynamic = 'force-dynamic';
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
-    await ensureDatabaseReady();
-    await getPool().query(`DELETE FROM notebooks WHERE id = $1 AND user_id = $2`, [
-      context.params.id,
-      userId,
-    ]);
-    publishWorkspaceEvent(userId, { resource: 'notebook', id: context.params.id });
+    const user = await requireUser();
+    const userId = user.id;
+    assertSameOrigin(req);
+    const notebookId = parseUuidParam(context.params.id);
+
+    await withTransaction(async (client) => {
+      const res = await client.query<{ id: string }>(
+        `DELETE FROM notebooks WHERE id = $1 AND user_id = $2 RETURNING id`,
+        [notebookId, userId]
+      );
+      if (!res.rows[0]) {
+        throw new NotFoundError('Notebook not found.');
+      }
+    });
+
+    publishWorkspaceEvent(userId, {
+      resource: 'notebook',
+      id: notebookId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to delete notebook';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

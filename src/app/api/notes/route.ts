@@ -1,28 +1,86 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
-import { getCurrentUser, getCurrentUserId } from '@/lib/auth';
-import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
-import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import { getCurrentUserId, requireUser } from '@/lib/auth';
+import { resyncWikiLinksForTitle, resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import { assertNoteCapacity } from '@/lib/tierGuards';
+import { apiError, parseIntParam, readJson, assertSameOrigin } from '@/lib/api';
+import { noteCreateSchema } from '@/lib/validation';
 import { Note, NoteType } from '@/lib/types';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export const dynamic = 'force-dynamic';
+
+const MAX_JSON_BYTES = 5 * 1024 * 1024;
+
+function escapeLike(value: string): string {
+  return value.replace(/[!%_]/g, '!$&');
+}
+
+function toMsOrNull(value: Date | string | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
 
 export async function GET(req: Request) {
   try {
     const userId = await getCurrentUserId();
     await ensureDatabaseReady();
     const { searchParams } = new URL(req.url);
-    const page = Math.max(1, Number(searchParams.get('page') || 1));
-    const pageSize = Math.min(100, Math.max(1, Number(searchParams.get('limit') || 20)));
+
+    const page = parseIntParam(searchParams.get('page'), {
+      name: 'page',
+      min: 1,
+      defaultValue: 1,
+    });
+    const parsedLimit = parseIntParam(searchParams.get('limit'), {
+      name: 'limit',
+      defaultValue: 20,
+    });
+    const pageSize = Math.min(100, Math.max(1, parsedLimit));
     const offset = (page - 1) * pageSize;
     const archived = searchParams.get('archived') === 'true';
 
+    const conditions: string[] = ['n.user_id = $1', 'n.is_archived = $2'];
+    const params: unknown[] = [userId, archived];
+    const addParam = (value: unknown): string => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+
+    const tag = searchParams.get('tag')?.trim();
+    if (tag) {
+      conditions.push(`${addParam(tag)} = ANY(n.tags)`);
+    }
+
+    const folderRaw = searchParams.get('folder') ?? searchParams.get('notebook');
+    const folder = folderRaw?.trim();
+    if (folder) {
+      if (folder === 'Unfiled') {
+        conditions.push('n.notebook_id IS NULL');
+      } else {
+        conditions.push(`nb.name = ${addParam(folder)}`);
+      }
+    }
+
+    const q = searchParams.get('q')?.trim();
+    if (q) {
+      const placeholder = addParam(`%${escapeLike(q)}%`);
+      conditions.push(
+        `(n.title ILIKE ${placeholder} ESCAPE '!' OR n.content_md ILIKE ${placeholder} ESCAPE '!')`
+      );
+    }
+
+    const where = conditions.join(' AND ');
     const pool = getPool();
+
     const [countRes, rowsRes] = await Promise.all([
       pool.query<{ total: string }>(
-        `SELECT COUNT(*)::text AS total FROM notes WHERE user_id = $1 AND is_archived = $2`,
-        [userId, archived]
+        `SELECT COUNT(*)::text AS total
+         FROM notes n
+         LEFT JOIN notebooks nb ON nb.id = n.notebook_id
+         WHERE ${where}`,
+        params
       ),
       pool.query<{
         id: string;
@@ -35,17 +93,31 @@ export async function GET(req: Request) {
         tags: string[] | null;
         is_pinned: boolean;
         is_archived: boolean;
+        is_private: boolean;
+        share_token: string | null;
+        share_expires_at: Date | string | null;
+        has_transcript: boolean;
+        has_audio: boolean;
         created_at: Date;
         updated_at: Date;
       }>(
         `SELECT n.id, n.notebook_id, nb.name AS notebook_name, n.title, n.note_type, n.content_md,
-                n.properties, n.tags, n.is_pinned, n.is_archived, n.created_at, n.updated_at
+                n.properties, n.tags, n.is_pinned, n.is_archived, n.is_private, n.share_token,
+                n.share_expires_at, n.created_at, n.updated_at,
+                EXISTS(
+                  SELECT 1 FROM transcript_segments ts
+                  WHERE ts.note_id = n.id AND ts.user_id = n.user_id
+                ) AS has_transcript,
+                EXISTS(
+                  SELECT 1 FROM audio_recordings ar
+                  WHERE ar.note_id = n.id AND ar.user_id = n.user_id
+                ) AS has_audio
          FROM notes n
          LEFT JOIN notebooks nb ON nb.id = n.notebook_id
-         WHERE n.user_id = $1 AND n.is_archived = $2
+         WHERE ${where}
          ORDER BY n.is_pinned DESC, n.updated_at DESC
-         LIMIT $3 OFFSET $4`,
-        [userId, archived, pageSize, offset]
+         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, offset]
       ),
     ]);
 
@@ -61,7 +133,11 @@ export async function GET(req: Request) {
       tags: r.tags ?? [],
       pinned: r.is_pinned,
       archived: r.is_archived,
-      hasTranscript: false,
+      isPrivate: Boolean(r.is_private),
+      shareToken: r.share_token ?? null,
+      shareExpiresAt: toMsOrNull(r.share_expires_at),
+      hasTranscript: Boolean(r.has_transcript),
+      hasAudio: Boolean(r.has_audio),
       transcript: [],
       snapshots: [],
       createdAt: new Date(r.created_at).getTime(),
@@ -80,40 +156,19 @@ export async function GET(req: Request) {
       },
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to list notes';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
 export async function POST(req: Request) {
   try {
-    const user = await getCurrentUser();
+    const user = await requireUser();
     const userId = user.id;
-    const tierSpec = WORKSPACE_TIERS[normalizeTier(user.tier)];
-    if (!user.isAdmin && tierSpec.maxNotes !== null) {
-      await ensureDatabaseReady();
-      const cnt = await getPool().query<{ total: string }>(
-        `SELECT COUNT(*)::text AS total FROM notes WHERE user_id = $1 AND is_archived = false`,
-        [userId]
-      );
-      if (Number(cnt.rows[0]?.total || 0) >= tierSpec.maxNotes) {
-        return NextResponse.json(
-          { error: `Your ${tierSpec.label} plan allows up to ${tierSpec.maxNotes} active notes. Ask your admin to upgrade your workspace tier.` },
-          { status: 403 }
-        );
-      }
-    }
-    const body = (await req.json()) as {
-      title?: string;
-      folder?: string;
-      type?: NoteType;
-      content?: string;
-      tags?: string[];
-      properties?: Record<string, string>;
-      pinned?: boolean;
-    };
+    assertSameOrigin(req);
+    const body = await readJson(req, noteCreateSchema, MAX_JSON_BYTES);
 
     const created = await withTransaction<Note>(async (client) => {
+      await assertNoteCapacity(client, user);
       const notebookId = await resolveNotebookIdByName(client, body.folder, userId);
       const res = await client.query<{
         id: string;
@@ -125,12 +180,16 @@ export async function POST(req: Request) {
         tags: string[];
         is_pinned: boolean;
         is_archived: boolean;
+        is_private: boolean;
+        share_token: string | null;
+        share_expires_at: Date | string | null;
         created_at: Date;
         updated_at: Date;
       }>(
         `INSERT INTO notes (user_id, notebook_id, title, note_type, content_md, properties, tags, is_pinned)
          VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::text[], $8)
-         RETURNING id, notebook_id, title, note_type, content_md, properties, tags, is_pinned, is_archived, created_at, updated_at`,
+         RETURNING id, notebook_id, title, note_type, content_md, properties, tags, is_pinned,
+                   is_archived, is_private, share_token, share_expires_at, created_at, updated_at`,
         [
           userId,
           notebookId,
@@ -151,11 +210,15 @@ export async function POST(req: Request) {
         notebookId: row.notebook_id,
         folder: body.folder && body.folder.trim() ? body.folder.trim() : 'Unfiled',
         type: row.note_type,
-        properties: row.properties ?? {},
+        properties: (row.properties ?? {}) as Record<string, string>,
         tags: row.tags ?? [],
         pinned: row.is_pinned,
         archived: row.is_archived,
+        isPrivate: Boolean(row.is_private),
+        shareToken: row.share_token ?? null,
+        shareExpiresAt: toMsOrNull(row.share_expires_at),
         hasTranscript: false,
+        hasAudio: false,
         transcript: [],
         snapshots: [],
         createdAt: new Date(row.created_at).getTime(),
@@ -164,10 +227,13 @@ export async function POST(req: Request) {
       };
     });
 
-    publishWorkspaceEvent(userId, { resource: 'note', id: created.id, clientId: req.headers.get('x-folio-client-id') });
+    publishWorkspaceEvent(userId, {
+      resource: 'note',
+      id: created.id,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
     return NextResponse.json(created, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to create note';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

@@ -3,20 +3,20 @@ import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { normalizeRole, requireAdminUser } from '@/lib/auth';
 import { normalizeTier } from '@/lib/tiers';
 import { getAiConfigFromDb, listAiProviderProfiles } from '@/lib/workspaceRepo';
+import { maskAiConfig, maskAiProviderProfile } from '@/lib/aiConfigMask';
+import { getTranscriptionConfig, maskTranscriptionConfig } from '@/lib/transcriptionConfig';
+import { apiError } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
     const admin = await requireAdminUser();
-    if (!admin) {
-      return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
-    }
 
     await ensureDatabaseReady();
     const pool = getPool();
 
-    const [aiConfig, aiProfiles, countsRes, usersRes] = await Promise.all([
+    const [realAiConfig, realAiProfiles, countsRes, usersRes, transcriptionCfg] = await Promise.all([
       getAiConfigFromDb(),
       listAiProviderProfiles(),
       pool.query<{
@@ -55,13 +55,17 @@ export async function GET() {
         FROM users u
         ORDER BY u.created_at ASC
       `),
+      getTranscriptionConfig(),
     ]);
 
     const c = countsRes.rows[0];
     return NextResponse.json({
       admin,
-      aiConfig,
-      aiProfiles,
+      aiConfig: maskAiConfig(realAiConfig, { includeEndpointUrl: true }),
+      aiProfiles: realAiProfiles.map((profile) =>
+        maskAiProviderProfile(profile, { includeEndpointUrl: true })
+      ),
+      transcription: maskTranscriptionConfig(transcriptionCfg),
       stats: {
         totalUsers: Number(c?.total_users || 0),
         totalNotes: Number(c?.total_notes || 0),
@@ -84,7 +88,6 @@ export async function GET() {
       })),
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to load admin overview';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

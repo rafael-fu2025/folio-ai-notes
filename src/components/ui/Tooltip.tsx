@@ -1,6 +1,17 @@
 'use client';
 
-import { CSSProperties, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  CSSProperties,
+  ReactNode,
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 interface Props {
@@ -23,22 +34,28 @@ export function Tooltip({
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const tipRef = useRef<HTMLSpanElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tooltipId = useId();
 
-  const show = () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
+  const clearTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const show = useCallback(() => {
+    clearTimer();
     timerRef.current = setTimeout(() => setVisible(true), 220);
-  };
+  }, [clearTimer]);
 
-  const hide = () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
+  const hide = useCallback(() => {
+    clearTimer();
     setVisible(false);
-  };
+  }, [clearTimer]);
 
   useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
+    return () => clearTimer();
+  }, [clearTimer]);
 
   useLayoutEffect(() => {
     if (!visible) {
@@ -76,8 +93,35 @@ export function Tooltip({
 
     update();
     const raf = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(raf);
-  }, [align, label, shortcut, side, visible]);
+
+    const onScrollOrResize = () => hide();
+    window.addEventListener('scroll', update, true);
+    window.addEventListener('resize', onScrollOrResize);
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') hide();
+    };
+    document.addEventListener('keydown', onKey);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', update, true);
+      window.removeEventListener('resize', onScrollOrResize);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [align, hide, label, shortcut, side, visible]);
+
+  // Give keyboard/screen-reader users the tooltip text via aria-describedby
+  // without overriding anything the child already defines.
+  let child = children;
+  if (isValidElement(children)) {
+    const currentProps = children.props as { 'aria-describedby'?: string };
+    const existing = currentProps['aria-describedby'];
+    const describedBy = existing && existing !== tooltipId ? `${existing} ${tooltipId}` : tooltipId;
+    child = cloneElement(children, {
+      'aria-describedby': describedBy,
+    } as Partial<unknown>);
+  }
 
   const tipNode =
     visible && typeof document !== 'undefined'
@@ -105,11 +149,15 @@ export function Tooltip({
       className="relative inline-flex items-center"
       onMouseEnter={show}
       onMouseLeave={hide}
-      onFocus={show}
-      onBlur={hide}
+      onFocusCapture={show}
+      onBlurCapture={hide}
       onMouseDown={hide}
+      onTouchStart={hide}
     >
-      {children}
+      {child}
+      <span id={tooltipId} className="sr-only">
+        {shortcut ? `${label} (${shortcut})` : label}
+      </span>
       {tipNode}
     </span>
   );

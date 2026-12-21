@@ -52,6 +52,7 @@ export interface NoteSnapshot {
   savedAt: number;
   title: string;
   content: string;
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface Note {
@@ -66,6 +67,7 @@ export interface Note {
   archived: boolean;
   isPrivate?: boolean;
   shareToken?: string | null;
+  shareExpiresAt?: number | null;
   hasTranscript: boolean;
   hasAudio?: boolean;
   transcript: TranscriptSegment[];
@@ -103,6 +105,11 @@ export interface AiConfig {
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;
   activeProfileId?: string | null;
+  /** True when an endpoint is stored server-side (endpointUrl may be masked). */
+  endpointConfigured?: boolean;
+  hasApiKey?: boolean;
+  apiKeyHint?: string | null;
+  backupKeyCount?: number;
 }
 
 export interface AiProviderProfile {
@@ -117,6 +124,10 @@ export interface AiProviderProfile {
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;
   updatedAt: number;
+  endpointConfigured?: boolean;
+  hasApiKey?: boolean;
+  apiKeyHint?: string | null;
+  backupKeyCount?: number;
 }
 
 export const EMPTY_AI_CONFIG: AiConfig = {

@@ -10,9 +10,14 @@ export const metadata: Metadata = {
   description: 'Local-first editorial AI note taker with customizable and local AI endpoints.',
 };
 
+const THEME_INIT_SCRIPT = `try{if(localStorage.getItem('folio-theme')==='dark'){document.documentElement.classList.add('dark')}}catch(e){}`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${inter.variable} ${mono.variable} h-full`}>
+    <html lang="en" className={`${inter.variable} ${mono.variable} h-full`} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body className="h-full overflow-hidden bg-paper-50 text-ink-900 dark:bg-ink-950 dark:text-paper-100 font-sans antialiased">
         {children}
       </body>

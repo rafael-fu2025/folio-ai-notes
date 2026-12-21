@@ -4,7 +4,8 @@ import { env, pipeline } from 'https://cdn.jsdelivr.net/npm/@huggingface/transfo
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 
-const MODEL_ID = 'onnx-community/whisper-tiny';
+// Prefer whisper-base for accuracy; fall back to whisper-tiny if the larger model fails to load.
+const MODEL_CANDIDATES = ['onnx-community/whisper-base', 'onnx-community/whisper-tiny'];
 
 let transcriberPromise = null;
 const jobQueue = [];
@@ -25,7 +26,10 @@ const LANGUAGE_MAP = {
 function cleanWhisperArtifacts(raw) {
   const cleaned = String(raw || '')
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\((?:music|applause|laughter|silence|inaudible|blank audio|no speech|sighs?|coughs?)\)/gi, ' ')
+    .replace(
+      /\((?:music|applause|laughter|silence|inaudible|blank audio|no speech|sighs?|coughs?|chatter|background noise|static|beep(?:ing)?)\)/gi,
+      ' '
+    )
     .replace(/♪+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -57,6 +61,33 @@ async function detectWebGpu() {
   }
 }
 
+async function loadPipeline(modelId, hasWebGpu, progressCallback) {
+  if (hasWebGpu) {
+    try {
+      self.postMessage({ type: 'status', status: 'loading', backend: 'webgpu', model: modelId });
+      const pipe = await pipeline('automatic-speech-recognition', modelId, {
+        device: 'webgpu',
+        dtype: {
+          encoder_model: 'fp32',
+          decoder_model_merged: 'q4',
+        },
+        progress_callback: progressCallback,
+      });
+      return { pipe, backend: 'webgpu', model: modelId };
+    } catch {
+      // Fall back cleanly to WASM if WebGPU driver rejects a shader
+    }
+  }
+
+  self.postMessage({ type: 'status', status: 'loading', backend: 'wasm', model: modelId });
+  const pipe = await pipeline('automatic-speech-recognition', modelId, {
+    device: 'wasm',
+    dtype: 'q8',
+    progress_callback: progressCallback,
+  });
+  return { pipe, backend: 'wasm', model: modelId };
+}
+
 async function getTranscriber() {
   if (!transcriberPromise) {
     transcriberPromise = (async () => {
@@ -71,32 +102,22 @@ async function getTranscriber() {
         }
       };
 
-      if (hasWebGpu) {
+      let lastError = null;
+      for (const modelId of MODEL_CANDIDATES) {
         try {
-          self.postMessage({ type: 'status', status: 'loading', backend: 'webgpu' });
-          const pipe = await pipeline('automatic-speech-recognition', MODEL_ID, {
-            device: 'webgpu',
-            dtype: {
-              encoder_model: 'fp32',
-              decoder_model_merged: 'q4',
-            },
-            progress_callback: progressCallback,
+          const loaded = await loadPipeline(modelId, hasWebGpu, progressCallback);
+          self.postMessage({
+            type: 'status',
+            status: 'ready',
+            backend: loaded.backend,
+            model: loaded.model,
           });
-          self.postMessage({ type: 'status', status: 'ready', backend: 'webgpu' });
-          return { pipe, backend: 'webgpu' };
-        } catch {
-          // Fall back cleanly to WASM if WebGPU driver rejects a shader
+          return loaded;
+        } catch (err) {
+          lastError = err;
         }
       }
-
-      self.postMessage({ type: 'status', status: 'loading', backend: 'wasm' });
-      const pipe = await pipeline('automatic-speech-recognition', MODEL_ID, {
-        device: 'wasm',
-        dtype: 'q8',
-        progress_callback: progressCallback,
-      });
-      self.postMessage({ type: 'status', status: 'ready', backend: 'wasm' });
-      return { pipe, backend: 'wasm' };
+      throw lastError || new Error('Could not load local Whisper model.');
     })().catch((err) => {
       transcriberPromise = null;
       throw err;
@@ -143,11 +164,13 @@ async function drainQueue() {
       }
     }
   } catch (err) {
-    jobQueue.length = 0;
-    self.postMessage({
-      type: 'error',
-      error: err instanceof Error ? err.message : 'Could not load local Whisper model.',
-    });
+    // Model failed to load: fail every queued job so the UI clears its pending state.
+    const message = err instanceof Error ? err.message : 'Could not load local Whisper model.';
+    while (jobQueue.length > 0) {
+      const job = jobQueue.shift();
+      self.postMessage({ type: 'job_error', id: job.id, error: message });
+    }
+    self.postMessage({ type: 'error', error: message });
   } finally {
     processing = false;
   }

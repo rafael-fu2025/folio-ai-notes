@@ -1,69 +1,96 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { createSession, hashPassword, isAdminRole, normalizeRole, SESSION_COOKIE } from '@/lib/auth';
+import { withTransaction } from '@/lib/db';
+import {
+  createSession,
+  hashPassword,
+  isAdminRole,
+  normalizeRole,
+  pruneExpiredSessions,
+  SESSION_COOKIE,
+  sessionCookieOptions,
+} from '@/lib/auth';
+import { assertSameOrigin, apiError, HttpError, readJson } from '@/lib/api';
+import { registerSchema } from '@/lib/validation';
+import { enforceRateLimit } from '@/lib/rateLimit';
+import { normalizeTier } from '@/lib/tiers';
+
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
-    await ensureDatabaseReady();
-    const body = (await req.json()) as { email?: string; password?: string; name?: string };
-    const email = (body.email || '').trim().toLowerCase();
-    const password = body.password || '';
-    const name = (body.name || '').trim() || email.split('@')[0] || 'User';
-
-    if (!email || !email.includes('@')) {
-      return NextResponse.json({ error: 'Enter a valid email address.' }, { status: 400 });
+    assertSameOrigin(req);
+    if (process.env.FOLIO_ALLOW_REGISTRATION === 'false') {
+      throw new HttpError(403, 'Registration is disabled.');
     }
-    if (password.length < 6) {
-      return NextResponse.json(
-        { error: 'Password must be at least 6 characters.' },
-        { status: 400 }
-      );
-    }
+    enforceRateLimit(req, 'auth:register:ip', { max: 5, windowMs: 60 * 60 * 1000 });
 
-    const pool = getPool();
-    const existing = await pool.query<{ id: string }>(
-      `SELECT id FROM users WHERE email = $1`,
-      [email]
-    );
-    if (existing.rows[0]) {
-      return NextResponse.json(
-        { error: 'An account with this email already exists.' },
-        { status: 409 }
-      );
-    }
-
-    const countRes = await pool.query<{ total: string }>(`SELECT COUNT(*)::text AS total FROM users`);
-    const isFirstUser = Number(countRes.rows[0]?.total || 0) === 0;
-    const initialRole = normalizeRole(isFirstUser ? 'owner' : 'member', email);
-
+    const { email, password, name: inputName } = await readJson(req, registerSchema);
+    const name = inputName?.trim() || email.split('@')[0] || 'User';
     const passwordHash = hashPassword(password);
-    const created = await pool.query<{ id: string; email: string; name: string; role: string }>(
-      `INSERT INTO users (email, name, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING id, email, name, role`,
-      [email, name, passwordHash, initialRole]
-    );
-    const user = created.rows[0];
-    const role = normalizeRole(user.role, user.email);
-    const token = await createSession(user.id);
+
+    const created = await withTransaction(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('folio_register'))`);
+
+      const existing = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE lower(email) = $1 LIMIT 1`,
+        [email]
+      );
+      if (existing.rows[0]) {
+        throw new HttpError(409, 'An account with this email already exists.');
+      }
+
+      // Disabled placeholder rows (local owner / orphaned users created by migrations)
+      // must not count as real accounts for first-user owner assignment.
+      const countRes = await client.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total FROM users WHERE password_hash <> '!disabled'`
+      );
+      const isFirstUser = Number(countRes.rows[0]?.total || 0) === 0;
+      const initialRole = normalizeRole(isFirstUser ? 'owner' : 'member', email);
+
+      const inserted = await client.query<{
+        id: string;
+        email: string;
+        name: string;
+        role: string;
+        tier: string;
+      }>(
+        `INSERT INTO users (email, name, password_hash, role, tier)
+         VALUES ($1, $2, $3, $4, 'personal')
+         RETURNING id, email, name, role, tier`,
+        [email, name, passwordHash, initialRole]
+      );
+      return inserted.rows[0];
+    });
+
+    const role = normalizeRole(created.role, created.email);
+    const tier = normalizeTier(created.tier);
+    const token = await createSession(created.id);
+    try {
+      await pruneExpiredSessions();
+    } catch (pruneErr) {
+      console.warn(
+        '[auth/register] Failed to prune expired sessions:',
+        pruneErr instanceof Error ? pruneErr.message : pruneErr
+      );
+    }
 
     const res = NextResponse.json({
       user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
+        id: created.id,
+        email: created.email,
+        name: created.name,
         role,
+        tier,
         isAdmin: isAdminRole(role),
         isDefaultLocal: false,
       },
     });
-    res.cookies.set(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30,
-    });
+    res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
     return res;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Registration failed';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {
+      return apiError(new HttpError(409, 'An account with this email already exists.'));
+    }
+    return apiError(err);
   }
 }
