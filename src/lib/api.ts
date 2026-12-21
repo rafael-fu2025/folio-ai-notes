@@ -1,0 +1,219 @@
+import { ZodError, type ZodType } from 'zod';
+
+export class HttpError extends Error {
+  readonly status: number;
+  readonly headers?: Record<string, string>;
+
+  constructor(status: number, message: string, headers?: Record<string, string>) {
+    super(message);
+    this.name = new.target.name;
+    this.status = status;
+    this.headers = headers;
+  }
+}
+
+export class AuthError extends HttpError {
+  constructor(status: 401 | 403 = 401, message?: string) {
+    super(status, message || (status === 401 ? 'Authentication required.' : 'Admin access required.'));
+  }
+}
+
+export class ValidationError extends HttpError {
+  constructor(message = 'Invalid request.') {
+    super(400, message);
+  }
+}
+
+export class NotFoundError extends HttpError {
+  constructor(message = 'Not found.') {
+    super(404, message);
+  }
+}
+
+export class PayloadTooLargeError extends HttpError {
+  constructor(message = 'Request body is too large.') {
+    super(413, message);
+  }
+}
+
+export class TooManyRequestsError extends HttpError {
+  constructor(message = 'Too many requests. Please try again later.', retryAfterSeconds?: number) {
+    const headers: Record<string, string> | undefined =
+      retryAfterSeconds && retryAfterSeconds > 0
+        ? { 'Retry-After': String(Math.ceil(retryAfterSeconds)) }
+        : undefined;
+    super(429, message, headers);
+  }
+}
+
+export function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      ...(headers || {}),
+    },
+  });
+}
+
+function formatZodError(error: ZodError): string {
+  const issue = error.issues[0];
+  if (!issue) return 'Invalid request.';
+  const path = issue.path.length ? `${issue.path.join('.')}: ` : '';
+  return `${path}${issue.message}`;
+}
+
+/**
+ * Convert any thrown error into a safe JSON HTTP response.
+ * Internal details are logged server-side and never sent to clients.
+ */
+export function apiError(error: unknown): Response {
+  if (error instanceof HttpError) {
+    return jsonResponse({ error: error.message }, error.status, error.headers);
+  }
+  if (error instanceof ZodError) {
+    return jsonResponse({ error: formatZodError(error) }, 400);
+  }
+  console.error('[api] Unhandled error:', error);
+  return jsonResponse({ error: 'Internal server error.' }, 500);
+}
+
+export function getContentLength(req: Request): number | null {
+  const raw = req.headers.get('content-length');
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function requireContentLength(req: Request, maxBytes: number): number | null {
+  const length = getContentLength(req);
+  if (length !== null && length > maxBytes) {
+    throw new PayloadTooLargeError();
+  }
+  return length;
+}
+
+async function readBodyTextWithLimit(req: Request, maxBytes: number): Promise<string> {
+  requireContentLength(req, maxBytes);
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore cancel errors
+        }
+        throw new PayloadTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+}
+
+export async function readJson<T>(req: Request, schema: ZodType<T>, maxBytes = 1_000_000): Promise<T> {
+  const text = await readBodyTextWithLimit(req, maxBytes);
+  if (!text.trim()) {
+    throw new ValidationError('Request body must be valid JSON.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ValidationError('Request body must be valid JSON.');
+  }
+  const result = schema.safeParse(parsed);
+  if (!result.success) {
+    throw new ValidationError(formatZodError(result.error));
+  }
+  return result.data;
+}
+
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value.trim());
+}
+
+export function parseUuidParam(value: string | null | undefined, name = 'id'): string {
+  if (!isUuid(value)) {
+    throw new ValidationError(`${name} must be a valid UUID.`);
+  }
+  return (value as string).trim().toLowerCase();
+}
+
+export function parseIntParam(
+  value: string | null | undefined,
+  opts: { name?: string; min?: number; max?: number; defaultValue?: number } = {}
+): number {
+  const { name = 'value', min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER, defaultValue } = opts;
+  if (value === null || value === undefined || value === '') {
+    if (defaultValue !== undefined) return defaultValue;
+    throw new ValidationError(`${name} is required.`);
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    throw new ValidationError(`${name} must be an integer.`);
+  }
+  if (n < min || n > max) {
+    throw new ValidationError(`${name} must be between ${min} and ${max}.`);
+  }
+  return n;
+}
+
+export function getRequestIp(req: Request): string {
+  const forwarded = req.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.headers.get('x-real-ip')?.trim() || 'unknown';
+}
+
+/**
+ * Basic CSRF defense for cookie-authenticated mutating requests.
+ * Browsers send Origin on cross-site POST/PATCH/PUT/DELETE; reject mismatches.
+ */
+export function assertSameOrigin(req: Request): void {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
+
+  const secFetchSite = req.headers.get('sec-fetch-site');
+  if (secFetchSite === 'cross-site') {
+    throw new AuthError(403, 'Cross-origin request rejected.');
+  }
+
+  const origin = req.headers.get('origin');
+  if (!origin) return; // non-browser clients (curl, server-to-server) do not send Origin
+  if (origin === 'null') {
+    throw new AuthError(403, 'Cross-origin request rejected.');
+  }
+
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    throw new AuthError(403, 'Cross-origin request rejected.');
+  }
+
+  const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = (forwardedHost || req.headers.get('host') || new URL(req.url).host).toLowerCase();
+  if (originHost !== host) {
+    throw new AuthError(403, 'Cross-origin request rejected.');
+  }
+}
+
+export function requireEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  return value;
+}

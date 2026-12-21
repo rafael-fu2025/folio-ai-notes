@@ -1,23 +1,23 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
-import { AiConfig, EnhanceBlock, Note } from '@/lib/types';
+import { EnhanceBlock } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { aiEnhanceSchema } from '@/lib/validation';
+import { loadOwnedNoteForAi } from '@/lib/ownership';
+import { buildNoteContext } from '@/lib/ai/noteContext';
+import { enforceRateLimit } from '@/lib/rateLimit';
 
 export async function POST(req: Request) {
   try {
-    const { note } = (await req.json()) as {
-      note: Note;
-      aiConfig?: AiConfig;
-    };
-    if (note?.isPrivate) {
-      return NextResponse.json({ error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header first.' }, { status: 403 });
-    }
-    const aiConfig = await getAiConfigFromDb();
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-enhance', { max: 60, windowMs: 60_000 });
 
-    const transcriptBlock =
-      note.transcript && note.transcript.length > 0
-        ? `\n\nTranscript:\n${note.transcript.map((t) => `[${t.time}] ${t.speaker}: ${t.text}`).join('\n')}`
-        : '';
+    const body = await readJson(req, aiEnhanceSchema, 100_000);
+    const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
+    const aiConfig = await getAiConfigFromDb();
 
     const systemOverride =
       'You are Folio Enhance, a Granola-style note enhancer. Given a user note (and optional transcript), produce concise Markdown additions that organize key decisions, fill missing context from the transcript, and list concrete action items as `- [ ] Task @Owner due:YYYY-MM-DD`. Return ONLY the Markdown additions to append—do not repeat the entire original note verbatim.';
@@ -25,8 +25,11 @@ export async function POST(req: Request) {
     const res = await requestOpenAICompatible(
       aiConfig,
       'Enhance this note with structured takeaways, decisions, and action items.',
-      `# ${note.title || 'Untitled'}\n${note.content}${transcriptBlock}`,
-      systemOverride
+      buildNoteContext(noteCtx),
+      systemOverride,
+      undefined,
+      undefined,
+      { signal: req.signal }
     );
 
     if (!res.ok || !res.text) {
@@ -37,7 +40,11 @@ export async function POST(req: Request) {
     }
 
     const blocks: EnhanceBlock[] = [];
-    const existingPreview = note.content.trim().split('\n').slice(0, 4).join('\n');
+    const existingPreview = (noteCtx.note.content_md || '')
+      .trim()
+      .split('\n')
+      .slice(0, 4)
+      .join('\n');
     if (existingPreview) {
       blocks.push({
         id: `user-${Date.now()}`,
@@ -60,7 +67,7 @@ export async function POST(req: Request) {
     });
 
     return NextResponse.json({ blocks });
-  } catch {
-    return NextResponse.json({ error: 'Invalid enhance request.' }, { status: 400 });
+  } catch (err) {
+    return apiError(err);
   }
 }

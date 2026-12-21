@@ -1,25 +1,40 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, NotFoundError, parseUuidParam, readJson } from '@/lib/api';
+import { proposalUpdateSchema } from '@/lib/validation';
+import { enforceRateLimit } from '@/lib/rateLimit';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function PATCH(
   req: Request,
   context: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'proposals-update', { max: 120, windowMs: 60_000 });
+
+    const proposalId = parseUuidParam(context.params?.id, 'proposal id');
+    const { status } = await readJson(req, proposalUpdateSchema, 10_000);
     await ensureDatabaseReady();
-    const { status } = (await req.json()) as { status?: 'approved' | 'dismissed' };
-    if (status !== 'approved' && status !== 'dismissed') {
-      return NextResponse.json({ error: 'Invalid proposal status.' }, { status: 400 });
-    }
-    await getPool().query(
-      `UPDATE action_proposals SET status = $1 WHERE id = $2 AND user_id = $3`,
-      [status, context.params.id, userId]
+
+    const res = await getPool().query<{ id: string; status: string }>(
+      `UPDATE action_proposals
+       SET status = $1
+       WHERE id = $2 AND user_id = $3
+       RETURNING id, status`,
+      [status, proposalId, user.id]
     );
-    return NextResponse.json({ ok: true, status });
+    if (res.rows.length === 0) {
+      throw new NotFoundError('Proposal not found.');
+    }
+
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
+    publishWorkspaceEvent(user.id, { resource: 'proposal', id: proposalId, clientId });
+
+    return NextResponse.json({ ok: true, status: res.rows[0].status });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to update proposal';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

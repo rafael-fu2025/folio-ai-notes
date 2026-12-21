@@ -1,93 +1,76 @@
-// Minimal zero-dependency ZIP archive writer (store method) for Markdown & JSON exports.
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = CRC_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
+import { strToU8, unzipSync, zipSync } from 'fflate';
 
 export interface ZipEntry {
   name: string;
   content: string | Buffer;
 }
 
-export function createZipBuffer(entries: ZipEntry[]): Buffer {
-  const localParts: Buffer[] = [];
-  const centralParts: Buffer[] = [];
-  let offset = 0;
+export interface UnzippedEntry {
+  name: string;
+  data: Buffer;
+}
 
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name.replace(/^\/+/, ''), 'utf8');
-    const dataBuf =
-      typeof entry.content === 'string' ? Buffer.from(entry.content, 'utf8') : entry.content;
-    const crc = crc32(dataBuf);
-
-    // Local file header (30 bytes + name)
-    const localHeader = Buffer.alloc(30);
-    localHeader.writeUInt32LE(0x04034b50, 0); // signature
-    localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 flag
-    localHeader.writeUInt16LE(0, 8); // compression: store
-    localHeader.writeUInt16LE(0, 10); // mod time
-    localHeader.writeUInt16LE(0, 12); // mod date
-    localHeader.writeUInt32LE(crc, 14);
-    localHeader.writeUInt32LE(dataBuf.length, 18);
-    localHeader.writeUInt32LE(dataBuf.length, 22);
-    localHeader.writeUInt16LE(nameBuf.length, 26);
-    localHeader.writeUInt16LE(0, 28); // extra len
-
-    localParts.push(localHeader, nameBuf, dataBuf);
-
-    // Central directory header (46 bytes + name)
-    const centralHeader = Buffer.alloc(46);
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(20, 4); // version made by
-    centralHeader.writeUInt16LE(20, 6); // version needed
-    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
-    centralHeader.writeUInt16LE(0, 10); // store
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
-    centralHeader.writeUInt32LE(crc, 16);
-    centralHeader.writeUInt32LE(dataBuf.length, 20);
-    centralHeader.writeUInt32LE(dataBuf.length, 24);
-    centralHeader.writeUInt16LE(nameBuf.length, 28);
-    centralHeader.writeUInt16LE(0, 30);
-    centralHeader.writeUInt16LE(0, 32);
-    centralHeader.writeUInt16LE(0, 34);
-    centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
-    centralHeader.writeUInt32LE(offset, 42);
-
-    centralParts.push(centralHeader, nameBuf);
-    offset += localHeader.length + nameBuf.length + dataBuf.length;
+// Built via `new RegExp` so unicode property escapes work even when TS targets ES5.
+const UNICODE_DISALLOWED = (() => {
+  try {
+    return new RegExp('[^\\p{L}\\p{N}\\s_-]+', 'gu');
+  } catch {
+    return /[^A-Za-z0-9\s_-]+/g;
   }
+})();
 
-  const centralSize = centralParts.reduce((sum, b) => sum + b.length, 0);
+/**
+ * Sanitize a filename / folder component for use in exported ZIP paths.
+ * - Keeps only unicode letters, numbers, spaces, underscores and hyphens.
+ * - Strips leading/trailing dots and spaces.
+ * - Replaces invalid characters with '-', collapses runs, max 80 chars.
+ * - Never returns empty, '.', '..', or anything containing path separators.
+ */
+export function safeSlug(name: string): string {
+  let slug = String(name ?? '').normalize('NFKC');
 
-  // End of central directory record (22 bytes)
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralSize, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
+  // Replace control characters, path separators and dot-runs before slugifying.
+  // eslint-disable-next-line no-control-regex
+  slug = slug.replace(/[\u0000-\u001F\u007F]+/g, ' ');
+  slug = slug.replace(/[\\/]+/g, '-');
+  slug = slug.replace(/\.{2,}/g, '-');
+  // Replace anything outside unicode letters/numbers/space/_/- with a hyphen.
+  slug = slug.replace(UNICODE_DISALLOWED, '-');
+  slug = slug.replace(/\s+/g, ' ');
+  slug = slug.replace(/-+/g, '-');
+  slug = slug.replace(/^[\s.-]+|[\s.-]+$/g, '');
 
-  return Buffer.concat([...localParts, ...centralParts, eocd]);
+  if (!slug || slug === '.' || slug === '..') return 'Untitled';
+
+  slug = slug.slice(0, 80).replace(/^[\s.-]+|[\s.-]+$/g, '');
+  if (!slug || slug === '.' || slug === '..') return 'Untitled';
+
+  // Defensive: path separators and traversal segments can never survive.
+  if (/[\\/]/.test(slug) || slug.indexOf('..') !== -1) return 'Untitled';
+
+  return slug;
+}
+
+function toUint8Array(content: string | Buffer): Uint8Array {
+  if (typeof content === 'string') return strToU8(content);
+  return new Uint8Array(content);
+}
+
+export function createZipBuffer(entries: ZipEntry[]): Buffer {
+  const archive: Record<string, Uint8Array> = {};
+  for (const entry of entries) {
+    const name = entry.name.replace(/^\/+/, '');
+    if (!name) continue;
+    archive[name] = toUint8Array(entry.content);
+  }
+  const zipped = zipSync(archive, { level: 6 });
+  return Buffer.from(zipped);
+}
+
+export function unzipEntries(buffer: Buffer): UnzippedEntry[] {
+  const files = unzipSync(new Uint8Array(buffer));
+  return Object.keys(files).map((name) => ({
+    name,
+    data: Buffer.from(files[name]),
+  }));
 }

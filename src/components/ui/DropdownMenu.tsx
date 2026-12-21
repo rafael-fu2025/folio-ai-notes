@@ -22,6 +22,13 @@ interface Props {
   ariaLabel?: string;
 }
 
+function getEnabledItems(container: HTMLElement | null): HTMLButtonElement[] {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not([disabled])')
+  );
+}
+
 export function DropdownMenu({
   trigger,
   items,
@@ -31,13 +38,39 @@ export function DropdownMenu({
 }: Props) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
+    null
+  );
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerButtonRef = useRef<HTMLDivElement | null>(null);
+  const openFocusLastRef = useRef(false);
+  const onTriggerRef = useRef(triggerRef);
+  onTriggerRef.current = triggerRef;
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  const focusTrigger = useCallback(() => {
+    const el = triggerButtonRef.current;
+    try {
+      el?.focus();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const closeMenu = useCallback(
+    (restoreFocus: boolean) => {
+      setOpen(false);
+      if (restoreFocus) {
+        // Wait for the state update to commit before restoring focus.
+        requestAnimationFrame(focusTrigger);
+      }
+    },
+    [focusTrigger]
+  );
 
   const updatePosition = useCallback(() => {
     const trig = triggerRef.current;
@@ -79,6 +112,24 @@ export function DropdownMenu({
     };
   }, [open, updatePosition]);
 
+  // Focus the first enabled menu item when the menu opens. When opened with
+  // ArrowUp, focus the last enabled item instead.
+  useEffect(() => {
+    if (!open || !mounted) return;
+    const focusLast = openFocusLastRef.current;
+    openFocusLastRef.current = false;
+    const raf = requestAnimationFrame(() => {
+      const enabled = getEnabledItems(menuRef.current);
+      const target = focusLast ? enabled[enabled.length - 1] : enabled[0];
+      try {
+        (target ?? menuRef.current)?.focus();
+      } catch {
+        // ignore
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open, mounted]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -92,7 +143,33 @@ export function DropdownMenu({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenu(true);
+        return;
+      }
+      const menu = menuRef.current;
+      const focusInsideMenu = Boolean(menu && menu.contains(document.activeElement));
+      if (!focusInsideMenu) return;
+
+      if (e.key === 'Tab') {
+        setOpen(false);
+        return;
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
+        return;
+      }
+      e.preventDefault();
+      const enabled = getEnabledItems(menu);
+      if (enabled.length === 0) return;
+      const active = document.activeElement as HTMLElement | null;
+      const idx = active ? enabled.indexOf(active as HTMLButtonElement) : -1;
+      let nextIdx: number;
+      if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = enabled.length - 1;
+      else if (e.key === 'ArrowDown') nextIdx = idx === -1 ? 0 : (idx + 1) % enabled.length;
+      else nextIdx = idx === -1 ? enabled.length - 1 : (idx - 1 + enabled.length) % enabled.length;
+      enabled[nextIdx]?.focus();
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -100,7 +177,12 @@ export function DropdownMenu({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, closeMenu]);
+
+  const setTriggerNode = useCallback((node: HTMLDivElement | null) => {
+    triggerRef.current = node;
+    triggerButtonRef.current = node;
+  }, []);
 
   const menuEl =
     open && mounted
@@ -108,6 +190,8 @@ export function DropdownMenu({
           <div
             ref={menuRef}
             role="menu"
+            tabIndex={-1}
+            aria-label={ariaLabel}
             style={{
               position: 'fixed',
               top: coords ? `${coords.top}px` : '-9999px',
@@ -115,38 +199,52 @@ export function DropdownMenu({
               maxHeight: coords ? `${coords.maxHeight}px` : undefined,
               zIndex: 130,
             }}
-            className={`${widthClass} overflow-y-auto r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in`}
+            className={`${widthClass} overflow-y-auto r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in outline-none`}
           >
             {items.map((item) => (
-              <div key={item.id}>
+              <div key={item.id} role="none">
                 {item.dividerBefore && (
-                  <div className="my-1 border-t border-paper-200 dark:border-ink-800" />
+                  <div
+                    role="separator"
+                    className="my-1 border-t border-paper-200 dark:border-ink-800"
+                  />
                 )}
                 <button
                   type="button"
                   role="menuitem"
+                  tabIndex={-1}
                   disabled={item.disabled}
                   onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={(e) => {
+                    // Keep real DOM focus on the hovered item so Enter/Space activate it.
+                    if (!item.disabled) e.currentTarget.focus();
+                  }}
                   onClick={() => {
                     setOpen(false);
                     item.onClick();
+                    requestAnimationFrame(focusTrigger);
                   }}
-                  className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-40 ${
+                  className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-40 focus:outline-none focus:bg-paper-100 dark:focus:bg-ink-800 ${
                     item.danger
-                      ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30'
+                      ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 focus:bg-red-50 dark:focus:bg-red-950/30'
                       : 'text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800'
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     {item.icon && (
-                      <span className={item.danger ? 'text-red-500 shrink-0' : 'text-ink-400 shrink-0'}>
+                      <span
+                        aria-hidden="true"
+                        className={item.danger ? 'text-red-500 shrink-0' : 'text-ink-400 shrink-0'}
+                      >
                         {item.icon}
                       </span>
                     )}
                     <span className="truncate font-medium">{item.label}</span>
                   </span>
                   {item.shortcut && (
-                    <kbd className="text-[10px] font-mono text-ink-400 shrink-0">{item.shortcut}</kbd>
+                    <kbd className="text-[10px] font-mono text-ink-500 dark:text-ink-400 shrink-0">
+                      {item.shortcut}
+                    </kbd>
                   )}
                 </button>
               </div>
@@ -157,7 +255,7 @@ export function DropdownMenu({
       : null;
 
   return (
-    <div ref={triggerRef} className="relative inline-block">
+    <div ref={setTriggerNode} className="relative inline-block">
       <div
         role="button"
         tabIndex={0}
@@ -165,13 +263,24 @@ export function DropdownMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => !v);
+        }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
             e.preventDefault();
-            setOpen((v) => !v);
+            openFocusLastRef.current = false;
+            setOpen(true);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            openFocusLastRef.current = true;
+            setOpen(true);
+          } else if (e.key === 'Escape' && open) {
+            e.preventDefault();
+            setOpen(false);
           }
         }}
+        className="cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 rounded-[4px]"
       >
         {trigger}
       </div>

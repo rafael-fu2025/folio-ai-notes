@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { AiCitation, AiConfig, Note } from '@/lib/types';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { AiCitation } from '@/lib/types';
 import {
   ChatTurn,
   compactChatHistory,
@@ -9,13 +9,25 @@ import {
   requestOpenAICompatible,
 } from '@/lib/ai/provider';
 import { retrieveRelevantChunks } from '@/lib/ai/rag';
-import { getCurrentUserId } from '@/lib/auth';
+import { requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
+import {
+  apiError,
+  assertSameOrigin,
+  readJson,
+  ValidationError,
+} from '@/lib/api';
+import { aiChatSchema } from '@/lib/validation';
+import { loadOwnedNoteForAi } from '@/lib/ownership';
+import { buildNoteContent, noteTitle } from '@/lib/ai/noteContext';
+import { enforceRateLimit } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
 const COMPACT_THRESHOLD = 10;
 const KEEP_RECENT_TURNS = 6;
+const MAX_CHAT_REQUEST_BYTES = 1_000_000;
+const CHAT_RATE_LIMIT = { max: 120, windowMs: 60_000 };
 
 function buildSnippet(content: string): string {
   const clean = content
@@ -72,60 +84,97 @@ async function persistChatExchange(
       );
     }
     publishWorkspaceEvent(userId, { resource: 'workspace', clientId });
-  } catch {
+  } catch (err) {
     // Non-fatal if DB persistence fails during streaming
+    console.error('[ai/chat] failed to persist chat exchange:', err instanceof Error ? err.message : err);
   }
+}
+
+function sseHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+  };
 }
 
 export async function DELETE(req: Request) {
   try {
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-chat-delete', CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
     const clientId = req.headers.get('x-folio-client-id') || undefined;
     const pool = getPool();
-    await pool.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [userId]);
-    await pool.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [userId]);
-    publishWorkspaceEvent(userId, { resource: 'workspace', clientId });
+    await pool.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [user.id]);
+    await pool.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [user.id]);
+    publishWorkspaceEvent(user.id, { resource: 'workspace', clientId });
     return NextResponse.json({ ok: true });
-  } catch {
-    return NextResponse.json({ error: 'Failed to clear AI chat history.' }, { status: 500 });
+  } catch (err) {
+    return apiError(err);
   }
 }
 
 export async function POST(req: Request) {
   try {
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-chat', CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
+
+    const userId = user.id;
     const clientId = req.headers.get('x-folio-client-id') || undefined;
+    const body = await readJson(req, aiChatSchema, MAX_CHAT_REQUEST_BYTES);
+    const question = body.question.trim();
+    const scope = body.scope || 'note';
+
     const globalAiConfig = await getAiConfigFromDb();
-    const body = (await req.json()) as {
-      question: string;
-      scope: 'note' | 'meetings' | 'all';
-      scopeNotes: Note[];
-      aiConfig: AiConfig;
-      history?: ChatTurn[];
-      stream?: boolean;
-    };
-
-    if (body.scope === 'note' && body.scopeNotes?.[0]?.isPrivate) {
-      return NextResponse.json(
-        {
-          error:
-            'This note is privacy-locked and hidden from AI. Unlock it in the note header to ask questions about it.',
-        },
-        { status: 403 }
-      );
-    }
-
-    const question = (body.question || '').trim();
-    if (!question) {
-      return NextResponse.json({ error: 'Question cannot be empty.' }, { status: 400 });
-    }
-
-    const scopeNotes = Array.isArray(body.scopeNotes) ? body.scopeNotes : [];
-
-    // Load persisted chat history & running compacted summary from PostgreSQL
     const pool = getPool();
+
+    // Resolve scope context from server-side data only (never trust client notes).
+    let contextText = '';
+    let sources: ContextSource[] = [];
+    let retrievalMode: 'note' | 'rag' | 'none' = 'none';
+
+    if (scope === 'note') {
+      if (!body.noteId) {
+        throw new ValidationError('noteId is required for note scope.');
+      }
+      const noteCtx = await loadOwnedNoteForAi(userId, body.noteId, pool);
+      const title = noteTitle(noteCtx);
+      contextText = `[1] ${title} (${noteCtx.note.note_type})\n${buildNoteContent(noteCtx)}`;
+      sources = [
+        {
+          noteId: noteCtx.note.id,
+          title,
+          snippet: buildSnippet(noteCtx.note.content_md || ''),
+        },
+      ];
+      retrievalMode = 'note';
+    } else {
+      const chunks = await retrieveRelevantChunks(
+        userId,
+        question,
+        globalAiConfig,
+        8,
+        scope === 'meetings'
+      );
+      if (chunks.length > 0) {
+        retrievalMode = 'rag';
+        sources = chunks.map((c) => ({
+          noteId: c.noteId,
+          title: c.title,
+          snippet: buildSnippet(c.content),
+        }));
+        contextText = chunks
+          .map((c, idx) => `[${idx + 1}] ${c.title} (${c.noteType}, ${c.folder})\n${c.content}`)
+          .join('\n\n---\n\n');
+      } else {
+        retrievalMode = 'none';
+      }
+    }
+
+    // Load persisted chat history & running compacted summary from PostgreSQL.
     const [sessRes, msgRes] = await Promise.all([
       pool.query<{ summary: string; compacted_count: number }>(
         `SELECT summary, compacted_count FROM ai_chat_sessions WHERE user_id = $1`,
@@ -156,13 +205,28 @@ export async function POST(req: Request) {
         ? body.history
         : [];
 
+    // Stored compaction state is stale: reset the counter and the summary.
     if (compactedCount > fullHistory.length) {
       compactedCount = 0;
+      conversationSummary = '';
+      try {
+        await pool.query(
+          `UPDATE ai_chat_sessions
+           SET summary = '', compacted_count = 0, updated_at = now()
+           WHERE user_id = $1`,
+          [userId]
+        );
+      } catch (err) {
+        console.error(
+          '[ai/chat] failed to reset stale session state:',
+          err instanceof Error ? err.message : err
+        );
+      }
     }
 
-    let activeHistory = fullHistory.slice(compactedCount);
+    let activeHistory = fullHistory.slice(Math.max(0, compactedCount));
 
-    // Automatic Context Compaction: fold older turns into session memory once uncompacted turns > 10
+    // Automatic context compaction: fold older turns into session memory.
     if (activeHistory.length > COMPACT_THRESHOLD) {
       const splitIdx = activeHistory.length - KEEP_RECENT_TURNS;
       const olderTurns = activeHistory.slice(0, splitIdx);
@@ -178,69 +242,32 @@ export async function POST(req: Request) {
         compactedCount = compactedCount + olderTurns.length;
         activeHistory = recentTurns;
         compactedNow = true;
-        await pool.query(
-          `INSERT INTO ai_chat_sessions (user_id, summary, compacted_count, updated_at)
-           VALUES ($1, $2, $3, now())
-           ON CONFLICT (user_id) DO UPDATE SET
-             summary = EXCLUDED.summary,
-             compacted_count = EXCLUDED.compacted_count,
-             updated_at = now()`,
-          [userId, conversationSummary, compactedCount]
-        );
-      }
-    }
-
-    let contextText = '';
-    let sources: ContextSource[] = [];
-    let retrievalMode: 'note' | 'rag' | 'fallback' = 'note';
-
-    if (body.scope === 'all' || body.scope === 'meetings') {
-      try {
-        const chunks = await retrieveRelevantChunks(
-          userId,
-          question,
-          globalAiConfig,
-          8,
-          body.scope === 'meetings'
-        );
-        if (chunks.length > 0) {
-          retrievalMode = 'rag';
-          sources = chunks.map((c) => ({
-            noteId: c.noteId,
-            title: c.title,
-            snippet: buildSnippet(c.content),
-          }));
-          contextText = chunks
-            .map(
-              (c, idx) =>
-                `[${idx + 1}] ${c.title} (${c.noteType}, ${c.folder})\n${c.content}`
-            )
-            .join('\n\n---\n\n');
+        try {
+          await withTransaction(async (client) => {
+            // Serialize compaction bookkeeping for this user across concurrent requests.
+            await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+              `folio_chat:${userId}`,
+            ]);
+            await client.query(
+              `INSERT INTO ai_chat_sessions (user_id, summary, compacted_count, updated_at)
+               VALUES ($1, $2, $3, now())
+               ON CONFLICT (user_id) DO UPDATE SET
+                 summary = EXCLUDED.summary,
+                 compacted_count = EXCLUDED.compacted_count,
+                 updated_at = now()`,
+              [userId, conversationSummary, compactedCount]
+            );
+          });
+        } catch (err) {
+          console.error(
+            '[ai/chat] failed to save compacted session:',
+            err instanceof Error ? err.message : err
+          );
         }
-      } catch {
-        // Fall through to client scopeNotes if DB/RAG unavailable
       }
     }
 
-    if (!contextText && scopeNotes.length > 0) {
-      retrievalMode = body.scope === 'all' ? 'fallback' : 'note';
-      sources = scopeNotes.map((n) => ({
-        noteId: n.id,
-        title: n.title || 'Untitled',
-        snippet: buildSnippet(n.content),
-      }));
-      contextText = scopeNotes
-        .map((n, idx) => {
-          const transcriptBlock =
-            n.transcript && n.transcript.length > 0
-              ? `\nTranscript:\n${n.transcript.map((t) => `[${t.time}] ${t.speaker}: ${t.text}`).join('\n')}`
-              : '';
-          return `[${idx + 1}] ${n.title || 'Untitled'} (${n.type}, ${n.folder})\n${n.content}${transcriptBlock}`;
-        })
-        .join('\n\n---\n\n');
-    }
-
-    // Streaming SSE response when requested
+    // Streaming SSE response when requested.
     if (body.stream) {
       const opened = await openOpenAICompatibleStream(
         globalAiConfig,
@@ -248,7 +275,8 @@ export async function POST(req: Request) {
         contextText,
         undefined,
         activeHistory,
-        conversationSummary
+        conversationSummary,
+        { signal: req.signal }
       );
 
       if (!opened.ok || !opened.response) {
@@ -261,29 +289,41 @@ export async function POST(req: Request) {
       const upstream = opened.response;
       const contentType = upstream.headers.get('content-type') || '';
 
-      // If upstream ignored stream:true and returned JSON directly, emit it cleanly as SSE
+      // Upstream ignored stream:true and returned JSON directly -> emit as SSE.
       if (contentType.includes('application/json')) {
-        const data = (await upstream.json()) as {
+        let data: {
           choices?: Array<{ message?: { content?: string }; text?: string }>;
           message?: { content?: string };
-        };
+        } = {};
+        try {
+          data = (await upstream.json()) as typeof data;
+        } catch {
+          return NextResponse.json(
+            { error: 'The AI endpoint returned an invalid response.' },
+            { status: 502 }
+          );
+        }
         const fullText =
           data.choices?.[0]?.message?.content?.trim() ||
           data.choices?.[0]?.text?.trim() ||
           data.message?.content?.trim() ||
           '';
+        if (!fullText) {
+          return NextResponse.json(
+            { error: 'The AI endpoint returned an empty completion.' },
+            { status: 502 }
+          );
+        }
         const citations = extractCitations(fullText, sources);
-        const insertable = fullText ? `\n\n## AI Note\n${fullText}` : null;
+        const insertable = `\n\n## AI Note\n${fullText}`;
         await persistChatExchange(userId, question, fullText, citations, insertable, clientId);
 
         const encoder = new TextEncoder();
         const stream = new ReadableStream({
           start(controller) {
-            if (fullText) {
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: fullText })}\n\n`)
-              );
-            }
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: fullText })}\n\n`)
+            );
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({
@@ -300,36 +340,43 @@ export async function POST(req: Request) {
             controller.close();
           },
         });
-        return new Response(stream, {
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache, no-transform',
-            Connection: 'keep-alive',
-          },
-        });
+        return new Response(stream, { headers: sseHeaders() });
       }
 
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
+      const upstreamReader = upstream.body?.getReader();
+      let clientCancelled = false;
 
       const sseStream = new ReadableStream({
         async start(controller) {
           let fullText = '';
           let buffer = '';
-          const reader = upstream.body?.getReader();
+          const reader = upstreamReader;
+
+          const safeEnqueue = (chunk: string) => {
+            if (clientCancelled) return;
+            try {
+              controller.enqueue(encoder.encode(chunk));
+            } catch {
+              clientCancelled = true;
+            }
+          };
 
           if (!reader) {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({ type: 'error', error: 'Empty response stream.' })}\n\n`
-              )
+            safeEnqueue(
+              `data: ${JSON.stringify({ type: 'error', error: 'Empty response stream.' })}\n\n`
             );
-            controller.close();
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
             return;
           }
 
           try {
-            while (true) {
+            while (!clientCancelled) {
               const { value, done } = await reader.read();
               if (done) break;
               buffer += decoder.decode(value, { stream: true });
@@ -338,6 +385,7 @@ export async function POST(req: Request) {
               buffer = lines.pop() ?? '';
 
               for (const rawLine of lines) {
+                if (clientCancelled) break;
                 const line = rawLine.trim();
                 if (!line) continue;
 
@@ -363,9 +411,7 @@ export async function POST(req: Request) {
                     '';
                   if (delta) {
                     fullText += delta;
-                    controller.enqueue(
-                      encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: delta })}\n\n`)
-                    );
+                    safeEnqueue(`data: ${JSON.stringify({ type: 'delta', text: delta })}\n\n`);
                   }
                 } catch {
                   // Skip non-JSON keepalive comments
@@ -373,51 +419,76 @@ export async function POST(req: Request) {
               }
             }
 
+            if (clientCancelled) {
+              // Client disconnected: keep whatever was generated, but do not emit.
+              if (fullText.trim()) {
+                const citations = extractCitations(fullText, sources);
+                await persistChatExchange(
+                  userId,
+                  question,
+                  fullText,
+                  citations,
+                  `\n\n## AI Note\n${fullText}`,
+                  clientId
+                );
+              }
+              return;
+            }
+
             const citations = extractCitations(fullText, sources);
             const insertable = fullText ? `\n\n## AI Note\n${fullText}` : null;
             await persistChatExchange(userId, question, fullText, citations, insertable, clientId);
 
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({
-                  type: 'done',
-                  text: fullText,
-                  citations,
-                  insertable,
-                  retrievalMode,
-                  compactedCount,
-                  compactedNow,
-                })}\n\n`
-              )
+            safeEnqueue(
+              `data: ${JSON.stringify({
+                type: 'done',
+                text: fullText,
+                citations,
+                insertable,
+                retrievalMode,
+                compactedCount,
+                compactedNow,
+              })}\n\n`
             );
           } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Stream interrupted.';
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ type: 'error', error: msg })}\n\n`)
-            );
+            if (!clientCancelled) {
+              console.error(
+                '[ai/chat] stream interrupted:',
+                err instanceof Error ? err.message : err
+              );
+              safeEnqueue(
+                `data: ${JSON.stringify({
+                  type: 'error',
+                  error: 'AI stream was interrupted. Please try again.',
+                })}\n\n`
+              );
+            }
           } finally {
-            controller.close();
+            try {
+              controller.close();
+            } catch {
+              // controller may already be closed/cancelled
+            }
           }
         },
-      });
-
-      return new Response(sseStream, {
-        headers: {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive',
+        cancel() {
+          clientCancelled = true;
+          return upstreamReader?.cancel().catch(() => undefined);
         },
       });
+
+      return new Response(sseStream, { headers: sseHeaders() });
     }
 
-    // Standard non-streaming JSON response
+    // Standard non-streaming JSON response.
     const remote = await requestOpenAICompatible(
       globalAiConfig,
       question,
       contextText,
       undefined,
       activeHistory,
-      conversationSummary
+      conversationSummary,
+      { signal: req.signal }
     );
     if (!remote.ok || !remote.text) {
       return NextResponse.json(
@@ -438,7 +509,7 @@ export async function POST(req: Request) {
       compactedCount,
       compactedNow,
     });
-  } catch {
-    return NextResponse.json({ error: 'Invalid AI chat request payload.' }, { status: 400 });
+  } catch (err) {
+    return apiError(err);
   }
 }

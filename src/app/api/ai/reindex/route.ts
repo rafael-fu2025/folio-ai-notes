@@ -1,50 +1,97 @@
-import { NextResponse } from 'next/server';
-import { withTransaction } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, jsonResponse } from '@/lib/api';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { syncNoteChunks } from '@/lib/ai/rag';
+import { formatTranscriptLines } from '@/lib/ai/noteContext';
+import type { OwnedTranscriptSegmentRow } from '@/lib/ownership';
+import { enforceRateLimit } from '@/lib/rateLimit';
 
-export async function POST() {
+interface ReindexNoteRow {
+  id: string;
+  title: string;
+  content_md: string;
+  note_type: string;
+}
+
+export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
-    const aiConfig = await getAiConfigFromDb(userId);
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-reindex', { max: 5, windowMs: 5 * 60_000 });
 
-    const summary = await withTransaction(async (client) => {
-      const notesRes = await client.query<{ id: string; title: string; content_md: string }>(
-        `SELECT id, title, content_md FROM notes WHERE user_id = $1 AND is_archived = false AND is_private = false`,
-        [userId]
-      );
+    await ensureDatabaseReady();
+    const userId = user.id;
+    const aiConfig = await getAiConfigFromDb();
+    const pool = getPool();
 
-      let totalChunks = 0;
-      let totalEmbeddings = 0;
+    const notesRes = await pool.query<ReindexNoteRow>(
+      `SELECT id, title, content_md, note_type
+       FROM notes
+       WHERE user_id = $1 AND is_archived = false AND is_private = false
+       ORDER BY updated_at DESC
+       LIMIT 1000`,
+      [userId]
+    );
 
-      for (const note of notesRes.rows) {
-        const embedded = await syncNoteChunks(
-          client,
-          userId,
-          note.id,
-          note.title,
-          note.content_md,
-          aiConfig
+    let notesIndexed = 0;
+    let chunksCreated = 0;
+    let embeddingsCreated = 0;
+    const errors: Array<{ noteId: string; error: string }> = [];
+
+    for (const note of notesRes.rows) {
+      try {
+        let transcriptText: string | undefined;
+        if (note.note_type === 'Meeting') {
+          const segRes = await pool.query<OwnedTranscriptSegmentRow>(
+            `SELECT speaker, start_ms, end_ms, text
+             FROM transcript_segments
+             WHERE note_id = $1 AND user_id = $2
+             ORDER BY start_ms ASC, created_at ASC`,
+            [note.id, userId]
+          );
+          if (segRes.rows.length > 0) {
+            transcriptText = formatTranscriptLines(segRes.rows);
+          }
+        }
+
+        const result = await withTransaction(async (client) => {
+          const embedded = await syncNoteChunks(
+            client,
+            userId,
+            note.id,
+            note.title,
+            note.content_md,
+            aiConfig,
+            transcriptText ? { transcriptText } : undefined
+          );
+          const countRes = await client.query<{ cnt: string }>(
+            `SELECT COUNT(*)::text AS cnt FROM note_chunks WHERE note_id = $1 AND user_id = $2`,
+            [note.id, userId]
+          );
+          return { embedded, chunks: Number(countRes.rows[0]?.cnt || 0) };
+        });
+
+        notesIndexed += 1;
+        embeddingsCreated += result.embedded;
+        chunksCreated += result.chunks;
+      } catch (err) {
+        console.error(
+          `[ai/reindex] failed to index note ${note.id}:`,
+          err instanceof Error ? err.message : err
         );
-        totalEmbeddings += embedded;
-        const countRes = await client.query<{ cnt: string }>(
-          `SELECT COUNT(*)::text AS cnt FROM note_chunks WHERE note_id = $1 AND user_id = $2`,
-          [note.id, userId]
-        );
-        totalChunks += Number(countRes.rows[0]?.cnt || 0);
+        errors.push({ noteId: note.id, error: 'Failed to index note.' });
       }
+    }
 
-      return {
-        notesIndexed: notesRes.rows.length,
-        chunksCreated: totalChunks,
-        embeddingsCreated: totalEmbeddings,
-      };
+    return jsonResponse({
+      ok: true,
+      notesIndexed,
+      chunksCreated,
+      embeddingsCreated,
+      errors,
     });
-
-    return NextResponse.json({ ok: true, ...summary });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to re-index notes';
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

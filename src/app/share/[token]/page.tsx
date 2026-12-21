@@ -13,8 +13,9 @@ export default async function SharedNotePage({ params }: { params: { token: stri
     tags: string[] | null;
     updated_at: Date;
     is_private: boolean;
+    share_expires_at: Date | string | null;
   }>(
-    `SELECT title, note_type, content_md, tags, updated_at, is_private
+    `SELECT title, note_type, content_md, tags, updated_at, is_private, share_expires_at
      FROM notes
      WHERE share_token = $1 AND is_archived = false
      LIMIT 1`,
@@ -22,7 +23,11 @@ export default async function SharedNotePage({ params }: { params: { token: stri
   );
 
   const note = res.rows[0];
-  if (!note || note.is_private) {
+  const expiresAtMs =
+    note?.share_expires_at != null ? new Date(note.share_expires_at).getTime() : null;
+  const hasExpiry = expiresAtMs !== null;
+  const isExpired = hasExpiry && (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now());
+  if (!note || note.is_private || isExpired) {
     return (
       <div className="min-h-screen bg-paper-50 text-ink-900 flex items-center justify-center px-4">
         <div className="max-w-md w-full r-panel bg-white border border-paper-200 p-6 text-center space-y-3 shadow-sm">

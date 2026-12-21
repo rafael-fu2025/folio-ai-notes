@@ -1,58 +1,129 @@
 import { NextResponse } from 'next/server';
+import matter from 'gray-matter';
 import { loadWorkspace } from '@/lib/workspaceRepo';
-import { createZipBuffer, ZipEntry } from '@/lib/zip';
+import { createZipBuffer, safeSlug, ZipEntry } from '@/lib/zip';
 import { Note } from '@/lib/types';
+import { apiError, isUuid, NotFoundError, ValidationError } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 
-function safeSlug(name: string): string {
-  return (
-    name
-      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 80) || 'Untitled'
-  );
+const EXPORT_FORMATS = new Set(['zip', 'json', 'md', 'markdown', 'txt']);
+
+const RESERVED_FRONTMATTER_KEYS = new Set([
+  'title',
+  'type',
+  'folder',
+  'tags',
+  'pinned',
+  'created',
+  'updated',
+]);
+
+function sanitizeProperties(properties: Record<string, unknown> | null | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [rawKey, value] of Object.entries(properties || {})) {
+    const key = String(rawKey).trim();
+    if (!key || RESERVED_FRONTMATTER_KEYS.has(key.toLowerCase())) continue;
+    if (
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype' ||
+      key.length > 100
+    ) {
+      continue;
+    }
+    if (value === null || value === undefined) continue;
+    let str: string;
+    if (typeof value === 'string') {
+      str = value;
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      str = String(value);
+    } else {
+      try {
+        str = JSON.stringify(value);
+      } catch {
+        continue;
+      }
+    }
+    result[key] = str.length > 10_000 ? str.slice(0, 10_000) : str;
+  }
+  return result;
 }
 
 function noteToMarkdown(note: Note): string {
-  const lines: string[] = ['---'];
-  lines.push(`title: "${(note.title || 'Untitled').replace(/"/g, '\\"')}"`);
-  lines.push(`type: ${note.type}`);
-  lines.push(`folder: "${(note.folder || 'Unfiled').replace(/"/g, '\\"')}"`);
-  if (note.tags.length > 0) {
-    lines.push(`tags: [${note.tags.map((t) => `"${t}"`).join(', ')}]`);
+  const data: Record<string, unknown> = {
+    title: note.title || 'Untitled',
+    type: note.type,
+    folder: note.folder || 'Unfiled',
+  };
+  if (Array.isArray(note.tags) && note.tags.length > 0) {
+    data.tags = note.tags.map((t) => String(t));
   }
-  lines.push(`pinned: ${note.pinned}`);
-  lines.push(`created: ${new Date(note.createdAt).toISOString()}`);
-  lines.push(`updated: ${new Date(note.updatedAt).toISOString()}`);
-  for (const [k, v] of Object.entries(note.properties || {})) {
-    if (v) lines.push(`${k}: "${String(v).replace(/"/g, '\\"')}"`);
-  }
-  lines.push('---', '');
-  lines.push(note.content || '');
+  data.pinned = Boolean(note.pinned);
+  data.created = new Date(note.createdAt).toISOString();
+  data.updated = new Date(note.updatedAt).toISOString();
 
+  const extra = sanitizeProperties(note.properties as Record<string, unknown> | null | undefined);
+  for (const [key, value] of Object.entries(extra)) {
+    if (!(key in data)) data[key] = value;
+  }
+
+  const parts: string[] = [note.content || ''];
   if (note.transcript && note.transcript.length > 0) {
-    lines.push('', '## Transcript', '');
-    for (const seg of note.transcript) {
-      lines.push(`- **[${seg.time}] ${seg.speaker}:** ${seg.text}`);
-    }
+    const transcriptLines = note.transcript.map(
+      (seg) => `- **[${seg.time}] ${seg.speaker}:** ${seg.text}`
+    );
+    parts.push(['## Transcript', '', ...transcriptLines].join('\n'));
   }
+  const body = parts.join('\n\n');
 
-  return lines.join('\n');
+  try {
+    return matter.stringify(body, data);
+  } catch {
+    // Fallback: never fail an export because a frontmatter value is unusual.
+    const safeData: Record<string, string | boolean | string[]> = {
+      title: String(data.title),
+      type: String(data.type),
+      folder: String(data.folder),
+      pinned: Boolean(data.pinned),
+      created: String(data.created),
+      updated: String(data.updated),
+    };
+    if (Array.isArray(data.tags)) safeData.tags = data.tags.map(String);
+    return matter.stringify(body, safeData);
+  }
+}
+
+/** Export notes without share tokens so re-imports/backups cannot leak share links. */
+function sanitizeNoteForExport(note: Note): Omit<Note, 'shareToken'> {
+  const { shareToken: _shareToken, ...rest } = note;
+  return rest;
 }
 
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
-    const format = (searchParams.get('format') || 'zip').toLowerCase();
-    const noteId = searchParams.get('noteId');
+    const rawFormat = (searchParams.get('format') || 'zip').toLowerCase();
+    if (!EXPORT_FORMATS.has(rawFormat)) {
+      throw new ValidationError('Unsupported export format.');
+    }
+
+    const rawNoteId = searchParams.get('noteId');
+    let noteId: string | null = null;
+    if (rawNoteId !== null && rawNoteId.trim() !== '') {
+      if (!isUuid(rawNoteId)) {
+        throw new ValidationError('noteId must be a valid UUID.');
+      }
+      noteId = rawNoteId.trim().toLowerCase();
+    }
+
     const workspace = await loadWorkspace();
+    const sanitizedNotes = workspace.notes.map(sanitizeNoteForExport);
 
     if (noteId) {
-      const target = workspace.notes.find((n) => n.id === noteId);
+      const target = workspace.notes.find((n) => n.id.toLowerCase() === noteId);
       if (!target) {
-        return NextResponse.json({ error: 'Note not found.' }, { status: 404 });
+        throw new NotFoundError('Note not found.');
       }
       const md = noteToMarkdown(target);
       const filename = `${safeSlug(target.title || 'Untitled')}.md`;
@@ -64,12 +135,12 @@ export async function GET(req: Request) {
       });
     }
 
-    if (format === 'json') {
+    if (rawFormat === 'json') {
       const payload = JSON.stringify(
         {
           exportedAt: new Date().toISOString(),
           notebooks: workspace.notebooks,
-          notes: workspace.notes,
+          notes: sanitizedNotes,
           recipes: workspace.recipes,
         },
         null,
@@ -78,7 +149,7 @@ export async function GET(req: Request) {
       return new Response(payload, {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
-          'Content-Disposition': `attachment; filename="folio-workspace-backup.json"`,
+          'Content-Disposition': 'attachment; filename="folio-workspace-backup.json"',
         },
       });
     }
@@ -108,7 +179,7 @@ export async function GET(req: Request) {
         {
           exportedAt: new Date().toISOString(),
           notebooks: workspace.notebooks,
-          notes: workspace.notes,
+          notes: sanitizedNotes,
           recipes: workspace.recipes,
         },
         null,
@@ -125,7 +196,6 @@ export async function GET(req: Request) {
       },
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Export failed';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Download,
@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { AuthUser } from '@/lib/types';
+import { Modal } from '@/components/ui/Modal';
 
 /* ── Web Clipper Modal ─────────────────────────────────────────── */
 
@@ -33,6 +34,14 @@ export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalPro
   const [folder, setFolder] = useState('Reading');
   const [clipping, setClipping] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setUrl('');
+      setFolder('Reading');
+      setErr(null);
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -56,27 +65,8 @@ export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalPro
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 animate-backdrop-in"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md r-panel bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 shadow-2xl p-5 space-y-4 animate-dialog-in"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <Globe className="w-4 h-4 text-accent-600 dark:text-emerald-300" />
-            Clip Web Page
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 r-control hover:bg-paper-100 dark:hover:bg-ink-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+    <Modal open={open} onClose={onClose} title={<span className="inline-flex items-center gap-2"><Globe className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />Clip Web Page</span>} className="max-w-md" busy={clipping}>
+      <div className="p-5 space-y-4">
 
         <p className="text-xs text-ink-500">
           Paste any article or documentation URL to extract its readable content into a Markdown note.
@@ -125,7 +115,7 @@ export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalPro
           </div>
         </form>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -156,6 +146,15 @@ export function ImportExportModal({
   const [videoBusy, setVideoBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setVideoUrl('');
+      setVideoBusy(false);
+      setOcrBusy(false);
+      setImporting(false);
+    }
+  }, [open]);
 
   if (!open) return null;
 
@@ -234,27 +233,8 @@ export function ImportExportModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 animate-backdrop-in"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md r-panel bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 shadow-2xl p-5 space-y-4 animate-dialog-in"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <Archive className="w-4 h-4 text-accent-600 dark:text-emerald-300" />
-            Import & Export
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 r-control hover:bg-paper-100 dark:hover:bg-ink-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+    <Modal open={open} onClose={onClose} title={<span className="inline-flex items-center gap-2"><Archive className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />Import &amp; Export</span>} className="max-w-md" busy={importing || ocrBusy || videoBusy}>
+      <div className="p-5 space-y-4">
 
         <div className="space-y-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
@@ -388,7 +368,7 @@ export function ImportExportModal({
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -420,6 +400,17 @@ export function AccountModal({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (open) {
+      setMode('login');
+      setName('');
+      setEmail('');
+      setPassword('');
+      setErr(null);
+      setBusy(false);
+    }
+  }, [open]);
+
   if (!open) return null;
 
   const isSignedInAccount = Boolean(user && !user.isDefaultLocal);
@@ -446,27 +437,8 @@ export function AccountModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 animate-backdrop-in"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-sm r-panel bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 shadow-2xl p-5 space-y-4 animate-dialog-in"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <User className="w-4 h-4 text-accent-600 dark:text-emerald-300" />
-            Workspace Account
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 r-control hover:bg-paper-100 dark:hover:bg-ink-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+    <Modal open={open} onClose={onClose} title={<span className="inline-flex items-center gap-2"><User className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />Workspace Account</span>} className="max-w-sm" busy={busy}>
+      <div className="p-5 space-y-4">
 
         {isSignedInAccount && user ? (
           <div className="space-y-4">
@@ -575,6 +547,6 @@ export function AccountModal({
           </div>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }

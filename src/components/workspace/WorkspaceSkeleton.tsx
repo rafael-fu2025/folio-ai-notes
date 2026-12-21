@@ -102,23 +102,6 @@ export function WorkspaceSkeleton() {
   );
 }
 
-export function NoteListSkeleton({ count = 4 }: { count?: number }) {
-  return (
-    <div className="space-y-1.5" aria-busy="true">
-      {Array.from({ length: count }).map((_, i) => (
-        <div
-          key={i}
-          className="p-2.5 r-control border border-paper-200/70 dark:border-ink-800/70 bg-white/70 dark:bg-ink-900/50 space-y-2"
-        >
-          <div className="h-3.5 w-3/4 r-tag bg-paper-200 dark:bg-ink-800 animate-pulse" />
-          <div className="h-2.5 w-full r-tag bg-paper-200/60 dark:bg-ink-800/60 animate-pulse" />
-          <div className="h-2.5 w-1/2 r-tag bg-paper-200/50 dark:bg-ink-800/50 animate-pulse" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function CardSkeleton({ lines = 3 }: { lines?: number }) {
   return (
     <div className="space-y-2 py-1" aria-busy="true">

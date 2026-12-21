@@ -1,56 +1,88 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { withTransaction } from '@/lib/db';
+import { requireUser } from '@/lib/auth';
+import { assertNoteOwnedOrNull } from '@/lib/ownership';
+import {
+  apiError,
+  assertSameOrigin,
+  isUuid,
+  PayloadTooLargeError,
+  readJson,
+  requireContentLength,
+  ValidationError,
+} from '@/lib/api';
+import {
+  detectAllowedMime,
+  isSafeInlineMime,
+  MAX_ATTACHMENT_BYTES,
+  sanitizeFilename,
+} from '@/lib/attachments';
 
-const MAX_BYTES = 10 * 1024 * 1024; // 10MB
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
-    await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
-    const formData = await req.formData();
+    const user = await requireUser();
+    const userId = user.id;
+    assertSameOrigin(req);
+    requireContentLength(req, MAX_ATTACHMENT_BYTES);
+
+    let formData: FormData;
+    try {
+      formData = await req.formData();
+    } catch {
+      throw new ValidationError('Invalid multipart form data.');
+    }
+
     const file = formData.get('file');
-    const noteId = formData.get('noteId');
-
     if (!(file instanceof Blob)) {
-      return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
+      throw new ValidationError('No file uploaded.');
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    if (arrayBuffer.byteLength === 0) {
-      return NextResponse.json({ error: 'Uploaded file is empty.' }, { status: 400 });
-    }
-    if (arrayBuffer.byteLength > MAX_BYTES) {
-      return NextResponse.json(
-        { error: 'File exceeds the 10 MB upload limit.' },
-        { status: 413 }
-      );
+    const noteIdRaw = formData.get('noteId');
+    let noteId: string | null = null;
+    if (typeof noteIdRaw === 'string' && noteIdRaw.trim()) {
+      if (!isUuid(noteIdRaw)) {
+        throw new ValidationError('noteId must be a valid UUID.');
+      }
+      noteId = noteIdRaw.trim().toLowerCase();
     }
 
-    const filename =
+    const rawName =
       'name' in file && typeof (file as File).name === 'string' && (file as File).name
         ? (file as File).name
         : 'attachment';
-    const mimeType = file.type || 'application/octet-stream';
+    const filename = sanitizeFilename(rawName);
+
+    const arrayBuffer = await file.arrayBuffer();
+    if (arrayBuffer.byteLength === 0) {
+      throw new ValidationError('Uploaded file is empty.');
+    }
+    if (arrayBuffer.byteLength > MAX_ATTACHMENT_BYTES) {
+      throw new PayloadTooLargeError('File exceeds the 10 MB upload limit.');
+    }
+
+    const mimeType = detectAllowedMime(file.type, filename);
+    if (!mimeType) {
+      throw new ValidationError('Unsupported attachment type.');
+    }
+
     const buffer = Buffer.from(arrayBuffer);
+    const id = await withTransaction(async (client) => {
+      if (noteId) {
+        await assertNoteOwnedOrNull(client, userId, noteId);
+      }
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO attachments (user_id, note_id, filename, mime_type, size_bytes, data)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [userId, noteId, filename, mimeType, buffer.length, buffer]
+      );
+      return res.rows[0].id;
+    });
 
-    const res = await getPool().query<{ id: string }>(
-      `INSERT INTO attachments (user_id, note_id, filename, mime_type, size_bytes, data)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id`,
-      [
-        userId,
-        typeof noteId === 'string' && noteId.trim() ? noteId.trim() : null,
-        filename,
-        mimeType,
-        buffer.length,
-        buffer,
-      ]
-    );
-
-    const id = res.rows[0].id;
-    const isImage = mimeType.startsWith('image/');
     const url = `/api/attachments/${id}`;
+    const inlineImage = isSafeInlineMime(mimeType);
 
     return NextResponse.json(
       {
@@ -59,12 +91,11 @@ export async function POST(req: Request) {
         mimeType,
         sizeBytes: buffer.length,
         url,
-        markdown: isImage ? `![${filename}](${url})` : `[${filename}](${url})`,
+        markdown: inlineImage ? `![${filename}](${url})` : `[${filename}](${url})`,
       },
       { status: 201 }
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to upload attachment';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

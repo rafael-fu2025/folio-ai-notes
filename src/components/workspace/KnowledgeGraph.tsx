@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Note } from '@/lib/types';
 import { extractWikiLinks } from '@/lib/parsers/noteParser';
 
@@ -29,6 +29,30 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<{ text: string; x: number; y: number } | null>(null);
 
+  // Private and archived notes never appear in the graph.
+  const activeNotes = useMemo(
+    () => notes.filter((n) => !n.archived && !n.isPrivate),
+    [notes]
+  );
+
+  // Extract wiki links once per note content instead of on every redraw (hover).
+  const linksByNote = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const n of activeNotes) {
+      map.set(n.id, extractWikiLinks(n.content || ''));
+    }
+    return map;
+  }, [activeNotes]);
+
+  // Precompute lowercase link sets for faster edge checks.
+  const loweredLinksByNote = useMemo(() => {
+    const map = new Map<string, string[]>();
+    linksByNote.forEach((links, id) => {
+      map.set(id, links.map((l) => l.toLowerCase()));
+    });
+    return map;
+  }, [linksByNote]);
+
   useEffect(() => {
     const draw = () => {
       const wrap = wrapRef.current;
@@ -43,19 +67,18 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
       if (!ctx) return;
       ctx.scale(dpr, dpr);
 
-      const active = notes.filter((n) => !n.archived);
       const cx = w / 2;
       const cy = h / 2;
       const radius = Math.min(w, h) * 0.34;
 
-      const nodes: GraphNode[] = active.map((n, idx) => {
-        const angle = (idx / Math.max(1, active.length)) * Math.PI * 2 - Math.PI / 2;
+      const nodes: GraphNode[] = activeNotes.map((n, idx) => {
+        const angle = (idx / Math.max(1, activeNotes.length)) * Math.PI * 2 - Math.PI / 2;
         return {
           id: n.id,
           title: n.title || 'Untitled',
           folder: n.folder,
-          tags: n.tags,
-          links: extractWikiLinks(n.content),
+          tags: n.tags || [],
+          links: linksByNote.get(n.id) || [],
           x: cx + Math.cos(angle) * radius,
           y: cy + Math.sin(angle) * radius,
         };
@@ -65,12 +88,17 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
       ctx.clearRect(0, 0, w, h);
 
       nodes.forEach((a, i) => {
+        const aLowerLinks = loweredLinksByNote.get(a.id) || [];
+        const aLowerTitle = a.title.toLowerCase();
+        const aTagSet = new Set(a.tags);
         nodes.forEach((b, j) => {
           if (j <= i) return;
+          const bLowerLinks = loweredLinksByNote.get(b.id) || [];
+          const bLowerTitle = b.title.toLowerCase();
           const wikiLinked =
-            a.links.some((l) => l.toLowerCase() === b.title.toLowerCase()) ||
-            b.links.some((l) => l.toLowerCase() === a.title.toLowerCase());
-          const sharedTag = a.tags.some((t) => b.tags.includes(t));
+            aLowerLinks.some((l) => l === bLowerTitle) ||
+            bLowerLinks.some((l) => l === aLowerTitle);
+          const sharedTag = showTags && b.tags.some((t) => aTagSet.has(t));
 
           if (wikiLinked) {
             ctx.save();
@@ -81,7 +109,7 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
             ctx.lineTo(b.x, b.y);
             ctx.stroke();
             ctx.restore();
-          } else if (showTags && sharedTag) {
+          } else if (sharedTag) {
             ctx.save();
             ctx.strokeStyle = darkMode ? 'rgba(154,151,142,0.32)' : 'rgba(111,109,102,0.30)';
             ctx.lineWidth = 1;
@@ -121,7 +149,7 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
     draw();
     window.addEventListener('resize', draw);
     return () => window.removeEventListener('resize', draw);
-  }, [notes, activeNoteId, darkMode, showTags, hoverId]);
+  }, [activeNotes, linksByNote, loweredLinksByNote, activeNoteId, darkMode, showTags, hoverId]);
 
   const hitTest = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -157,7 +185,10 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
       <div ref={wrapRef} className="flex-1 relative min-h-0 overflow-hidden bg-paper-50/40 dark:bg-ink-950">
         <canvas
           ref={canvasRef}
-          className="w-full h-full block cursor-pointer"
+          role="img"
+          tabIndex={0}
+          aria-label={`Knowledge graph showing ${activeNotes.length} note${activeNotes.length === 1 ? '' : 's'}. Click a node to open that note.`}
+          className="w-full h-full block cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
           onMouseMove={(e) => {
             const { rect, x, y, node } = hitTest(e);
             setHoverId(node ? node.id : null);
@@ -171,11 +202,20 @@ export function KnowledgeGraph({ notes, activeNoteId, darkMode, onSelectNote }: 
             setHoverId(null);
             setTooltip(null);
           }}
+          onBlur={() => {
+            setHoverId(null);
+            setTooltip(null);
+          }}
           onClick={(e) => {
             const { node } = hitTest(e);
             if (node) onSelectNote(node.id);
           }}
         />
+        {activeNotes.length === 0 && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center text-xs text-ink-500">
+            No notes to display in the graph yet.
+          </div>
+        )}
         {tooltip && (
           <div
             style={{ left: tooltip.x, top: tooltip.y }}

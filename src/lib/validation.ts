@@ -1,0 +1,296 @@
+import { z } from 'zod';
+
+export const NOTE_TYPES = [
+  'Note',
+  'Meeting',
+  'Spec',
+  'Research',
+  'Daily',
+  'Web Clip',
+  'Person',
+  'Book',
+  'Project',
+] as const;
+export type NoteTypeValue = (typeof NOTE_TYPES)[number];
+export const noteTypeSchema = z.enum(NOTE_TYPES);
+
+export const TONES = ['concise', 'executive', 'detailed'] as const;
+export const toneSchema = z.enum(TONES);
+
+export const PROVIDERS = ['local', 'custom'] as const;
+export const providerSchema = z.enum(PROVIDERS);
+
+export const uuidSchema = z.string().uuid();
+
+// ---------- Auth ----------
+
+export const registerSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  name: z.string().trim().min(1).max(100).optional(),
+});
+
+export const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().min(1).max(254),
+  password: z.string().min(1).max(128),
+});
+
+// ---------- Notes / notebooks ----------
+
+const tagsSchema = z.array(z.string().trim().max(64)).max(100);
+const propertiesSchema = z.record(z.string(), z.unknown());
+
+export const noteCreateSchema = z.object({
+  title: z.string().max(500).optional(),
+  folder: z.string().max(120).optional(),
+  type: noteTypeSchema.optional(),
+  content: z.string().max(2_000_000).optional(),
+  tags: tagsSchema.optional(),
+  properties: propertiesSchema.optional(),
+  pinned: z.boolean().optional(),
+});
+
+export const notePatchSchema = noteCreateSchema.extend({
+  archived: z.boolean().optional(),
+  isPrivate: z.boolean().optional(),
+});
+
+export const notebookCreateSchema = z.object({
+  name: z.string().trim().min(1, 'Notebook name is required.').max(120),
+});
+
+// ---------- Calendar ----------
+
+export const calendarEventSchema = z.object({
+  title: z.string().trim().min(1, 'Event title is required.').max(300),
+  startTime: z.string().min(1).max(100),
+  endTime: z.string().max(100).nullable().optional(),
+  location: z.string().max(300).nullable().optional(),
+  description: z.string().max(5000).nullable().optional(),
+});
+
+export const icsImportSchema = z.object({
+  icsText: z.string().min(1).max(2_000_000),
+});
+
+export const calendarCreateSchema = z.union([icsImportSchema, calendarEventSchema]);
+
+// ---------- Flashcards ----------
+
+export const flashcardPairSchema = z.object({
+  front: z.string().trim().min(1).max(5000),
+  back: z.string().trim().min(1).max(5000),
+});
+
+export const flashcardSingleSchema = flashcardPairSchema.extend({
+  noteId: uuidSchema.nullable().optional(),
+});
+
+export const flashcardBatchSchema = z.object({
+  noteId: uuidSchema.nullable().optional(),
+  cards: z.array(flashcardPairSchema).min(1).max(200),
+});
+
+export const flashcardCreateSchema = z.union([flashcardBatchSchema, flashcardSingleSchema]);
+
+export const flashcardRatingSchema = z.object({
+  rating: z.enum(['again', 'good', 'easy']),
+});
+
+// ---------- Transcripts ----------
+
+export const transcriptSegmentInputSchema = z.object({
+  speaker: z.string().trim().max(120).optional(),
+  time: z.string().trim().max(20).optional(),
+  startMs: z.number().int().min(0).max(7 * 24 * 3600 * 1000).optional(),
+  endMs: z.number().int().min(0).max(7 * 24 * 3600 * 1000).optional(),
+  text: z.string().trim().min(1).max(20_000),
+});
+
+export const transcriptBodySchema = z
+  .object({
+    segments: z.array(transcriptSegmentInputSchema).min(1).max(5000).optional(),
+    speaker: z.string().trim().max(120).optional(),
+    time: z.string().trim().max(20).optional(),
+    startMs: z.number().int().min(0).max(7 * 24 * 3600 * 1000).optional(),
+    endMs: z.number().int().min(0).max(7 * 24 * 3600 * 1000).optional(),
+    text: z.string().trim().min(1).max(20_000).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (!val.segments && !val.text) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Either segments or text is required.',
+      });
+    }
+  });
+
+export const transcriptSegmentPatchSchema = z
+  .object({
+    speaker: z.string().trim().min(1).max(120).optional(),
+    text: z.string().trim().min(1).max(20_000).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.speaker === undefined && val.text === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Nothing to update.',
+      });
+    }
+  });
+
+// ---------- Proposals / recipes ----------
+
+export const proposalUpdateSchema = z.object({
+  status: z.enum(['approved', 'dismissed']),
+});
+
+export const recipeCreateSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(1).max(10_000),
+});
+
+// ---------- AI configuration ----------
+
+export const aiConfigSchema = z.object({
+  provider: providerSchema.optional(),
+  endpointUrl: z.string().trim().max(2000).optional(),
+  model: z.string().trim().max(200).optional(),
+  apiKey: z.string().max(4000).optional(),
+  apiKeys: z.array(z.string().max(4000)).max(20).optional(),
+  temperature: z.number().finite().min(0).max(2).optional(),
+  tone: toneSchema.optional(),
+  systemPrompt: z.string().max(20_000).optional(),
+  activeProfileId: uuidSchema.nullable().optional(),
+  endpointConfigured: z.boolean().optional(),
+  clearApiKey: z.boolean().optional(),
+  clearApiKeys: z.boolean().optional(),
+});
+
+export const transcriptionConfigSchema = z.object({
+  geminiApiKey: z.string().max(4000).optional(),
+  clearGeminiApiKey: z.boolean().optional(),
+  geminiModel: z.string().trim().max(100).optional(),
+  vocabulary: z.string().max(20_000).optional(),
+});
+
+export const aiProfileSchema = z.object({
+  id: uuidSchema.nullable().optional(),
+  name: z.string().trim().min(1, 'Profile name is required.').max(80),
+  aiConfig: aiConfigSchema,
+  activate: z.boolean().optional(),
+});
+
+export const aiConfigUpdateSchema = aiConfigSchema;
+
+// ---------- AI requests ----------
+
+export const aiScopeSchema = z.enum(['note', 'meetings', 'all']);
+
+export const chatTurnSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().max(20_000),
+});
+
+export const aiChatSchema = z.object({
+  question: z.string().trim().min(1, 'Question is required.').max(20_000),
+  scope: aiScopeSchema.optional(),
+  noteId: uuidSchema.nullable().optional(),
+  stream: z.boolean().optional(),
+  history: z.array(chatTurnSchema).max(50).optional(),
+  // Deprecated: accepted for backward compatibility but ignored server-side.
+  scopeNotes: z.array(z.unknown()).max(100).optional(),
+  aiConfig: z.unknown().optional(),
+});
+
+export const briefLayoutSchema = z.enum(['hybrid', 'checkin', 'lecture', 'interview', 'executive']);
+
+export const aiBriefSchema = z.object({
+  noteId: uuidSchema,
+  layout: briefLayoutSchema.optional(),
+});
+
+export const aiEnhanceSchema = z.object({
+  noteId: uuidSchema,
+});
+
+export const transformModeSchema = z.enum([
+  'summarize',
+  'tasks',
+  'tighten',
+  'fix',
+  'tone-friendly',
+  'tone-professional',
+  'tone-concise',
+  'translate',
+  'custom',
+]);
+
+export const aiTransformSchema = z.object({
+  noteId: uuidSchema,
+  mode: transformModeSchema,
+  selectedText: z.string().max(100_000).optional(),
+  targetLanguage: z.string().trim().min(1).max(40).optional(),
+  customPrompt: z.string().trim().max(5000).optional(),
+});
+
+export const aiStudySchema = z.object({
+  noteId: uuidSchema,
+  action: z.enum(['flashcards', 'quiz', 'tutor', 'audio_overview']),
+  question: z.string().trim().max(5000).optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'tutor']),
+        text: z.string().max(20_000),
+      })
+    )
+    .max(30)
+    .optional(),
+});
+
+export const aiRecipeRunSchema = z.object({
+  noteId: uuidSchema,
+  recipe: z.object({
+    name: z.string().trim().max(120).optional(),
+    prompt: z.string().trim().min(1).max(10_000),
+  }),
+});
+
+export const aiProposalsSchema = z.object({
+  noteId: uuidSchema,
+});
+
+// ---------- Web clip / media / import ----------
+
+export const clipCreateSchema = z.object({
+  url: z.string().trim().min(1).max(2000),
+  folder: z.string().trim().max(120).optional(),
+});
+
+export const mediaVideoImportSchema = z.object({
+  url: z.string().trim().min(1).max(2000),
+});
+
+export const importFileSchema = z.object({
+  name: z.string().trim().min(1).max(300),
+  content: z.string().max(5_000_000),
+});
+
+export const importPayloadSchema = z.object({
+  files: z.array(importFileSchema).min(1).max(500),
+});
+
+export const shareCreateSchema = z
+  .object({
+    rotate: z.boolean().optional(),
+    expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+  })
+  .optional();
+
+// ---------- Export helpers ----------
+
+export type AiConfigInput = z.infer<typeof aiConfigSchema>;
+export type NoteCreateInput = z.infer<typeof noteCreateSchema>;
+export type NotePatchInput = z.infer<typeof notePatchSchema>;
+export type TranscriptSegmentInput = z.infer<typeof transcriptSegmentInputSchema>;

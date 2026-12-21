@@ -134,3 +134,33 @@
     width: 100% !important;
   }
 }
+
+/* Markdown preview (read / split mode) */
+.markdown-body {
+  color: inherit;
+  word-break: break-word;
+}
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.01em; margin: 1rem 0 0.5rem; }
+.markdown-body h2 { font-size: 1.2rem; font-weight: 600; margin: 1rem 0 0.5rem; }
+.markdown-body h3 { font-size: 1.05rem; font-weight: 600; margin: 0.85rem 0 0.4rem; }
+.markdown-body p { margin: 0.5rem 0; }
+.markdown-body ul, .markdown-body ol { margin: 0.5rem 0; padding-left: 1.4rem; }
+.markdown-body ul { list-style: disc; }
+.markdown-body ol { list-style: decimal; }
+.markdown-body li { margin: 0.2rem 0; }
+.markdown-body li.task-list-item { list-style: none; margin-left: -1.2rem; }
+.markdown-body li.task-list-item input[type='checkbox'] { margin-right: 0.45rem; accent-color: #2F5D50; vertical-align: middle; }
+.markdown-body blockquote { border-left: 2px solid #d6d3cc; padding-left: 0.75rem; font-style: italic; color: #6f6d66; margin: 0.6rem 0; }
+.dark .markdown-body blockquote { border-color: #3a3a38; color: #a8a5a0; }
+.markdown-body code { font-family: var(--font-mono), ui-monospace, monospace; font-size: 0.85em; background: rgba(127, 127, 127, 0.14); padding: 0.1em 0.35em; border-radius: 4px; }
+.markdown-body pre { background: #f4f2ee; border: 1px solid #e4e1da; border-radius: 8px; padding: 0.75rem; overflow-x: auto; margin: 0.6rem 0; }
+.dark .markdown-body pre { background: #141413; border-color: #2a2a28; }
+.markdown-body pre code { background: transparent; padding: 0; font-size: 0.82em; }
+.markdown-body table { border-collapse: collapse; width: 100%; margin: 0.6rem 0; font-size: 0.9em; }
+.markdown-body th, .markdown-body td { border: 1px solid #e4e1da; padding: 0.35rem 0.55rem; text-align: left; }
+.dark .markdown-body th, .dark .markdown-body td { border-color: #2a2a28; }
+.markdown-body hr { border: 0; border-top: 1px solid #e4e1da; margin: 1rem 0; }
+.dark .markdown-body hr { border-color: #2a2a28; }
+.markdown-body a { text-decoration: underline; text-underline-offset: 2px; }

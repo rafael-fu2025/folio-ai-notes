@@ -1,60 +1,135 @@
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
+import {
+  HttpError,
+  ValidationError,
+  apiError,
+  assertSameOrigin,
+  parseUuidParam,
+  requireContentLength,
+} from '@/lib/api';
+import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { getOwnedNote } from '@/lib/ownership';
+import { publishWorkspaceEvent } from '@/lib/realtime';
+import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
+import { shareCreateSchema } from '@/lib/validation';
+
+export const dynamic = 'force-dynamic';
+
+interface ShareBody {
+  rotate?: boolean;
+  expiresInDays?: number | null;
+}
+
+async function readOptionalShareBody(req: Request): Promise<ShareBody> {
+  requireContentLength(req, 16 * 1024);
+  const text = await req.text();
+  if (!text.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ValidationError('Request body must be valid JSON.');
+  }
+  const result = shareCreateSchema.safeParse(parsed ?? {});
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw new ValidationError(issue ? issue.message : 'Invalid request.');
+  }
+  return result.data ?? {};
+}
 
 export async function POST(
-  _req: Request,
+  req: Request,
   context: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    const user = await requireUser();
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id, 'id');
+
+    const tierSpec = WORKSPACE_TIERS[normalizeTier(user.tier)];
+    if (!user.isAdmin && !tierSpec.allowTeamSharing) {
+      throw new HttpError(403, 'Sharing is not available on your plan.');
+    }
+
+    const body = await readOptionalShareBody(req);
     await ensureDatabaseReady();
     const pool = getPool();
-    const noteId = context.params.id;
+    const note = await getOwnedNote(pool, user.id, noteId);
 
-    const existing = await pool.query<{ is_private: boolean; share_token: string | null }>(
-      `SELECT is_private, share_token FROM notes WHERE id = $1 AND user_id = $2`,
-      [noteId, userId]
-    );
-    const row = existing.rows[0];
-    if (!row) {
-      return NextResponse.json({ error: 'Note not found.' }, { status: 404 });
-    }
-    if (row.is_private) {
-      return NextResponse.json(
-        { error: 'Unlock this privacy-locked note before creating a share link.' },
-        { status: 400 }
-      );
+    if (note.is_private) {
+      throw new HttpError(400, 'Unlock this privacy-locked note before sharing.');
     }
 
-    const token = row.share_token || crypto.randomBytes(12).toString('base64url');
+    const existingToken = note.share_token;
+    const shouldRotate = Boolean(body.rotate) || !existingToken;
+    const token = shouldRotate
+      ? crypto.randomBytes(12).toString('base64url')
+      : (existingToken as string);
+
+    let expiresAt: Date | null;
+    if (body.expiresInDays === null) {
+      expiresAt = null;
+    } else if (typeof body.expiresInDays === 'number') {
+      expiresAt = new Date(Date.now() + body.expiresInDays * 86_400_000);
+    } else if (!shouldRotate && note.share_expires_at) {
+      const existing = new Date(note.share_expires_at);
+      expiresAt = Number.isNaN(existing.getTime()) ? null : existing;
+    } else {
+      expiresAt = null;
+    }
+
     await pool.query(
-      `UPDATE notes SET share_token = $1 WHERE id = $2 AND user_id = $3`,
-      [token, noteId, userId]
+      `UPDATE notes SET share_token = $1, share_expires_at = $2 WHERE id = $3 AND user_id = $4`,
+      [token, expiresAt ? expiresAt.toISOString() : null, noteId, user.id]
     );
 
-    return NextResponse.json({ shareToken: token, sharePath: `/share/${token}` });
+    publishWorkspaceEvent(user.id, {
+      resource: 'note',
+      id: noteId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
+
+    return NextResponse.json({
+      shareToken: token,
+      sharePath: `/share/${token}`,
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+    });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to create share link';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: { id: string } }
 ) {
   try {
-    const userId = await getCurrentUserId();
+    const user = await requireUser();
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id, 'id');
+
     await ensureDatabaseReady();
-    await getPool().query(
-      `UPDATE notes SET share_token = NULL WHERE id = $1 AND user_id = $2`,
-      [context.params.id, userId]
+    const pool = getPool();
+    await getOwnedNote(pool, user.id, noteId);
+
+    await pool.query(
+      `UPDATE notes SET share_token = NULL, share_expires_at = NULL
+       WHERE id = $1 AND user_id = $2
+       RETURNING id`,
+      [noteId, user.id]
     );
+
+    publishWorkspaceEvent(user.id, {
+      resource: 'note',
+      id: noteId,
+      clientId: req.headers.get('x-folio-client-id'),
+    });
+
     return NextResponse.json({ ok: true });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to revoke share link';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

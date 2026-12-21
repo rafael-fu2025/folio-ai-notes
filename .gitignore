@@ -9,3 +9,10 @@ out/
 coverage/
 
 *.tsbuildinfo
+
+# test artifacts
+test-results/
+playwright-report/
+
+# local tooling
+.zcode/

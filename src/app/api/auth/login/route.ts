@@ -1,53 +1,81 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { createSession, isAdminRole, normalizeRole, SESSION_COOKIE, verifyPassword } from '@/lib/auth';
+import {
+  burnPasswordCheck,
+  createSession,
+  isAdminRole,
+  normalizeRole,
+  pruneExpiredSessions,
+  SESSION_COOKIE,
+  sessionCookieOptions,
+  verifyPassword,
+} from '@/lib/auth';
+import { assertSameOrigin, AuthError, apiError, readJson } from '@/lib/api';
+import { loginSchema } from '@/lib/validation';
+import { enforceRateLimit, enforceRateLimitKey } from '@/lib/rateLimit';
+import { normalizeTier } from '@/lib/tiers';
+
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
+    assertSameOrigin(req);
+    enforceRateLimit(req, 'auth:login:ip', { max: 10, windowMs: 5 * 60 * 1000 });
+    const { email, password } = await readJson(req, loginSchema);
+    enforceRateLimitKey(`auth:login:email:${email}`, { max: 5, windowMs: 15 * 60 * 1000 });
+
     await ensureDatabaseReady();
-    const body = (await req.json()) as { email?: string; password?: string };
-    const email = (body.email || '').trim().toLowerCase();
-    const password = body.password || '';
-
-    if (!email || !password) {
-      return NextResponse.json({ error: 'Email and password are required.' }, { status: 400 });
-    }
-
     const pool = getPool();
     const found = await pool.query<{
       id: string;
       email: string;
       name: string;
       role: string;
+      tier: string;
       password_hash: string;
-    }>(`SELECT id, email, name, role, password_hash FROM users WHERE email = $1`, [email]);
+    }>(
+      `SELECT id, email, name, role, tier, password_hash
+       FROM users
+       WHERE lower(email) = $1
+       LIMIT 1`,
+      [email]
+    );
 
     const user = found.rows[0];
-    if (!user || !verifyPassword(password, user.password_hash)) {
-      return NextResponse.json({ error: 'Invalid email or password.' }, { status: 401 });
+    if (!user) {
+      burnPasswordCheck(password);
+      throw new AuthError(401, 'Invalid email or password.');
+    }
+    if (!verifyPassword(password, user.password_hash)) {
+      throw new AuthError(401, 'Invalid email or password.');
     }
 
     const role = normalizeRole(user.role, user.email);
+    const tier = normalizeTier(user.tier);
     const token = await createSession(user.id);
+    try {
+      await pruneExpiredSessions();
+    } catch (pruneErr) {
+      console.warn(
+        '[auth/login] Failed to prune expired sessions:',
+        pruneErr instanceof Error ? pruneErr.message : pruneErr
+      );
+    }
+
     const res = NextResponse.json({
       user: {
         id: user.id,
         email: user.email,
         name: user.name,
         role,
+        tier,
         isAdmin: isAdminRole(role),
         isDefaultLocal: false,
       },
     });
-    res.cookies.set(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30,
-    });
+    res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
     return res;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Sign in failed';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

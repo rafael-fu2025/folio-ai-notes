@@ -1,26 +1,33 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { recipeCreateSchema } from '@/lib/validation';
+import { enforceRateLimit } from '@/lib/rateLimit';
+import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'recipes-create', { max: 60, windowMs: 60_000 });
+
+    const body = await readJson(req, recipeCreateSchema, 100_000);
     await ensureDatabaseReady();
-    const { name, prompt } = (await req.json()) as { name?: string; prompt?: string };
-    const cleanName = (name || '').trim();
-    const cleanPrompt = (prompt || '').trim();
-    if (!cleanName || !cleanPrompt) {
-      return NextResponse.json({ error: 'Recipe name and prompt are required.' }, { status: 400 });
-    }
+
     const res = await getPool().query<{ id: string; name: string; prompt: string }>(
       `INSERT INTO ai_recipes (user_id, name, prompt)
        VALUES ($1, $2, $3)
        RETURNING id, name, prompt`,
-      [userId, cleanName, cleanPrompt]
+      [user.id, body.name, body.prompt]
     );
-    return NextResponse.json(res.rows[0], { status: 201 });
+
+    const created = res.rows[0];
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
+    publishWorkspaceEvent(user.id, { resource: 'recipe', id: created?.id, clientId });
+
+    return NextResponse.json(created, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to create recipe';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

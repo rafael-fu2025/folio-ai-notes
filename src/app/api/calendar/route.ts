@@ -1,193 +1,295 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import { ValidationError, apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { requireUser } from '@/lib/auth';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { publishWorkspaceEvent } from '@/lib/realtime';
+import { calendarCreateSchema } from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
 
-function parseIcsDate(val: string): Date | null {
-  const clean = val.trim();
-  // YYYYMMDDTHHMMSSZ or YYYYMMDDTHHMMSS
-  const dtMatch = clean.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/);
+interface CalendarEventRow {
+  id: string;
+  title: string;
+  start_time: Date;
+  end_time: Date | null;
+  location: string | null;
+  description: string | null;
+  linked_note_id: string | null;
+}
+
+function mapCalendarEvent(r: CalendarEventRow) {
+  return {
+    id: r.id,
+    title: r.title,
+    startTime: new Date(r.start_time).getTime(),
+    endTime: r.end_time ? new Date(r.end_time).getTime() : null,
+    location: r.location,
+    description: r.description,
+    linkedNoteId: r.linked_note_id,
+  };
+}
+
+function parseIcsDate(value: string, params: Record<string, string>): Date | null {
+  const clean = value.trim();
+  const isDateOnly = params.VALUE === 'DATE' || /^\d{8}$/.test(clean);
+  if (isDateOnly) {
+    const match = clean.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (!match) return null;
+    const [, y, mo, d] = match;
+    const date = new Date(Number(y), Number(mo) - 1, Number(d), 9, 0, 0);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  const dtMatch = clean.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/i);
   if (dtMatch) {
     const [, y, mo, d, h, mi, s, z] = dtMatch;
-    return new Date(`${y}-${mo}-${d}T${h}:${mi}:${s}${z ? 'Z' : ''}`);
+    const year = Number(y);
+    const month = Number(mo) - 1;
+    const day = Number(d);
+    const hour = Number(h);
+    const minute = Number(mi);
+    const second = s ? Number(s) : 0;
+    const tzid = (params.TZID || '').toUpperCase();
+    const useUtc = Boolean(z) || tzid === 'UTC' || tzid === 'GMT' || tzid === 'Z';
+    const date = useUtc
+      ? new Date(Date.UTC(year, month, day, hour, minute, second))
+      : new Date(year, month, day, hour, minute, second);
+    return Number.isNaN(date.getTime()) ? null : date;
   }
-  const dMatch = clean.match(/^(\d{4})(\d{2})(\d{2})$/);
-  if (dMatch) {
-    const [, y, mo, d] = dMatch;
-    return new Date(`${y}-${mo}-${d}T09:00:00`);
-  }
+
   const fallback = new Date(clean);
   return Number.isNaN(fallback.getTime()) ? null : fallback;
 }
 
-function parseIcsEvents(icsText: string) {
-  const unfolded = icsText.replace(/\r\n[ \t]/g, '').replace(/\r\n/g, '\n');
-  const blocks = unfolded.split('BEGIN:VEVENT').slice(1);
-  const events: Array<{
-    title: string;
-    startTime: Date;
-    endTime: Date | null;
-    location: string | null;
-    description: string | null;
-  }> = [];
+function parseIcsDuration(value: string): number | null {
+  const match = value
+    .trim()
+    .match(/^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i);
+  if (!match) return null;
+  const weeks = Number(match[1] || 0);
+  const days = Number(match[2] || 0);
+  const hours = Number(match[3] || 0);
+  const minutes = Number(match[4] || 0);
+  const seconds = Number(match[5] || 0);
+  if (![weeks, days, hours, minutes, seconds].every((n) => Number.isFinite(n))) return null;
+  const totalSeconds = (((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds;
+  return totalSeconds >= 0 ? totalSeconds * 1000 : null;
+}
 
-  for (const block of blocks) {
-    const endIdx = block.indexOf('END:VEVENT');
-    const body = endIdx >= 0 ? block.slice(0, endIdx) : block;
-    let title = 'Untitled Event';
-    let startTime: Date | null = null;
-    let endTime: Date | null = null;
-    let location: string | null = null;
-    let description: string | null = null;
-
-    for (const line of body.split('\n')) {
-      const colonIdx = line.indexOf(':');
-      if (colonIdx === -1) continue;
-      const keyPart = line.slice(0, colonIdx).toUpperCase();
-      const val = line
-        .slice(colonIdx + 1)
-        .replace(/\\n/g, '\n')
-        .replace(/\\,/g, ',')
-        .trim();
-      if (!val) continue;
-
-      if (keyPart === 'SUMMARY') title = val;
-      else if (keyPart.startsWith('DTSTART')) startTime = parseIcsDate(val);
-      else if (keyPart.startsWith('DTEND')) endTime = parseIcsDate(val);
-      else if (keyPart === 'LOCATION') location = val;
-      else if (keyPart === 'DESCRIPTION') description = val.slice(0, 1000);
-    }
-
-    if (startTime) {
-      events.push({ title, startTime, endTime, location, description });
+function parsePropertyLine(
+  line: string
+): { name: string; params: Record<string, string>; value: string } | null {
+  const colonIdx = line.indexOf(':');
+  if (colonIdx <= 0) return null;
+  const head = line.slice(0, colonIdx);
+  const value = line.slice(colonIdx + 1);
+  const parts = head.split(';');
+  const name = (parts[0] || '').trim().toUpperCase();
+  if (!name) return null;
+  const params: Record<string, string> = {};
+  for (let i = 1; i < parts.length; i++) {
+    const part = parts[i];
+    const eq = part.indexOf('=');
+    if (eq > 0) {
+      const key = part.slice(0, eq).trim().toUpperCase();
+      const val = part
+        .slice(eq + 1)
+        .trim()
+        .replace(/^"|"$/g, '');
+      params[key] = val;
     }
   }
+  return { name, params, value };
+}
+
+function unescapeIcsText(value: string): string {
+  return value.replace(/\\([\\,;nN])/g, (_, ch: string) => (ch === 'n' || ch === 'N' ? '\n' : ch));
+}
+
+interface ParsedIcsEvent {
+  title: string;
+  startTime: Date;
+  endTime: Date | null;
+  location: string | null;
+  description: string | null;
+}
+
+function parseIcsEvents(icsText: string): ParsedIcsEvent[] {
+  const unfolded = icsText
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n[ \t]/g, '');
+
+  const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
+  const events: ParsedIcsEvent[] = [];
+  const seenUids = new Set<string>();
+
+  for (const block of blocks) {
+    const endIdx = block.search(/END:VEVENT/i);
+    const body = endIdx >= 0 ? block.slice(0, endIdx) : block;
+
+    let title = '';
+    let startTime: Date | null = null;
+    let endTime: Date | null = null;
+    let durationMs: number | null = null;
+    let location: string | null = null;
+    let description: string | null = null;
+    let uid: string | null = null;
+
+    for (const rawLine of body.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const prop = parsePropertyLine(line);
+      if (!prop) continue;
+
+      if (prop.name === 'SUMMARY') {
+        title = unescapeIcsText(prop.value);
+      } else if (prop.name === 'DTSTART') {
+        startTime = parseIcsDate(prop.value, prop.params);
+      } else if (prop.name === 'DTEND') {
+        endTime = parseIcsDate(prop.value, prop.params);
+      } else if (prop.name === 'DURATION') {
+        durationMs = parseIcsDuration(prop.value);
+      } else if (prop.name === 'LOCATION') {
+        location = unescapeIcsText(prop.value).slice(0, 300) || null;
+      } else if (prop.name === 'DESCRIPTION') {
+        description = unescapeIcsText(prop.value).slice(0, 1000) || null;
+      } else if (prop.name === 'UID') {
+        uid = prop.value.trim() || null;
+      }
+    }
+
+    if (!startTime) continue;
+    if (!endTime && durationMs !== null && durationMs > 0) {
+      endTime = new Date(startTime.getTime() + durationMs);
+    }
+    if (uid) {
+      if (seenUids.has(uid)) continue;
+      seenUids.add(uid);
+    }
+
+    events.push({
+      title: (title.trim() || 'Untitled Event').slice(0, 300),
+      startTime,
+      endTime,
+      location,
+      description,
+    });
+  }
+
   return events;
 }
 
 export async function GET() {
   try {
+    const user = await requireUser();
     await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
-    const res = await getPool().query<{
-      id: string;
-      title: string;
-      start_time: Date;
-      end_time: Date | null;
-      location: string | null;
-      description: string | null;
-      linked_note_id: string | null;
-    }>(
+    const res = await getPool().query<CalendarEventRow>(
       `SELECT id, title, start_time, end_time, location, description, linked_note_id
        FROM calendar_events
        WHERE user_id = $1
        ORDER BY start_time ASC`,
-      [userId]
+      [user.id]
     );
-    return NextResponse.json({
-      events: res.rows.map((r) => ({
-        id: r.id,
-        title: r.title,
-        startTime: new Date(r.start_time).getTime(),
-        endTime: r.end_time ? new Date(r.end_time).getTime() : null,
-        location: r.location,
-        description: r.description,
-        linkedNoteId: r.linked_note_id,
-      })),
-    });
+    return NextResponse.json({ events: res.rows.map(mapCalendarEvent) });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to load calendar events';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
 export async function POST(req: Request) {
   try {
+    const user = await requireUser();
+    assertSameOrigin(req);
     await ensureDatabaseReady();
-    const userId = await getCurrentUserId();
-    const body = (await req.json()) as {
-      icsText?: string;
-      title?: string;
-      startTime?: string | number;
-      endTime?: string | number | null;
-      location?: string;
-      description?: string;
-    };
 
-    const pool = getPool();
+    const body = await readJson(req, calendarCreateSchema, 2 * 1024 * 1024);
+    const clientId = req.headers.get('x-folio-client-id');
 
-    if (body.icsText) {
-      const parsed = parseIcsEvents(body.icsText);
+    if ('icsText' in body) {
+      const parsed = parseIcsEvents(body.icsText).slice(0, 200);
       if (parsed.length === 0) {
-        return NextResponse.json({ error: 'No calendar events found in ICS file.' }, { status: 400 });
+        throw new ValidationError('No calendar events found in ICS file.');
       }
-      const created = [];
-      for (const ev of parsed.slice(0, 200)) {
-        const res = await pool.query<{ id: string }>(
-          `INSERT INTO calendar_events (user_id, title, start_time, end_time, location, description)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING id`,
-          [
-            userId,
-            ev.title,
-            ev.startTime.toISOString(),
-            ev.endTime ? ev.endTime.toISOString() : null,
-            ev.location,
-            ev.description,
-          ]
-        );
-        created.push({
-          id: res.rows[0].id,
-          title: ev.title,
-          startTime: ev.startTime.getTime(),
-          endTime: ev.endTime ? ev.endTime.getTime() : null,
-          location: ev.location,
-          description: ev.description,
-          linkedNoteId: null,
-        });
-      }
+
+      const created = await withTransaction(async (client) => {
+        const out = [];
+        for (const ev of parsed) {
+          const res = await client.query<{ id: string }>(
+            `INSERT INTO calendar_events (user_id, title, start_time, end_time, location, description)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             RETURNING id`,
+            [
+              user.id,
+              ev.title,
+              ev.startTime.toISOString(),
+              ev.endTime ? ev.endTime.toISOString() : null,
+              ev.location,
+              ev.description,
+            ]
+          );
+          out.push({
+            id: res.rows[0].id,
+            title: ev.title,
+            startTime: ev.startTime.getTime(),
+            endTime: ev.endTime ? ev.endTime.getTime() : null,
+            location: ev.location,
+            description: ev.description,
+            linkedNoteId: null,
+          });
+        }
+        return out;
+      });
+
+      publishWorkspaceEvent(user.id, { resource: 'calendar', clientId });
       return NextResponse.json({ ok: true, events: created }, { status: 201 });
     }
 
-    const title = (body.title || '').trim();
-    const start = body.startTime ? new Date(body.startTime) : null;
-    if (!title || !start || Number.isNaN(start.getTime())) {
-      return NextResponse.json({ error: 'Title and valid start time are required.' }, { status: 400 });
+    const title = body.title.trim();
+    const start = new Date(body.startTime);
+    if (Number.isNaN(start.getTime())) {
+      throw new ValidationError('startTime must be a valid date.');
     }
-    const end = body.endTime ? new Date(body.endTime) : null;
 
-    const res = await pool.query<{ id: string }>(
+    let end: Date | null = null;
+    if (body.endTime !== undefined && body.endTime !== null && body.endTime !== '') {
+      const parsedEnd = new Date(body.endTime);
+      if (Number.isNaN(parsedEnd.getTime())) {
+        throw new ValidationError('endTime must be a valid date.');
+      }
+      end = parsedEnd;
+    }
+
+    const location = body.location?.trim() || null;
+    const description = body.description?.trim() || null;
+
+    const res = await getPool().query<{ id: string }>(
       `INSERT INTO calendar_events (user_id, title, start_time, end_time, location, description)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id`,
       [
-        userId,
+        user.id,
         title,
         start.toISOString(),
-        end && !Number.isNaN(end.getTime()) ? end.toISOString() : null,
-        body.location?.trim() || null,
-        body.description?.trim() || null,
+        end ? end.toISOString() : null,
+        location,
+        description,
       ]
     );
 
-    return NextResponse.json(
-      {
-        ok: true,
-        event: {
-          id: res.rows[0].id,
-          title,
-          startTime: start.getTime(),
-          endTime: end && !Number.isNaN(end.getTime()) ? end.getTime() : null,
-          location: body.location?.trim() || null,
-          description: body.description?.trim() || null,
-          linkedNoteId: null,
-        },
-      },
-      { status: 201 }
-    );
+    const event = {
+      id: res.rows[0].id,
+      title,
+      startTime: start.getTime(),
+      endTime: end ? end.getTime() : null,
+      location,
+      description,
+      linkedNoteId: null,
+    };
+
+    publishWorkspaceEvent(user.id, { resource: 'calendar', id: event.id, clientId });
+    return NextResponse.json({ ok: true, event }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to save calendar event';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

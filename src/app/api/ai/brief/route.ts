@@ -1,9 +1,15 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
-import { AiConfig, Note } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { aiBriefSchema, type briefLayoutSchema } from '@/lib/validation';
+import type { z } from 'zod';
+import { loadOwnedNoteForAi } from '@/lib/ownership';
+import { buildNoteContext } from '@/lib/ai/noteContext';
+import { enforceRateLimit } from '@/lib/rateLimit';
 
-type SummaryLayout = 'hybrid' | 'checkin' | 'lecture' | 'interview' | 'executive';
+type SummaryLayout = z.infer<typeof briefLayoutSchema>;
 
 const LAYOUT_INSTRUCTIONS: Record<SummaryLayout, { system: string; user: string }> = {
   hybrid: {
@@ -35,32 +41,25 @@ const LAYOUT_INSTRUCTIONS: Record<SummaryLayout, { system: string; user: string 
 
 export async function POST(req: Request) {
   try {
-    const { note, layout = 'executive' } = (await req.json()) as {
-      note: Note;
-      layout?: SummaryLayout;
-      aiConfig?: AiConfig;
-    };
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-brief', { max: 60, windowMs: 60_000 });
 
-    if (note?.isPrivate) {
-      return NextResponse.json(
-        { error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header to summarize.' },
-        { status: 403 }
-      );
-    }
-
-    const aiConfig = await getAiConfigFromDb();
+    const body = await readJson(req, aiBriefSchema, 100_000);
+    const layout: SummaryLayout = body.layout || 'executive';
     const spec = LAYOUT_INSTRUCTIONS[layout] || LAYOUT_INSTRUCTIONS.executive;
 
-    const transcriptBlock =
-      note.transcript && note.transcript.length > 0
-        ? `\n\nTranscript:\n${note.transcript.map((t) => `[${t.time}] ${t.speaker}: ${t.text}`).join('\n')}`
-        : '';
+    const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
+    const aiConfig = await getAiConfigFromDb();
 
     const res = await requestOpenAICompatible(
       aiConfig,
       spec.user,
-      `# ${note.title || 'Untitled'}\n${note.content}${transcriptBlock}`,
-      spec.system
+      buildNoteContext(noteCtx),
+      spec.system,
+      undefined,
+      undefined,
+      { signal: req.signal }
     );
 
     if (!res.ok || !res.text) {
@@ -76,7 +75,7 @@ export async function POST(req: Request) {
       .filter(Boolean);
 
     return NextResponse.json({ bullets, layout });
-  } catch {
-    return NextResponse.json({ error: 'Invalid summary request.' }, { status: 400 });
+  } catch (err) {
+    return apiError(err);
   }
 }

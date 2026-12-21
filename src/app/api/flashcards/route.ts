@@ -1,103 +1,115 @@
 import { NextResponse } from 'next/server';
-import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getCurrentUserId } from '@/lib/auth';
+import {
+  apiError,
+  assertSameOrigin,
+  parseIntParam,
+  readJson,
+} from '@/lib/api';
+import { requireUser } from '@/lib/auth';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
+import { assertNoteOwnedOrNull } from '@/lib/ownership';
+import { flashcardCreateSchema } from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+interface FlashcardRow {
+  id: string;
+  note_id: string | null;
+  front: string;
+  back: string;
+  ease_factor: number;
+  interval_days: number;
+  next_review_at: Date;
+  created_at: Date;
+}
+
+function mapFlashcard(r: FlashcardRow) {
+  return {
+    id: r.id,
+    noteId: r.note_id,
+    front: r.front,
+    back: r.back,
+    easeFactor: Number(r.ease_factor || 2.5),
+    intervalDays: Number(r.interval_days || 1),
+    nextReviewAt: new Date(r.next_review_at).getTime(),
+    createdAt: new Date(r.created_at).getTime(),
+  };
+}
+
+export async function GET(req: Request) {
   try {
-    const userId = await getCurrentUserId();
+    const user = await requireUser();
     await ensureDatabaseReady();
-    const res = await getPool().query<{
-      id: string;
-      note_id: string | null;
-      front: string;
-      back: string;
-      ease_factor: number;
-      interval_days: number;
-      next_review_at: Date;
-      created_at: Date;
-    }>(
+
+    const { searchParams } = new URL(req.url);
+    const limit = parseIntParam(searchParams.get('limit'), {
+      name: 'limit',
+      min: 1,
+      max: 500,
+      defaultValue: 100,
+    });
+    const offset = parseIntParam(searchParams.get('offset'), {
+      name: 'offset',
+      min: 0,
+      max: 1_000_000,
+      defaultValue: 0,
+    });
+
+    const res = await getPool().query<FlashcardRow>(
       `SELECT id, note_id, front, back, ease_factor, interval_days, next_review_at, created_at
        FROM flashcards
        WHERE user_id = $1
-       ORDER BY next_review_at ASC, created_at DESC`,
-      [userId]
+       ORDER BY next_review_at ASC, created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [user.id, limit, offset]
     );
 
-    return NextResponse.json({
-      cards: res.rows.map((r) => ({
-        id: r.id,
-        noteId: r.note_id,
-        front: r.front,
-        back: r.back,
-        easeFactor: Number(r.ease_factor || 2.5),
-        intervalDays: Number(r.interval_days || 1),
-        nextReviewAt: new Date(r.next_review_at).getTime(),
-        createdAt: new Date(r.created_at).getTime(),
-      })),
-    });
+    return NextResponse.json({ cards: res.rows.map(mapFlashcard) });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to load flashcards';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }
 
 export async function POST(req: Request) {
   try {
-    const userId = await getCurrentUserId();
+    const user = await requireUser();
+    assertSameOrigin(req);
     await ensureDatabaseReady();
-    const body = (await req.json()) as {
-      noteId?: string | null;
-      front?: string;
-      back?: string;
-      cards?: Array<{ front: string; back: string }>;
-    };
 
-    const items = Array.isArray(body.cards)
-      ? body.cards.filter((c) => c.front?.trim() && c.back?.trim())
-      : body.front?.trim() && body.back?.trim()
-      ? [{ front: body.front.trim(), back: body.back.trim() }]
-      : [];
+    const body = await readJson(req, flashcardCreateSchema, 2 * 1024 * 1024);
 
-    if (!items.length) {
-      return NextResponse.json({ error: 'Provide a front and back for each flashcard.' }, { status: 400 });
+    let noteId: string | null = null;
+    let pairs: Array<{ front: string; back: string }>;
+
+    if ('cards' in body) {
+      noteId = body.noteId ?? null;
+      pairs = body.cards.map((c) => ({ front: c.front.trim(), back: c.back.trim() }));
+    } else {
+      noteId = body.noteId ?? null;
+      pairs = [{ front: body.front.trim(), back: body.back.trim() }];
     }
 
-    const pool = getPool();
-    const created = [];
-    for (const item of items) {
-      const res = await pool.query<{
-        id: string;
-        note_id: string | null;
-        front: string;
-        back: string;
-        ease_factor: number;
-        interval_days: number;
-        next_review_at: Date;
-        created_at: Date;
-      }>(
-        `INSERT INTO flashcards (user_id, note_id, front, back)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id, note_id, front, back, ease_factor, interval_days, next_review_at, created_at`,
-        [userId, body.noteId || null, item.front.trim(), item.back.trim()]
-      );
-      const r = res.rows[0];
-      created.push({
-        id: r.id,
-        noteId: r.note_id,
-        front: r.front,
-        back: r.back,
-        easeFactor: Number(r.ease_factor || 2.5),
-        intervalDays: Number(r.interval_days || 1),
-        nextReviewAt: new Date(r.next_review_at).getTime(),
-        createdAt: new Date(r.created_at).getTime(),
-      });
+    if (noteId) {
+      // Throws 404 when the note is missing or belongs to another user.
+      await assertNoteOwnedOrNull(getPool(), user.id, noteId);
     }
+
+    const created = await withTransaction(async (client) => {
+      const out = [];
+      for (const pair of pairs) {
+        const res = await client.query<FlashcardRow>(
+          `INSERT INTO flashcards (user_id, note_id, front, back)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, note_id, front, back, ease_factor, interval_days, next_review_at, created_at`,
+          [user.id, noteId, pair.front, pair.back]
+        );
+        out.push(mapFlashcard(res.rows[0]));
+      }
+      return out;
+    });
 
     return NextResponse.json({ cards: created }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to save flashcards';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return apiError(err);
   }
 }

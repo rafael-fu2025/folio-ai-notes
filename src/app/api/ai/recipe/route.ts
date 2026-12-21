@@ -1,29 +1,31 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { NextResponse } from 'next/server';
-import { AiConfig, AiRecipe, Note } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { aiRecipeRunSchema } from '@/lib/validation';
+import { loadOwnedNoteForAi } from '@/lib/ownership';
+import { buildNoteContext } from '@/lib/ai/noteContext';
+import { enforceRateLimit } from '@/lib/rateLimit';
 
 export async function POST(req: Request) {
   try {
-    const { recipe, note } = (await req.json()) as {
-      recipe: AiRecipe;
-      note: Note;
-      aiConfig?: AiConfig;
-    };
-    if (note?.isPrivate) {
-      return NextResponse.json({ error: 'This note is privacy-locked and hidden from AI. Unlock it in the note header first.' }, { status: 403 });
-    }
-    const aiConfig = await getAiConfigFromDb();
+    assertSameOrigin(req);
+    const user = await requireUser();
+    enforceRateLimit(req, 'ai-recipe', { max: 60, windowMs: 60_000 });
 
-    const transcriptBlock =
-      note.transcript && note.transcript.length > 0
-        ? `\n\nTranscript:\n${note.transcript.map((t) => `[${t.time}] ${t.speaker}: ${t.text}`).join('\n')}`
-        : '';
+    const body = await readJson(req, aiRecipeRunSchema, 100_000);
+    const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
+    const aiConfig = await getAiConfigFromDb();
 
     const remote = await requestOpenAICompatible(
       aiConfig,
-      recipe.prompt,
-      `# ${note.title || 'Untitled'}\n${note.content}${transcriptBlock}`
+      body.recipe.prompt,
+      buildNoteContext(noteCtx),
+      undefined,
+      undefined,
+      undefined,
+      { signal: req.signal }
     );
 
     if (!remote.ok || !remote.text) {
@@ -34,7 +36,7 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ text: remote.text });
-  } catch {
-    return NextResponse.json({ error: 'Invalid recipe request.' }, { status: 400 });
+  } catch (err) {
+    return apiError(err);
   }
 }
