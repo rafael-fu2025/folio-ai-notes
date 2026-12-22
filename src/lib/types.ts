@@ -46,6 +46,19 @@ export interface TranscriptSegment {
   text: string;
 }
 
+/**
+ * A proposed context-aware correction for one transcript segment.
+ * `segmentId` is null for segments that have not been saved to the server yet
+ * (e.g. the live/optimistic row in the drawer).
+ */
+export interface TranscriptCorrection {
+  segmentId: string | null;
+  index: number;
+  original: string;
+  corrected: string;
+  reason?: string;
+}
+
 export interface NoteSnapshot {
   id: string;
   reason: string;
@@ -99,6 +112,8 @@ export interface AiConfig {
   provider: 'custom' | 'local';
   endpointUrl: string;
   model: string;
+  /** Friendly label shown to users instead of the raw model id (optional). */
+  modelDisplayName?: string;
   apiKey: string;
   apiKeys?: string[];
   temperature: number;
@@ -118,6 +133,8 @@ export interface AiProviderProfile {
   provider: 'custom' | 'local';
   endpointUrl: string;
   model: string;
+  /** Friendly label shown to users instead of the raw model id (optional). */
+  modelDisplayName?: string;
   apiKey: string;
   apiKeys: string[];
   temperature: number;
@@ -134,6 +151,7 @@ export const EMPTY_AI_CONFIG: AiConfig = {
   provider: 'local',
   endpointUrl: 'http://localhost:11434/v1/chat/completions',
   model: 'llama3.2',
+  modelDisplayName: '',
   apiKey: '',
   apiKeys: [],
   temperature: 0.3,
@@ -155,6 +173,16 @@ export interface AiCitation {
   snippet: string;
 }
 
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  output?: string;
+  durationMs?: number;
+  error?: boolean;
+  status?: 'running' | 'complete' | 'error';
+}
+
 export interface AiChatMessage {
   role: 'user' | 'assistant';
   text: string;
@@ -162,6 +190,8 @@ export interface AiChatMessage {
   insertable?: string | null;
   error?: boolean;
   streaming?: boolean;
+  toolCalls?: AgentToolCall[];
+  thinking?: string;
 }
 
 export interface EnhanceBlock {

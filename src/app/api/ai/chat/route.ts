@@ -9,6 +9,19 @@ import {
   requestOpenAICompatible,
 } from '@/lib/ai/provider';
 import { retrieveRelevantChunks } from '@/lib/ai/rag';
+import {
+  AgentRunError,
+  buildAgentMessages,
+  runAgentChat,
+  runAgentChatEvents,
+  type AgentRunResult,
+} from '@/lib/ai/agentRunner';
+import { getActiveToolDefinitions } from '@/lib/ai/agentTools';
+import type {
+  AgentSseEvent,
+  AgentToolCallInfo,
+  AgentToolContext,
+} from '@/lib/ai/agentTypes';
 import { requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import {
@@ -28,6 +41,8 @@ const COMPACT_THRESHOLD = 10;
 const KEEP_RECENT_TURNS = 6;
 const MAX_CHAT_REQUEST_BYTES = 1_000_000;
 const CHAT_RATE_LIMIT = { max: 120, windowMs: 60_000 };
+const TRUNCATED_AGENT_ERROR =
+  'The assistant reached the tool-call limit before producing an answer. Please try again or ask a narrower question.';
 
 function buildSnippet(content: string): string {
   const clean = content
@@ -60,13 +75,35 @@ function extractCitations(text: string, sources: ContextSource[]): AiCitation[] 
     }));
 }
 
+/** Normalize tool calls for SSE/JSON output: settled status values only. */
+function publicToolCalls(calls: AgentToolCallInfo[]): AgentToolCallInfo[] {
+  return calls.map((call) => {
+    const isError = Boolean(call.error) || call.status === 'error';
+    return {
+      id: call.id,
+      name: call.name,
+      arguments: call.arguments || {},
+      output: call.output,
+      durationMs: call.durationMs,
+      error: isError,
+      status: isError ? 'error' : 'complete',
+    };
+  });
+}
+
+function sseFrame(event: AgentSseEvent): string {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
 async function persistChatExchange(
   userId: string,
   userQuestion: string,
   assistantText: string,
   citations: AiCitation[],
   insertable: string | null,
-  clientId?: string
+  clientId?: string,
+  toolCalls?: AgentToolCallInfo[],
+  thinking?: string
 ): Promise<void> {
   try {
     await ensureDatabaseReady();
@@ -76,11 +113,19 @@ async function persistChatExchange(
        VALUES ($1, 'user', $2, '[]'::jsonb, NULL, false)`,
       [userId, userQuestion]
     );
-    if (assistantText.trim()) {
+    const hasToolCalls = Boolean(toolCalls && toolCalls.length > 0);
+    if (assistantText.trim() || hasToolCalls) {
       await pool.query(
-        `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error)
-         VALUES ($1, 'assistant', $2, $3::jsonb, $4, false)`,
-        [userId, assistantText, JSON.stringify(citations), insertable]
+        `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error, tool_calls, thinking)
+         VALUES ($1, 'assistant', $2, $3::jsonb, $4, false, $5::jsonb, $6)`,
+        [
+          userId,
+          assistantText,
+          JSON.stringify(citations),
+          insertable,
+          JSON.stringify(toolCalls ?? []),
+          thinking ?? '',
+        ]
       );
     }
     publishWorkspaceEvent(userId, { resource: 'workspace', clientId });
@@ -95,6 +140,7 @@ function sseHeaders(): Record<string, string> {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
   };
 }
 
@@ -267,7 +313,309 @@ export async function POST(req: Request) {
       }
     }
 
-    // Streaming SSE response when requested.
+    // Agentic path (default): tool-calling loop with streaming events.
+    if (body.agentic !== false) {
+      const tools = getActiveToolDefinitions({ disabled: body.disabledTools });
+      const agentMessages = buildAgentMessages({
+        config: globalAiConfig,
+        question,
+        contextText,
+        history: activeHistory,
+        conversationSummary,
+      });
+      const ctx: AgentToolContext = { userId, user };
+
+      const persistResult = async (result: AgentRunResult): Promise<void> => {
+        if (!result.text.trim() && result.toolCalls.length === 0) return;
+        const citations = extractCitations(result.text, sources);
+        const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
+        await persistChatExchange(
+          userId,
+          question,
+          result.text,
+          citations,
+          insertable,
+          clientId,
+          result.toolCalls,
+          result.thinking
+        );
+      };
+
+      if (body.stream) {
+        // Start the generator and pull the first event before committing to an SSE
+        // response so immediate upstream failures can still return a JSON error.
+        const runController = new AbortController();
+        const onReqAbort = () => runController.abort();
+        if (req.signal.aborted) runController.abort();
+        else req.signal.addEventListener('abort', onReqAbort, { once: true });
+
+        const iterator = runAgentChatEvents({
+          config: globalAiConfig,
+          messages: agentMessages,
+          tools,
+          ctx,
+          signal: runController.signal,
+        });
+
+        let first: IteratorResult<AgentSseEvent, AgentRunResult>;
+        try {
+          first = await iterator.next();
+        } catch (err) {
+          req.signal.removeEventListener('abort', onReqAbort);
+          if (err instanceof AgentRunError) {
+            return NextResponse.json({ error: err.message }, { status: err.status });
+          }
+          throw err;
+        }
+
+        if (first.done) {
+          req.signal.removeEventListener('abort', onReqAbort);
+          const result = first.value;
+          if (result.cancelled) {
+            return NextResponse.json({ error: 'Request was cancelled.' }, { status: 499 });
+          }
+          if (result.error) {
+            await persistResult(result);
+            return NextResponse.json(
+              { error: result.error },
+              { status: result.status || 502 }
+            );
+          }
+          if (result.truncated && !result.text.trim()) {
+            await persistResult(result);
+            return NextResponse.json({ error: TRUNCATED_AGENT_ERROR }, { status: 502 });
+          }
+          if (!result.text.trim() && !result.thinking && result.toolCalls.length === 0) {
+            return NextResponse.json(
+              { error: 'The AI endpoint returned an empty completion.' },
+              { status: 502 }
+            );
+          }
+          // Unreachable in practice (output always yields an event first), but keep
+          // a valid SSE response if the runner ever returns content without events.
+          const citations = extractCitations(result.text, sources);
+          const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
+          await persistChatExchange(
+            userId,
+            question,
+            result.text,
+            citations,
+            insertable,
+            clientId,
+            result.toolCalls,
+            result.thinking
+          );
+          const encoder = new TextEncoder();
+          const simpleStream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(sseFrame({ type: 'status' })));
+              if (result.text) {
+                controller.enqueue(encoder.encode(sseFrame({ type: 'delta', text: result.text })));
+              }
+              if (result.thinking) {
+                controller.enqueue(
+                  encoder.encode(sseFrame({ type: 'thinking', text: result.thinking }))
+                );
+              }
+              controller.enqueue(
+                encoder.encode(
+                  sseFrame({
+                    type: 'done',
+                    text: result.text,
+                    citations,
+                    insertable,
+                    retrievalMode,
+                    compactedCount,
+                    compactedNow,
+                    toolCalls: publicToolCalls(result.toolCalls),
+                    thinking: result.thinking,
+                    ...(result.uiActions && result.uiActions.length > 0
+                      ? { uiActions: result.uiActions }
+                      : {}),
+                  } as AgentSseEvent)
+                )
+              );
+              controller.close();
+            },
+          });
+          return new Response(simpleStream, { headers: sseHeaders() });
+        }
+
+        const encoder = new TextEncoder();
+        let clientCancelled = false;
+
+        const sseStream = new ReadableStream({
+          async start(controller) {
+            const safeEnqueue = (event: AgentSseEvent) => {
+              if (clientCancelled) return;
+              try {
+                controller.enqueue(encoder.encode(sseFrame(event)));
+              } catch {
+                clientCancelled = true;
+                runController.abort();
+              }
+            };
+
+            let result: AgentRunResult | undefined;
+            let failure: string | null = null;
+            try {
+              safeEnqueue({ type: 'status' });
+              let current: IteratorResult<AgentSseEvent, AgentRunResult> = first;
+              while (!current.done) {
+                safeEnqueue(current.value);
+                current = await iterator.next();
+              }
+              result = current.value;
+            } catch (err) {
+              if (!(err instanceof AgentRunError)) {
+                console.error(
+                  '[ai/chat] agent stream failed:',
+                  err instanceof Error ? err.message : err
+                );
+              }
+              failure =
+                err instanceof AgentRunError
+                  ? err.message
+                  : 'AI stream was interrupted. Please try again.';
+            } finally {
+              req.signal.removeEventListener('abort', onReqAbort);
+            }
+
+            try {
+              if (clientCancelled || (result?.cancelled && !failure)) {
+                // Client disconnected or request aborted: keep partial output quietly.
+                if (result) await persistResult(result);
+              } else if (failure) {
+                if (result) await persistResult(result);
+                safeEnqueue({ type: 'error', error: failure });
+              } else if (result?.error) {
+                await persistResult(result);
+                safeEnqueue({ type: 'error', error: result.error });
+              } else if (result) {
+                if (result.truncated && !result.text.trim()) {
+                  await persistResult(result);
+                  safeEnqueue({ type: 'error', error: TRUNCATED_AGENT_ERROR });
+                } else {
+                  const citations = extractCitations(result.text, sources);
+                  const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
+                  const toolCalls = publicToolCalls(result.toolCalls);
+                  await persistChatExchange(
+                    userId,
+                    question,
+                    result.text,
+                    citations,
+                    insertable,
+                    clientId,
+                    result.toolCalls,
+                    result.thinking
+                  );
+                  safeEnqueue({
+                    type: 'done',
+                    text: result.text,
+                    citations,
+                    insertable,
+                    retrievalMode,
+                    compactedCount,
+                    compactedNow,
+                    toolCalls,
+                    thinking: result.thinking,
+                    ...(result.uiActions && result.uiActions.length > 0
+                      ? { uiActions: result.uiActions }
+                      : {}),
+                  });
+                }
+              }
+            } catch (err) {
+              if (!clientCancelled) {
+                console.error(
+                  '[ai/chat] agent stream completion failed:',
+                  err instanceof Error ? err.message : err
+                );
+                safeEnqueue({
+                  type: 'error',
+                  error: 'AI stream was interrupted. Please try again.',
+                });
+              }
+            } finally {
+              try {
+                controller.close();
+              } catch {
+                // controller may already be closed/cancelled
+              }
+            }
+          },
+          cancel() {
+            clientCancelled = true;
+            runController.abort();
+          },
+        });
+
+        return new Response(sseStream, { headers: sseHeaders() });
+      }
+
+      // Non-streaming agentic JSON response.
+      try {
+        const result = await runAgentChat({
+          config: globalAiConfig,
+          messages: agentMessages,
+          tools,
+          ctx,
+          signal: req.signal,
+        });
+        if (result.error) {
+          await persistResult(result);
+          return NextResponse.json(
+            { error: result.error },
+            { status: result.status || 502 }
+          );
+        }
+        if (result.cancelled) {
+          return NextResponse.json({ error: 'Request was cancelled.' }, { status: 499 });
+        }
+        if (result.truncated && !result.text.trim()) {
+          await persistResult(result);
+          return NextResponse.json({ error: TRUNCATED_AGENT_ERROR }, { status: 502 });
+        }
+        if (!result.text.trim() && !result.thinking && result.toolCalls.length === 0) {
+          return NextResponse.json(
+            { error: 'The AI endpoint returned an empty completion.' },
+            { status: 502 }
+          );
+        }
+        const citations = extractCitations(result.text, sources);
+        const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
+        await persistChatExchange(
+          userId,
+          question,
+          result.text,
+          citations,
+          insertable,
+          clientId,
+          result.toolCalls,
+          result.thinking
+        );
+        return NextResponse.json({
+          text: result.text,
+          citations,
+          insertable,
+          retrievalMode,
+          compactedCount,
+          compactedNow,
+          toolCalls: publicToolCalls(result.toolCalls),
+          thinking: result.thinking,
+          ...(result.uiActions && result.uiActions.length > 0
+            ? { uiActions: result.uiActions }
+            : {}),
+        });
+      } catch (err) {
+        if (err instanceof AgentRunError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        throw err;
+      }
+    }
+
+    // Plain (non-agentic) path: preserved as-is for existing clients.
     if (body.stream) {
       const opened = await openOpenAICompatibleStream(
         globalAiConfig,
@@ -480,7 +828,7 @@ export async function POST(req: Request) {
       return new Response(sseStream, { headers: sseHeaders() });
     }
 
-    // Standard non-streaming JSON response.
+    // Standard non-streaming JSON response (plain path).
     const remote = await requestOpenAICompatible(
       globalAiConfig,
       question,

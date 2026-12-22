@@ -3,22 +3,40 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar as CalendarIcon,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   FilePlus2,
   Loader2,
   MapPin,
+  Pencil,
   Plus,
   Trash2,
   Upload,
   ExternalLink,
+  X,
 } from 'lucide-react';
 import { CalendarEvent, Note } from '@/lib/types';
+import { Modal } from '@/components/ui/Modal';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+
+function toTimeInputValue(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function localDateTimeToIso(dateIso: string, time: string): string | null {
+  const d = new Date(`${dateIso}T${time || '09:00'}:00`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
 
 interface CalendarViewProps {
   notes: Note[];
   events: CalendarEvent[];
+  /** When set, switches the view to the event's day and opens its detail dialog. */
+  focusedEventId?: string | null;
+  onFocusedEventHandled?: () => void;
   onOpenNote: (noteId: string) => void;
   onOpenDailyDate: (dateIso: string) => Promise<void>;
   onStartMeetingNote: (ev: CalendarEvent) => Promise<void>;
@@ -28,6 +46,16 @@ interface CalendarViewProps {
     endTime?: string;
     location?: string;
   }) => Promise<CalendarEvent | null>;
+  onUpdateEvent: (
+    eventId: string,
+    patch: {
+      title?: string;
+      startTime?: string;
+      endTime?: string | null;
+      location?: string | null;
+      description?: string | null;
+    }
+  ) => Promise<{ ok: boolean; event?: CalendarEvent; error?: string }>;
   onImportIcs: (icsText: string) => Promise<{ ok: boolean; count: number; error?: string }>;
   onDeleteEvent: (id: string) => Promise<void>;
   onToast: (msg: string) => void;
@@ -43,10 +71,13 @@ function toIsoDate(d: Date): string {
 export function CalendarView({
   notes,
   events,
+  focusedEventId = null,
+  onFocusedEventHandled,
   onOpenNote,
   onOpenDailyDate,
   onStartMeetingNote,
   onAddEvent,
+  onUpdateEvent,
   onImportIcs,
   onDeleteEvent,
   onToast,
@@ -75,6 +106,120 @@ export function CalendarView({
   const [importError, setImportError] = useState<string | null>(null);
   const [startingId, setStartingId] = useState<string | null>(null);
   const icsInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Event detail / edit dialog
+  const [detailEventId, setDetailEventId] = useState<string | null>(null);
+  const [detailEditing, setDetailEditing] = useState(false);
+  const [detailTitle, setDetailTitle] = useState('');
+  const [detailDate, setDetailDate] = useState('');
+  const [detailTime, setDetailTime] = useState('09:00');
+  const [detailEndTime, setDetailEndTime] = useState('');
+  const [detailLocation, setDetailLocation] = useState('');
+  const [detailDescription, setDetailDescription] = useState('');
+  const [detailSaving, setDetailSaving] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailDeleteConfirm, setDetailDeleteConfirm] = useState(false);
+  const detailEvent = detailEventId ? events.find((ev) => ev.id === detailEventId) ?? null : null;
+
+  const openEventDetail = (ev: CalendarEvent) => {
+    const start = new Date(ev.startTime);
+    setDetailEventId(ev.id);
+    setDetailEditing(false);
+    setDetailError(null);
+    setDetailDeleteConfirm(false);
+    setDetailTitle(ev.title);
+    setDetailDate(toIsoDate(start));
+    setDetailTime(toTimeInputValue(ev.startTime));
+    setDetailEndTime(ev.endTime ? toTimeInputValue(ev.endTime) : '');
+    setDetailLocation(ev.location || '');
+    setDetailDescription(ev.description || '');
+  };
+
+  // Agent-requested focus (e.g. "open the event you just created"): jump to its
+  // day, open the detail dialog, and clear the focus request.
+  useEffect(() => {
+    if (!focusedEventId) return;
+    const ev = events.find((e) => e.id === focusedEventId);
+    if (ev) {
+      const start = new Date(ev.startTime);
+      setCursor(new Date(start.getFullYear(), start.getMonth(), 1));
+      setSelectedIso(toIsoDate(start));
+      openEventDetail(ev);
+    }
+    onFocusedEventHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusedEventId, events]);
+
+  // Keep the open dialog in sync with store refreshes (unless editing).
+  useEffect(() => {
+    if (detailEventId && !detailEvent) {
+      setDetailEventId(null);
+      setDetailEditing(false);
+    }
+  }, [detailEventId, detailEvent]);
+
+  const closeEventDetail = () => {
+    setDetailEventId(null);
+    setDetailEditing(false);
+    setDetailError(null);
+    setDetailDeleteConfirm(false);
+  };
+
+  const handleSaveDetail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailEvent || detailSaving) return;
+    if (!detailTitle.trim()) {
+      setDetailError('Title is required.');
+      return;
+    }
+    const startIso = localDateTimeToIso(detailDate, detailTime);
+    if (!startIso) {
+      setDetailError('Please choose a valid start date and time.');
+      return;
+    }
+    let endIso: string | null = null;
+    if (detailEndTime) {
+      endIso = localDateTimeToIso(detailDate, detailEndTime);
+      if (!endIso) {
+        setDetailError('Please choose a valid end time.');
+        return;
+      }
+      if (new Date(endIso).getTime() < new Date(startIso).getTime()) {
+        setDetailError('End time must be after start time.');
+        return;
+      }
+    }
+    setDetailSaving(true);
+    setDetailError(null);
+    try {
+      const res = await onUpdateEvent(detailEvent.id, {
+        title: detailTitle.trim(),
+        startTime: startIso,
+        endTime: endIso,
+        location: detailLocation.trim() || null,
+        description: detailDescription.trim() || null,
+      });
+      if (res.ok) {
+        setDetailEditing(false);
+        onToast('Event updated.');
+      } else {
+        setDetailError(res.error || 'Could not update event.');
+      }
+    } catch {
+      setDetailError('Could not update event. Please try again.');
+    } finally {
+      setDetailSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteDetail = async () => {
+    if (!detailEvent) return;
+    const id = detailEvent.id;
+    await onDeleteEvent(id);
+    setDetailDeleteConfirm(false);
+    closeEventDetail();
+    onToast('Event deleted.');
+  };
 
   const monthLabel = cursor.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 
@@ -445,15 +590,33 @@ export function CalendarView({
                     className="p-2.5 r-control border border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 space-y-1.5"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="text-xs font-medium">{ev.title}</div>
                       <button
                         type="button"
-                        onClick={() => void handleDeleteEvent(ev)}
-                        className="text-ink-400 hover:text-red-600 dark:hover:text-red-400 p-0.5"
-                        aria-label={`Delete event ${ev.title}`}
+                        onClick={() => openEventDetail(ev)}
+                        className="text-xs font-medium text-left hover:underline truncate"
+                        title="Open event details"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        {ev.title}
                       </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEventDetail(ev)}
+                          className="text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 p-0.5"
+                          aria-label={`Open event ${ev.title}`}
+                          title="Open event details"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteEvent(ev)}
+                          className="text-ink-400 hover:text-red-600 dark:hover:text-red-400 p-0.5"
+                          aria-label={`Delete event ${ev.title}`}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
                     <div className="flex items-center gap-3 text-[10px] text-ink-500">
                       <span className="inline-flex items-center gap-1">
@@ -533,6 +696,250 @@ export function CalendarView({
           </div>
         </div>
       </div>
+
+      <Modal
+        open={Boolean(detailEvent)}
+        onClose={closeEventDetail}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <CalendarIcon className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />
+            {detailEditing ? 'Edit Event' : 'Event Details'}
+          </span>
+        }
+        className="max-w-md"
+        busy={detailSaving}
+      >
+        {detailEvent && (
+          <div className="p-4 space-y-3 text-xs">
+            {detailEditing ? (
+              <form onSubmit={handleSaveDetail} className="space-y-2.5">
+                <div>
+                  <label htmlFor="cal-detail-title" className="block font-semibold mb-1">
+                    Title
+                  </label>
+                  <input
+                    id="cal-detail-title"
+                    type="text"
+                    required
+                    value={detailTitle}
+                    onChange={(e) => {
+                      setDetailTitle(e.target.value);
+                      if (detailError) setDetailError(null);
+                    }}
+                    disabled={detailSaving}
+                    className="w-full h-8 px-2.5 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 disabled:opacity-60"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="cal-detail-date" className="block font-semibold mb-1">
+                      Date
+                    </label>
+                    <input
+                      id="cal-detail-date"
+                      type="date"
+                      required
+                      value={detailDate}
+                      onChange={(e) => {
+                        setDetailDate(e.target.value);
+                        if (detailError) setDetailError(null);
+                      }}
+                      disabled={detailSaving}
+                      className="w-full h-8 px-2 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cal-detail-time" className="block font-semibold mb-1">
+                      Start time
+                    </label>
+                    <input
+                      id="cal-detail-time"
+                      type="time"
+                      required
+                      value={detailTime}
+                      onChange={(e) => {
+                        setDetailTime(e.target.value);
+                        if (detailError) setDetailError(null);
+                      }}
+                      disabled={detailSaving}
+                      className="w-full h-8 px-2 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="cal-detail-end-time" className="block font-semibold mb-1">
+                      End time <span className="font-normal text-ink-500">(optional)</span>
+                    </label>
+                    <input
+                      id="cal-detail-end-time"
+                      type="time"
+                      value={detailEndTime}
+                      onChange={(e) => {
+                        setDetailEndTime(e.target.value);
+                        if (detailError) setDetailError(null);
+                      }}
+                      disabled={detailSaving}
+                      className="w-full h-8 px-2 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cal-detail-location" className="block font-semibold mb-1">
+                      Location
+                    </label>
+                    <input
+                      id="cal-detail-location"
+                      type="text"
+                      value={detailLocation}
+                      onChange={(e) => setDetailLocation(e.target.value)}
+                      placeholder="Zoom / Room"
+                      disabled={detailSaving}
+                      className="w-full h-8 px-2 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="cal-detail-description" className="block font-semibold mb-1">
+                    Description
+                  </label>
+                  <textarea
+                    id="cal-detail-description"
+                    rows={3}
+                    value={detailDescription}
+                    onChange={(e) => setDetailDescription(e.target.value)}
+                    disabled={detailSaving}
+                    className="w-full p-2 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 disabled:opacity-60"
+                  />
+                </div>
+                {detailError && (
+                  <div role="alert" className="text-[11px] text-red-600 dark:text-red-400">
+                    {detailError}
+                  </div>
+                )}
+                <div className="flex justify-end gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={detailSaving}
+                    onClick={() => {
+                      setDetailEditing(false);
+                      setDetailError(null);
+                      setDetailTitle(detailEvent.title);
+                      const start = new Date(detailEvent.startTime);
+                      setDetailDate(toIsoDate(start));
+                      setDetailTime(toTimeInputValue(detailEvent.startTime));
+                      setDetailEndTime(detailEvent.endTime ? toTimeInputValue(detailEvent.endTime) : '');
+                      setDetailLocation(detailEvent.location || '');
+                      setDetailDescription(detailEvent.description || '');
+                    }}
+                    className="h-7 px-2.5 r-control text-[11px] border border-paper-300 dark:border-ink-700 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={detailSaving}
+                    className="h-7 px-2.5 r-control text-[11px] bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 inline-flex items-center gap-1 disabled:opacity-60"
+                  >
+                    {detailSaving ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
+                    Save changes
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div>
+                  <h3 className="text-sm font-semibold">{detailEvent.title}</h3>
+                  <div className="mt-1 space-y-1 text-[11px] text-ink-600 dark:text-ink-300">
+                    <div className="inline-flex items-center gap-1.5">
+                      <Clock className="w-3 h-3 text-ink-400" />
+                      <span>
+                        {new Date(detailEvent.startTime).toLocaleDateString('en-US', {
+                          weekday: 'long',
+                          month: 'long',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                        {' · '}
+                        {new Date(detailEvent.startTime).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                        {detailEvent.endTime
+                          ? ` – ${new Date(detailEvent.endTime).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}`
+                          : ''}
+                      </span>
+                    </div>
+                    {detailEvent.location && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <MapPin className="w-3 h-3 text-ink-400" />
+                        <span>{detailEvent.location}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {detailEvent.description && (
+                  <p className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-[11px] whitespace-pre-wrap text-ink-700 dark:text-paper-200">
+                    {detailEvent.description}
+                  </p>
+                )}
+                {detailEvent.linkedNoteId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const noteId = detailEvent.linkedNoteId!;
+                      closeEventDetail();
+                      onOpenNote(noteId);
+                    }}
+                    className="text-[11px] text-accent-600 dark:text-emerald-300 hover:underline inline-flex items-center gap-1 font-medium"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Open Meeting Note
+                  </button>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <button
+                    type="button"
+                    onClick={() => setDetailDeleteConfirm(true)}
+                    className="h-7 px-2.5 r-control text-[11px] border border-paper-300 dark:border-ink-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailEditing(true)}
+                    className="h-7 px-2.5 r-control text-[11px] bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 inline-flex items-center gap-1"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Edit
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={detailDeleteConfirm}
+        title="Delete this event?"
+        description={
+          detailEvent
+            ? `"${detailEvent.title}" will be removed from your calendar.`
+            : 'This event will be removed from your calendar.'
+        }
+        confirmLabel="Delete"
+        danger
+        onConfirm={handleConfirmDeleteDetail}
+        onCancel={() => setDetailDeleteConfirm(false)}
+      />
     </div>
   );
 }

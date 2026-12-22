@@ -8,23 +8,81 @@ export interface MockAiRequest {
   body: unknown;
 }
 
+/** Object form for chat responses that includes tool calls. */
+export interface MockToolCallSpec {
+  id?: string;
+  name: string;
+  arguments: Record<string, unknown> | string;
+}
+
+export interface MockChatObjectResponse {
+  content?: string;
+  toolCalls?: MockToolCallSpec[];
+  finishReason?: string;
+}
+
+export type MockChatResponse = string | MockChatObjectResponse | null;
+
 export interface MockAiServer {
   baseUrl: string;
   port: number;
   requests: MockAiRequest[];
   close: () => Promise<void>;
-  setChatResponse: (fn: (body: any) => string | null) => void;
+  setChatResponse: (fn: (body: any) => MockChatResponse) => void;
   setEmbeddingDimension: (dim: number) => void;
+}
+
+function normalizeChatResponse(resp: MockChatResponse): {
+  content: string;
+  toolCalls: Array<{ id: string; name: string; arguments: string }>;
+  finishReason: string;
+} | null {
+  if (resp === null || resp === undefined) return null;
+  if (typeof resp === 'string') {
+    return { content: resp, toolCalls: [], finishReason: 'stop' };
+  }
+  const rawCalls = Array.isArray(resp.toolCalls) ? resp.toolCalls : [];
+  const toolCalls = rawCalls
+    .filter((tc) => tc && typeof tc.name === 'string' && tc.name.trim())
+    .map((tc, idx) => {
+      let args: string;
+      if (typeof tc.arguments === 'string') {
+        args = tc.arguments;
+      } else {
+        try {
+          args = JSON.stringify(tc.arguments ?? {});
+        } catch {
+          args = '{}';
+        }
+      }
+      return {
+        id: typeof tc.id === 'string' && tc.id ? tc.id : `call_mock_${idx}`,
+        name: tc.name,
+        arguments: args,
+      };
+    });
+  const content = typeof resp.content === 'string' ? resp.content : '';
+  const finishReason =
+    resp.finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop');
+  return { content, toolCalls, finishReason };
+}
+
+function fragmentArguments(args: string, size = 12): string[] {
+  if (!args) return [''];
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += size) out.push(args.slice(i, i + size));
+  return out;
 }
 
 /**
  * Local OpenAI-compatible mock server for integration/E2E tests.
- * Supports POST /v1/chat/completions (streaming + non-streaming),
- * POST /v1/embeddings, GET /v1/models, and POST /v1/audio/transcriptions.
+ * Supports POST /v1/chat/completions (streaming + non-streaming, with optional
+ * streamed tool calls), POST /v1/embeddings, GET /v1/models, and
+ * POST /v1/audio/transcriptions.
  */
 export async function startMockAiServer(opts: { embeddingDim?: number } = {}): Promise<MockAiServer> {
   let embeddingDim = opts.embeddingDim ?? 8;
-  let chatResponder: ((body: any) => string | null) | null = null;
+  let chatResponder: ((body: any) => MockChatResponse) | null = null;
   const requests: MockAiRequest[] = [];
 
   const server = http.createServer((req, res) => {
@@ -72,9 +130,15 @@ export async function startMockAiServer(opts: { embeddingDim?: number } = {}): P
         const lastUser = Array.isArray(b?.messages)
           ? [...b.messages].reverse().find((m: any) => m.role === 'user')
           : null;
-        const content =
-          chatResponder?.(b) ??
-          `Mock AI reply to: ${typeof lastUser?.content === 'string' ? lastUser.content : 'request'}`;
+        const fallback: MockChatObjectResponse = {
+          content: `Mock AI reply to: ${typeof lastUser?.content === 'string' ? lastUser.content : 'request'}`,
+        };
+        const normalized = normalizeChatResponse(chatResponder?.(b) ?? fallback) ?? {
+          content: '',
+          toolCalls: [],
+          finishReason: 'stop',
+        };
+        const hasTools = Array.isArray(b?.tools) && b.tools.length > 0;
 
         if (b?.stream) {
           res.writeHead(200, {
@@ -82,22 +146,81 @@ export async function startMockAiServer(opts: { embeddingDim?: number } = {}): P
             'cache-control': 'no-cache',
             connection: 'keep-alive',
           });
-          const parts = content.match(/.{1,24}/g) || [content];
-          for (const part of parts) {
-            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`);
+          const writeChunk = (payload: unknown) => {
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          };
+          const content = normalized.content;
+          if (content) {
+            const parts = content.match(/.{1,24}/g) || [content];
+            for (const part of parts) {
+              writeChunk({ choices: [{ delta: { content: part } }] });
+            }
+          }
+          if (hasTools && normalized.toolCalls.length > 0) {
+            normalized.toolCalls.forEach((tc, index) => {
+              writeChunk({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index,
+                          id: tc.id,
+                          type: 'function',
+                          function: { name: tc.name, arguments: '' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              });
+              for (const frag of fragmentArguments(tc.arguments)) {
+                writeChunk({
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [{ index, function: { arguments: frag } }],
+                      },
+                    },
+                  ],
+                });
+              }
+            });
+            writeChunk({
+              choices: [{ delta: {}, finish_reason: normalized.finishReason || 'tool_calls' }],
+            });
           }
           res.write('data: [DONE]\n\n');
           res.end();
           return;
         }
 
+        const message: Record<string, unknown> = {
+          role: 'assistant',
+          content: normalized.content || null,
+        };
+        if (hasTools && normalized.toolCalls.length > 0) {
+          message.tool_calls = normalized.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: tc.arguments },
+          }));
+        }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
             id: 'mock-completion',
             object: 'chat.completion',
             model: b?.model || 'mock-model',
-            choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+            choices: [
+              {
+                index: 0,
+                message,
+                finish_reason: hasTools && normalized.toolCalls.length > 0
+                  ? normalized.finishReason || 'tool_calls'
+                  : normalized.finishReason || 'stop',
+              },
+            ],
           })
         );
         return;

@@ -166,6 +166,13 @@ async function main() {
     check('member create flashcard for owner note -> 404', fc.status === 404, `got ${fc.status}`);
     const prop = await member.req('/api/ai/proposals', { method: 'POST', json: { noteId: ownerNoteId } });
     check('member AI proposals for owner note -> 404 (or 403/502)', [403, 404, 502].includes(prop.status), `got ${prop.status}`);
+    const corrSug = await member.req('/api/ai/transcript-correct', { method: 'POST', json: { noteId: ownerNoteId } });
+    check('member AI transcript corrections for owner note -> 404', corrSug.status === 404, `got ${corrSug.status}`);
+    const corrApply = await member.req(`/api/notes/${ownerNoteId}/transcript`, {
+      method: 'PATCH',
+      json: { corrections: [{ segmentId: '00000000-0000-0000-0000-000000000002', original: 'a', corrected: 'b' }] },
+    });
+    check('member apply transcript corrections to owner note -> 404', corrApply.status === 404, `got ${corrApply.status}`);
   }
 
   console.log('\n== Privacy lock enforced server-side for AI ==');
@@ -183,6 +190,8 @@ async function main() {
     check('AI study on private note -> 403', study.status === 403, `got ${study.status}`);
     const transform = await owner.req('/api/ai/transform', { method: 'POST', json: { noteId: ownerNoteId, mode: 'summarize' } });
     check('AI transform on private note -> 403', transform.status === 403, `got ${transform.status}`);
+    const corrSug = await owner.req('/api/ai/transcript-correct', { method: 'POST', json: { noteId: ownerNoteId } });
+    check('AI transcript corrections on private note -> 403', corrSug.status === 403, `got ${corrSug.status}`);
     // Legacy forged body with isPrivate:false must still be rejected
     const forged = await owner.req('/api/ai/brief', {
       method: 'POST',

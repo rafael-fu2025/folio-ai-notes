@@ -1,7 +1,7 @@
 -- Folio PostgreSQL 16 + pgvector Schema
 --
 -- Reference schema matching the result of the versioned runtime migrations in
--- src/lib/migrations.ts (versions 1-4). At runtime the application applies
+-- src/lib/migrations.ts (versions 1-7). At runtime the application applies
 -- those migrations automatically in order and tracks them in
 -- `schema_migrations`; this file is provided so a fresh PostgreSQL instance
 -- (e.g. via docker-compose) can be initialized directly with the same final
@@ -11,7 +11,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "vector";
 
 -- Migration bookkeeping. Left empty here so the runtime migration runner
--- applies (idempotent) migrations and records versions 1-4 on first start.
+-- applies (idempotent) migrations and records versions 1-7 on first start.
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version    INT PRIMARY KEY,
   name       TEXT NOT NULL,
@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS system_ai_settings (
   provider          TEXT NOT NULL DEFAULT 'local',
   base_url          TEXT NOT NULL DEFAULT '',
   model             TEXT NOT NULL DEFAULT 'llama3.2',
+  model_display_name TEXT NOT NULL DEFAULT '',
   api_key_enc       TEXT,
   api_keys_enc      TEXT,
   temperature       REAL NOT NULL DEFAULT 0.3,
@@ -257,6 +258,7 @@ CREATE TABLE IF NOT EXISTS system_ai_settings (
 CREATE TABLE IF NOT EXISTS system_transcription_settings (
   id                  INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   gemini_api_key_enc  TEXT,
+  gemini_api_keys_enc TEXT,
   gemini_model        TEXT NOT NULL DEFAULT 'gemini-transcribe-live-1',
   vocabulary          TEXT NOT NULL DEFAULT '',
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -268,6 +270,7 @@ CREATE TABLE IF NOT EXISTS system_ai_profiles (
   provider      TEXT NOT NULL DEFAULT 'local',
   base_url      TEXT NOT NULL DEFAULT '',
   model         TEXT NOT NULL DEFAULT '',
+  model_display_name TEXT NOT NULL DEFAULT '',
   api_key_enc   TEXT,
   api_keys_enc  TEXT,
   temperature   DOUBLE PRECISION NOT NULL DEFAULT 0.3,
@@ -293,6 +296,8 @@ CREATE TABLE IF NOT EXISTS ai_chat_messages (
   citations  JSONB NOT NULL DEFAULT '[]'::jsonb,
   insertable TEXT,
   is_error   BOOLEAN NOT NULL DEFAULT false,
+  tool_calls JSONB NOT NULL DEFAULT '[]'::jsonb,
+  thinking   TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT fk_ai_chat_messages_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );

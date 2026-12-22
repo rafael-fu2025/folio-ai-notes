@@ -7,6 +7,7 @@ import {
   bytesToBase64,
   decodeGeminiWsPayload,
   float32ToInt16,
+  isGeminiAuthFailoverError,
   mergeTranscriptFragment,
   parseGeminiServerMessage,
 } from '@/lib/geminiLive';
@@ -68,6 +69,42 @@ describe('geminiLive helpers', () => {
     expect(parseGeminiServerMessage(JSON.stringify({ serverContent: {} })).kind).toBe('other');
   });
 
+  it('parses voice-activity pause boundaries', () => {
+    expect(
+      parseGeminiServerMessage(
+        JSON.stringify({ serverContent: {}, voiceActivity: { type: 'ACTIVITY_START' } })
+      )
+    ).toEqual({ kind: 'activity_start' });
+    expect(
+      parseGeminiServerMessage(
+        JSON.stringify({ serverContent: {}, voiceActivity: { type: 'ACTIVITY_END' } })
+      )
+    ).toEqual({ kind: 'activity_end' });
+  });
+
+  it('flags combined end-of-turn markers on transcript frames', () => {
+    expect(
+      parseGeminiServerMessage(
+        JSON.stringify({
+          serverContent: {
+            inputTranscription: { text: 'Third one now.' },
+            generationComplete: true,
+          },
+        })
+      )
+    ).toEqual({ kind: 'final_transcript', text: 'Third one now.', endOfTurn: true });
+    expect(
+      parseGeminiServerMessage(
+        JSON.stringify({
+          serverContent: {
+            interimInputTranscription: { text: 'Third' },
+            turnComplete: true,
+          },
+        })
+      )
+    ).toEqual({ kind: 'interim_transcript', text: 'Third', endOfTurn: true });
+  });
+
   it('merges incremental and cumulative transcript fragments', () => {
     expect(mergeTranscriptFragment('', 'hello')).toBe('hello');
     expect(mergeTranscriptFragment('hello', ' world')).toBe('hello world');
@@ -88,6 +125,23 @@ describe('geminiLive helpers', () => {
       newSessionExpireTime: '2026-12-21T22:30:00.000Z',
       bidiGenerateContentSetup: { model: 'models/gemini-transcribe-live-1' },
     });
+  });
+
+  it('classifies Gemini auth failures for API key failover', () => {
+    expect(isGeminiAuthFailoverError(429)).toBe(true);
+    expect(isGeminiAuthFailoverError(401)).toBe(true);
+    expect(isGeminiAuthFailoverError(403)).toBe(true);
+    expect(isGeminiAuthFailoverError(500)).toBe(true);
+    expect(isGeminiAuthFailoverError(503, 'unavailable')).toBe(true);
+    expect(isGeminiAuthFailoverError(404)).toBe(true);
+    expect(isGeminiAuthFailoverError(400, 'API key not valid')).toBe(true);
+    expect(isGeminiAuthFailoverError(400, 'Invalid value for model')).toBe(true);
+    expect(isGeminiAuthFailoverError(400, 'Permission denied')).toBe(true);
+    expect(isGeminiAuthFailoverError(400, 'Quota exceeded')).toBe(true);
+    expect(isGeminiAuthFailoverError(400, 'RESOURCE_EXHAUSTED')).toBe(true);
+    expect(isGeminiAuthFailoverError(400, 'Field model is required')).toBe(false);
+    expect(isGeminiAuthFailoverError(400)).toBe(false);
+    expect(isGeminiAuthFailoverError(422, 'unprocessable')).toBe(false);
   });
 
   it('decodes string, ArrayBuffer, typed-array and Blob payloads (Gemini sends binary frames)', async () => {

@@ -59,12 +59,23 @@ function startMockAi() {
           const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
           const userText = typeof lastUser?.content === 'string' ? lastUser.content : '';
           let reply = 'Mock reply';
-          if (sys.includes('Action Planner') || userText.includes('action proposals')) {
+          if (sys.includes('transcript proofreader')) {
+            // Context-aware correction suggestion: fix segment 0 only.
+            const m0 = userText.match(/\[0\] \[[^\]]+\] [^:]+: (.+)/);
+            const first = m0 ? m0[1].trim() : 'coober net ease';
+            const fixed = first.replace(/coober net ease/i, 'Kubernetes').replace(/big query/i, 'BigQuery');
+            reply = JSON.stringify({
+              corrections:
+                fixed !== first
+                  ? [{ index: 0, corrected: fixed, reason: 'Product name recognized from note context' }]
+                  : [],
+            });
+          } else if (sys.includes('Action Planner') || userText.includes('action proposals')) {
             reply = JSON.stringify([
               { target: 'Email', title: 'Follow up with Alice', payload: 'Hi Alice, thanks for the meeting.' },
               { target: 'Slack', title: 'Post summary', payload: 'Summary: discussed roadmap.' },
             ]);
-          } else if (sys.includes('flashcard') || userText.includes('flashcards')) {
+          } else if (userText.includes('study flashcards')) {
             reply = JSON.stringify([
               { front: 'What is Folio?', back: 'An AI note-taking workspace.' },
               { front: 'What is pgvector?', back: 'A Postgres vector extension.' },
@@ -143,6 +154,7 @@ async function main() {
         provider: 'local',
         endpointUrl: `${mock.baseUrl}/v1/chat/completions`,
         model: 'mock-model',
+        modelDisplayName: 'Mock Friendly Model',
         temperature: 0.3,
         tone: 'concise',
         systemPrompt: 'You are Folio, a grounded personal knowledge assistant.',
@@ -150,6 +162,7 @@ async function main() {
     });
     check('PUT /api/admin/ai -> 200', cfg.status === 200, `got ${cfg.status} ${JSON.stringify(cfg.data)}`);
     check('response does not contain plaintext key', !JSON.stringify(cfg.data).includes('"apiKey":"sk-'));
+    check('PUT /api/admin/ai saves model display name', cfg.data?.aiConfig?.modelDisplayName === 'Mock Friendly Model', JSON.stringify(cfg.data?.aiConfig));
 
     const test = await api('/api/ai/test', {
       method: 'POST',
@@ -227,6 +240,63 @@ async function main() {
       check('proposal invalid status -> 400', bad.status === 400, `got ${bad.status}`);
     }
 
+    // Transcript correction suggestions + approval-gated apply
+    console.log('\n== Transcript correction suggestions (review before apply) ==');
+    const segCreate = await api(`/api/notes/${noteId}/transcript`, {
+      method: 'POST',
+      json: {
+        segments: [
+          { speaker: 'Alice', startMs: 0, text: 'We shipped coober net ease today' },
+          { speaker: 'You', startMs: 4000, text: 'Perfect, the rollout is complete.' },
+        ],
+      },
+    });
+    check('transcript segments created -> 201', segCreate.status === 201 && segCreate.data?.segments?.length === 2, JSON.stringify(segCreate.data).slice(0, 200));
+    const segId = segCreate.data?.segments?.[0]?.id;
+    const segId2 = segCreate.data?.segments?.[1]?.id;
+
+    const sug = await api('/api/ai/transcript-correct', { method: 'POST', json: { noteId } });
+    check('transcript-correct -> 200 suggestions', sug.status === 200 && Array.isArray(sug.data?.corrections), JSON.stringify(sug.data).slice(0, 300));
+    const c0 = sug.data?.corrections?.[0];
+    check('suggestion targets first segment with original + corrected', c0?.segmentId === segId && c0?.original === 'We shipped coober net ease today' && c0?.corrected === 'We shipped Kubernetes today', JSON.stringify(sug.data?.corrections));
+    check('suggestion includes reason', typeof c0?.reason === 'string' && c0.reason.length > 0, JSON.stringify(c0));
+
+    // Nothing may change before approval.
+    const noteBefore = await api(`/api/notes/${noteId}`);
+    const segBefore = noteBefore.data?.transcript || [];
+    check('suggestions do not modify transcript', segBefore.length === 2 && segBefore[0]?.text === 'We shipped coober net ease today', JSON.stringify(segBefore));
+
+    // Stale original (text changed since review) must be skipped, not overwrite.
+    const stale = await api(`/api/notes/${noteId}/transcript`, {
+      method: 'PATCH',
+      json: { corrections: [{ segmentId: segId, original: 'something else', corrected: 'Overwrite' }] },
+    });
+    check('apply with stale original -> 200 skipped text_changed', stale.status === 200 && stale.data?.updatedCount === 0 && stale.data?.skipped?.[0]?.reason === 'text_changed', JSON.stringify(stale.data));
+
+    const afterStale = await api(`/api/notes/${noteId}`);
+    check('stale apply left transcript unchanged', afterStale.data?.transcript?.[0]?.text === 'We shipped coober net ease today', JSON.stringify(afterStale.data?.transcript));
+
+    // Batch apply: approve only the first correction.
+    const apply = await api(`/api/notes/${noteId}/transcript`, {
+      method: 'PATCH',
+      json: { corrections: [{ segmentId: segId, original: c0?.original, corrected: c0?.corrected }] },
+    });
+    check('apply approved correction -> 200 updatedCount 1', apply.status === 200 && apply.data?.updatedCount === 1 && apply.data?.updated?.[0]?.id === segId, JSON.stringify(apply.data));
+
+    const afterApply = await api(`/api/notes/${noteId}`);
+    const updatedSeg = afterApply.data?.transcript?.find((s) => s.id === segId);
+    const untouchedSeg = afterApply.data?.transcript?.find((s) => s.id === segId2);
+    check('approved correction replaced the original text', updatedSeg?.text === 'We shipped Kubernetes today', JSON.stringify(updatedSeg));
+    check('unapproved segment was left untouched', untouchedSeg?.text === 'Perfect, the rollout is complete.', JSON.stringify(untouchedSeg));
+
+    const badApply = await api(`/api/notes/${noteId}/transcript`, { method: 'PATCH', json: { corrections: [] } });
+    check('empty correction batch -> 400', badApply.status === 400, `got ${badApply.status}`);
+    const foreignApply = await api(`/api/notes/${noteId}/transcript`, {
+      method: 'PATCH',
+      json: { corrections: [{ segmentId: '00000000-0000-0000-0000-000000000099', original: 'a', corrected: 'b' }] },
+    });
+    check('missing segment in batch is skipped', foreignApply.status === 200 && foreignApply.data?.updatedCount === 0 && foreignApply.data?.skipped?.[0]?.reason === 'not_found', JSON.stringify(foreignApply.data));
+
     // Reindex (embeddings via mock)
     const reindex = await api('/api/ai/reindex', { method: 'POST' });
     check('reindex -> 200 with embeddings', reindex.status === 200 && reindex.data?.ok === true && reindex.data?.embeddingsCreated >= 1, JSON.stringify(reindex.data).slice(0, 200));
@@ -245,6 +315,7 @@ async function main() {
     const ws = await api('/api/workspace');
     check('workspace payload hides endpoint', ws.status === 200 && ws.data?.aiConfig?.endpointUrl === '' && ws.data?.aiConfig?.apiKey === '', JSON.stringify(ws.data?.aiConfig));
     check('workspace payload reports endpointConfigured', ws.data?.aiConfig?.endpointConfigured === true);
+    check('workspace payload exposes model display name', ws.data?.aiConfig?.modelDisplayName === 'Mock Friendly Model', JSON.stringify(ws.data?.aiConfig));
 
     console.log(`\n${passed} passed, ${failed} failed`);
     if (failures.length) {

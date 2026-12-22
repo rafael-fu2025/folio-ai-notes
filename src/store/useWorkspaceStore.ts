@@ -56,24 +56,28 @@ export interface TranscriptionInfo {
   geminiConfigured: boolean;
   geminiModel: string;
   vocabulary: string;
+  keyCount: number;
 }
 
 const EMPTY_TRANSCRIPTION: TranscriptionInfo = {
   geminiConfigured: false,
   geminiModel: 'gemini-transcribe-live-1',
   vocabulary: '',
+  keyCount: 0,
 };
 
 function normalizeTranscriptionInfo(raw: unknown): TranscriptionInfo {
   if (!raw || typeof raw !== 'object') return { ...EMPTY_TRANSCRIPTION };
   const r = raw as Record<string, unknown>;
+  const geminiConfigured = Boolean(r.geminiConfigured);
   return {
-    geminiConfigured: Boolean(r.geminiConfigured),
+    geminiConfigured,
     geminiModel:
       typeof r.geminiModel === 'string' && r.geminiModel.trim()
         ? r.geminiModel.trim()
         : EMPTY_TRANSCRIPTION.geminiModel,
     vocabulary: typeof r.vocabulary === 'string' ? r.vocabulary : '',
+    keyCount: typeof r.keyCount === 'number' && Number.isFinite(r.keyCount) ? r.keyCount : 0,
   };
 }
 
@@ -142,7 +146,16 @@ interface WorkspaceState {
     segmentId: string,
     patch: { speaker?: string; text?: string }
   ) => Promise<boolean>;
-  markNoteHasAudio: (noteId: string) => void;
+  /** Apply user-approved transcript corrections in one batch. */
+  applyTranscriptCorrections: (
+    noteId: string,
+    corrections: Array<{ segmentId: string; original: string; corrected: string }>
+  ) => Promise<{
+    ok: boolean;
+    updatedCount: number;
+    skipped: Array<{ segmentId: string; reason: string }>;
+    error?: string;
+  }>;
   deleteNote: (id: string) => Promise<void>;
   undoDeleteNote: (id: string) => boolean;
   upsertNoteFromServer: (note: Note) => void;
@@ -160,6 +173,16 @@ interface WorkspaceState {
   }) => Promise<CalendarEvent | null>;
   importIcsCalendar: (icsText: string) => Promise<{ ok: boolean; count: number; error?: string }>;
   linkCalendarEventToNote: (eventId: string, noteId: string) => Promise<void>;
+  updateCalendarEvent: (
+    eventId: string,
+    patch: {
+      title?: string;
+      startTime?: string;
+      endTime?: string | null;
+      location?: string | null;
+      description?: string | null;
+    }
+  ) => Promise<{ ok: boolean; event?: CalendarEvent; error?: string }>;
   deleteCalendarEvent: (eventId: string) => Promise<void>;
 
   authRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
@@ -850,10 +873,58 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  markNoteHasAudio: (noteId) =>
-    set((s) => ({
-      notes: s.notes.map((n) => (n.id === noteId ? { ...n, hasAudio: true } : n)),
-    })),
+  applyTranscriptCorrections: async (noteId, corrections) => {
+    try {
+      const res = await fetch(`/api/notes/${noteId}/transcript`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-folio-client-id': FOLIO_CLIENT_ID },
+        body: JSON.stringify({ corrections }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        updated?: Array<{ id: string; speaker: string; startMs: number; time: string; text: string }>;
+        updatedCount?: number;
+        skipped?: Array<{ segmentId: string; reason: string }>;
+        error?: string;
+      };
+      if (!res.ok) {
+        return {
+          ok: false,
+          updatedCount: 0,
+          skipped: [],
+          error: data.error || 'Could not apply transcript corrections.',
+        };
+      }
+      const updated = Array.isArray(data.updated) ? data.updated : [];
+      if (updated.length > 0) {
+        set((s) => ({
+          notes: s.notes.map((n) =>
+            n.id === noteId
+              ? {
+                  ...n,
+                  transcript: (n.transcript || []).map((seg) => {
+                    const next = updated.find((u) => u.id === seg.id);
+                    return next ? { ...seg, text: next.text } : seg;
+                  }),
+                  updatedAt: Date.now(),
+                }
+              : n
+          ),
+        }));
+      }
+      return {
+        ok: true,
+        updatedCount: Number(data.updatedCount ?? updated.length),
+        skipped: Array.isArray(data.skipped) ? data.skipped : [],
+      };
+    } catch {
+      return {
+        ok: false,
+        updatedCount: 0,
+        skipped: [],
+        error: 'Network error while applying transcript corrections.',
+      };
+    }
+  },
 
   deleteNote: async (id) => {
     const timer = pendingTimers.get(id);
@@ -1094,6 +1165,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ linkedNoteId: noteId }),
     }).catch(() => {});
+  },
+
+  updateCalendarEvent: async (eventId, patch) => {
+    try {
+      const res = await fetch(`/api/calendar/${eventId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = (await res.json().catch(() => ({}))) as { event?: CalendarEvent; error?: string };
+      if (!res.ok || !data.event) {
+        return { ok: false, error: data.error || 'Could not update event.' };
+      }
+      const updated = data.event;
+      set((s) => ({
+        calendarEvents: s.calendarEvents
+          .map((ev) => (ev.id === eventId ? updated : ev))
+          .sort((a, b) => a.startTime - b.startTime),
+      }));
+      return { ok: true, event: updated };
+    } catch {
+      return { ok: false, error: 'Network error while updating event.' };
+    }
   },
 
   deleteCalendarEvent: async (eventId) => {

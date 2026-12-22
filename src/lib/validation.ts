@@ -139,6 +139,26 @@ export const transcriptSegmentPatchSchema = z
     }
   });
 
+/** Batch approval payload: apply only the user-approved transcript corrections. */
+export const transcriptCorrectionsApplySchema = z.object({
+  corrections: z
+    .array(
+      z.object({
+        segmentId: uuidSchema,
+        /** The text the user saw and approved; guards against concurrent edits. */
+        original: z.string().trim().min(1).max(20_000),
+        corrected: z.string().trim().min(1).max(20_000),
+      })
+    )
+    .min(1)
+    .max(1000),
+});
+
+/** Request body for AI transcript correction suggestions (never writes). */
+export const aiTranscriptCorrectSchema = z.object({
+  noteId: uuidSchema,
+});
+
 // ---------- Proposals / recipes ----------
 
 export const proposalUpdateSchema = z.object({
@@ -156,6 +176,7 @@ export const aiConfigSchema = z.object({
   provider: providerSchema.optional(),
   endpointUrl: z.string().trim().max(2000).optional(),
   model: z.string().trim().max(200).optional(),
+  modelDisplayName: z.string().trim().max(120).optional(),
   apiKey: z.string().max(4000).optional(),
   apiKeys: z.array(z.string().max(4000)).max(20).optional(),
   temperature: z.number().finite().min(0).max(2).optional(),
@@ -170,6 +191,8 @@ export const aiConfigSchema = z.object({
 export const transcriptionConfigSchema = z.object({
   geminiApiKey: z.string().max(4000).optional(),
   clearGeminiApiKey: z.boolean().optional(),
+  geminiApiKeys: z.array(z.string().max(4000)).max(20).optional(),
+  clearGeminiApiKeys: z.boolean().optional(),
   geminiModel: z.string().trim().max(100).optional(),
   vocabulary: z.string().max(20_000).optional(),
 });
@@ -198,6 +221,10 @@ export const aiChatSchema = z.object({
   noteId: uuidSchema.nullable().optional(),
   stream: z.boolean().optional(),
   history: z.array(chatTurnSchema).max(50).optional(),
+  /** Agentic tool use (default true). Set false for plain single-shot answers. */
+  agentic: z.boolean().optional(),
+  /** Optional allowlist/denylist of tool names for this request. */
+  disabledTools: z.array(z.string().trim().max(64)).max(40).optional(),
   // Deprecated: accepted for backward compatibility but ignored server-side.
   scopeNotes: z.array(z.unknown()).max(100).optional(),
   aiConfig: z.unknown().optional(),
