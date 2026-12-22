@@ -10,6 +10,7 @@ const REAL_CONFIG: AiConfig = {
   provider: 'custom',
   endpointUrl: 'https://api.example.com/v1/chat/completions',
   model: 'gpt-4o-mini',
+  modelDisplayName: 'GPT-4o mini (fast)',
   apiKey: 'sk-supersecret-1234',
   apiKeys: ['sk-backup-0001', 'sk-backup-0002'],
   temperature: 0.5,
@@ -28,6 +29,7 @@ describe('maskAiConfig', () => {
     expect(masked.hasApiKey).toBe(true);
     expect(masked.apiKeyHint).toBe('…1234');
     expect(masked.backupKeyCount).toBe(2);
+    expect(masked.modelDisplayName).toBe('GPT-4o mini (fast)');
     expect(masked.activeProfileId).toBe(REAL_CONFIG.activeProfileId);
     expect(JSON.stringify(masked)).not.toContain('sk-supersecret');
     expect(JSON.stringify(masked)).not.toContain('api.example.com');
@@ -89,6 +91,7 @@ describe('mergeAiConfigSecrets', () => {
     expect(merged.apiKeys).toEqual(REAL_CONFIG.apiKeys);
     expect(merged.endpointUrl).toBe(REAL_CONFIG.endpointUrl);
     expect(merged.model).toBe(REAL_CONFIG.model);
+    expect(merged.modelDisplayName).toBe(REAL_CONFIG.modelDisplayName);
     expect(merged.temperature).toBe(REAL_CONFIG.temperature);
     expect(merged.tone).toBe(REAL_CONFIG.tone);
     expect(merged.systemPrompt).toBe(REAL_CONFIG.systemPrompt);
@@ -143,6 +146,23 @@ describe('mergeAiConfigSecrets', () => {
     expect(merged.activeProfileId).toBeNull();
     expect(merged.apiKey).toBe(REAL_CONFIG.apiKey);
     expect(merged.apiKeys).toEqual(REAL_CONFIG.apiKeys);
+  });
+
+  it('sets, clears, and truncates the model display name', () => {
+    const renamed = mergeAiConfigSecrets(
+      { modelDisplayName: '  DeepSeek Flash  ' },
+      REAL_CONFIG
+    );
+    expect(renamed.modelDisplayName).toBe('DeepSeek Flash');
+
+    const cleared = mergeAiConfigSecrets({ modelDisplayName: '   ' }, REAL_CONFIG);
+    expect(cleared.modelDisplayName).toBe('');
+
+    const long = mergeAiConfigSecrets(
+      { modelDisplayName: 'x'.repeat(200) },
+      REAL_CONFIG
+    );
+    expect(long.modelDisplayName).toHaveLength(120);
   });
 
   it('falls back to EMPTY_AI_CONFIG defaults when used as existing', () => {

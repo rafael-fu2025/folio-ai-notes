@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  aiTranscriptCorrectSchema,
   loginSchema,
   notePatchSchema,
   registerSchema,
   transcriptBodySchema,
+  transcriptCorrectionsApplySchema,
   transformModeSchema,
 } from '@/lib/validation';
 
@@ -37,5 +39,39 @@ describe('validation schemas', () => {
   it('rejects unknown transform modes', () => {
     expect(transformModeSchema.safeParse('translate').success).toBe(true);
     expect(transformModeSchema.safeParse('drop table').success).toBe(false);
+  });
+
+  it('validates transcript correction apply payloads', () => {
+    const id = '00000000-0000-0000-0000-000000000002';
+    expect(
+      transcriptCorrectionsApplySchema.safeParse({
+        corrections: [{ segmentId: id, original: 'coober net ease', corrected: 'Kubernetes' }],
+      }).success
+    ).toBe(true);
+    // Empty batches are rejected.
+    expect(transcriptCorrectionsApplySchema.safeParse({ corrections: [] }).success).toBe(false);
+    // Segment ids must be UUIDs and text must be non-empty.
+    expect(
+      transcriptCorrectionsApplySchema.safeParse({
+        corrections: [{ segmentId: 'abc', original: 'a', corrected: 'b' }],
+      }).success
+    ).toBe(false);
+    expect(
+      transcriptCorrectionsApplySchema.safeParse({
+        corrections: [{ segmentId: id, original: 'a', corrected: '   ' }],
+      }).success
+    ).toBe(false);
+    expect(
+      transcriptCorrectionsApplySchema.safeParse({
+        corrections: [{ segmentId: id, original: 'a', corrected: 'b', extra: true }],
+      }).success
+    ).toBe(true);
+  });
+
+  it('validates transcript correction suggestion requests', () => {
+    const id = '00000000-0000-0000-0000-000000000002';
+    expect(aiTranscriptCorrectSchema.safeParse({ noteId: id }).success).toBe(true);
+    expect(aiTranscriptCorrectSchema.safeParse({ noteId: 'not-a-uuid' }).success).toBe(false);
+    expect(aiTranscriptCorrectSchema.safeParse({}).success).toBe(false);
   });
 });

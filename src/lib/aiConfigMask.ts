@@ -26,6 +26,7 @@ export function maskAiConfig(config: AiConfig, opts: { includeEndpointUrl?: bool
     provider: config.provider,
     endpointUrl: opts.includeEndpointUrl ? config.endpointUrl : '',
     model: config.model,
+    modelDisplayName: config.modelDisplayName || '',
     apiKey: '',
     apiKeys: [],
     temperature: config.temperature,
@@ -46,6 +47,7 @@ export function maskAiProviderProfile(
   const apiKeys = profile.apiKeys || [];
   return {
     ...profile,
+    modelDisplayName: profile.modelDisplayName || '',
     endpointUrl: opts.includeEndpointUrl ? profile.endpointUrl : '',
     apiKey: '',
     apiKeys: [],
@@ -76,6 +78,10 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
       : existing.endpointUrl;
   const model =
     typeof input.model === 'string' && input.model.trim() ? input.model.trim() : existing.model;
+  const modelDisplayName =
+    typeof input.modelDisplayName === 'string'
+      ? input.modelDisplayName.trim().slice(0, 120)
+      : existing.modelDisplayName || '';
 
   let apiKey = existing.apiKey || '';
   if (input.clearApiKey) {
@@ -111,6 +117,7 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
     provider,
     endpointUrl,
     model,
+    modelDisplayName,
     apiKey,
     apiKeys,
     temperature,

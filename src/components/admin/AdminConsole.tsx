@@ -132,6 +132,7 @@ function toMaskedDraft(config: AiConfig): AiConfig {
     provider: config.provider === 'custom' ? 'custom' : 'local',
     endpointUrl,
     model: config.model || '',
+    modelDisplayName: config.modelDisplayName || '',
     apiKey: '',
     apiKeys: [],
     temperature,
@@ -156,6 +157,7 @@ function profileToDraft(profile: AiProviderProfile, activeProfileId: string | nu
     provider: profile.provider === 'custom' ? 'custom' : 'local',
     endpointUrl: profile.endpointUrl || '',
     model: profile.model || '',
+    modelDisplayName: profile.modelDisplayName || '',
     apiKey: '',
     apiKeys: [],
     temperature: profile.temperature,
@@ -187,6 +189,7 @@ function buildAiConfigPayload(
     provider: config.provider,
     endpointUrl: config.endpointUrl.trim(),
     model: config.model.trim(),
+    modelDisplayName: (config.modelDisplayName || '').trim(),
     temperature: config.temperature,
     tone: config.tone,
     systemPrompt: config.systemPrompt,
@@ -249,20 +252,27 @@ export function AdminConsole() {
   // Global transcription settings (Gemini Live)
   const [trDraft, setTrDraft] = useState<{
     geminiApiKey: string;
+    geminiApiKeys: string[];
     geminiModel: string;
     vocabulary: string;
     hasGeminiApiKey: boolean;
     geminiApiKeyHint: string | null;
+    backupKeyCount: number;
+    keyCount: number;
     configured: boolean;
   }>({
     geminiApiKey: '',
+    geminiApiKeys: [],
     geminiModel: 'gemini-transcribe-live-1',
     vocabulary: '',
     hasGeminiApiKey: false,
     geminiApiKeyHint: null,
+    backupKeyCount: 0,
+    keyCount: 0,
     configured: false,
   });
   const [clearGeminiKey, setClearGeminiKey] = useState(false);
+  const [clearGeminiBackupKeys, setClearGeminiBackupKeys] = useState(false);
   const [savingTranscription, setSavingTranscription] = useState(false);
 
   // User provisioning state
@@ -318,6 +328,8 @@ export function AdminConsole() {
           configured?: boolean;
           hasGeminiApiKey?: boolean;
           geminiApiKeyHint?: string | null;
+          backupKeyCount?: number;
+          keyCount?: number;
           geminiModel?: string;
           vocabulary?: string;
         };
@@ -361,13 +373,17 @@ export function AdminConsole() {
       const tr = data.transcription;
       setTrDraft({
         geminiApiKey: '',
+        geminiApiKeys: [],
         geminiModel: tr?.geminiModel || 'gemini-transcribe-live-1',
         vocabulary: tr?.vocabulary || '',
         hasGeminiApiKey: Boolean(tr?.hasGeminiApiKey),
         geminiApiKeyHint: tr?.geminiApiKeyHint ?? null,
+        backupKeyCount: typeof tr?.backupKeyCount === 'number' ? tr.backupKeyCount : 0,
+        keyCount: typeof tr?.keyCount === 'number' ? tr.keyCount : 0,
         configured: Boolean(tr?.configured),
       });
       setClearGeminiKey(false);
+      setClearGeminiBackupKeys(false);
     } catch {
       setLoadError('Network error while loading admin dashboard.');
     } finally {
@@ -389,6 +405,12 @@ export function AdminConsole() {
       } else if (clearGeminiKey) {
         payload.clearGeminiApiKey = true;
       }
+      const typedBackups = trDraft.geminiApiKeys.map((k) => k.trim()).filter(Boolean);
+      if (typedBackups.length > 0) {
+        payload.geminiApiKeys = typedBackups;
+      } else if (clearGeminiBackupKeys) {
+        payload.clearGeminiApiKeys = true;
+      }
       const res = await fetch('/api/admin/transcription', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -402,6 +424,8 @@ export function AdminConsole() {
           configured?: boolean;
           hasGeminiApiKey?: boolean;
           geminiApiKeyHint?: string | null;
+          backupKeyCount?: number;
+          keyCount?: number;
           geminiModel?: string;
           vocabulary?: string;
         };
@@ -412,13 +436,17 @@ export function AdminConsole() {
         const tr = data.transcription;
         setTrDraft({
           geminiApiKey: '',
+          geminiApiKeys: [],
           geminiModel: tr.geminiModel || 'gemini-transcribe-live-1',
           vocabulary: tr.vocabulary || '',
           hasGeminiApiKey: Boolean(tr.hasGeminiApiKey),
           geminiApiKeyHint: tr.geminiApiKeyHint ?? null,
+          backupKeyCount: typeof tr.backupKeyCount === 'number' ? tr.backupKeyCount : 0,
+          keyCount: typeof tr.keyCount === 'number' ? tr.keyCount : 0,
           configured: Boolean(tr.configured),
         });
         setClearGeminiKey(false);
+        setClearGeminiBackupKeys(false);
         showToast('Transcription settings saved.');
       } else {
         showToast(extractError(data, 'Failed to save transcription settings.'));
@@ -491,6 +519,7 @@ export function AdminConsole() {
         provider: 'custom',
         endpointUrl: 'https://api.openai.com/v1/chat/completions',
         model: 'gpt-4o-mini',
+        modelDisplayName: '',
       }));
     } else if (preset === 'openrouter') {
       setClearPrimaryKey(false);
@@ -499,6 +528,7 @@ export function AdminConsole() {
         provider: 'custom',
         endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
         model: 'anthropic/claude-3.5-sonnet',
+        modelDisplayName: '',
       }));
     } else {
       const hadStoredOrTypedKey = Boolean(draft.hasApiKey || draft.apiKey?.trim());
@@ -510,6 +540,7 @@ export function AdminConsole() {
             ? 'http://localhost:11434/v1/chat/completions'
             : 'http://localhost:1234/v1/chat/completions',
         model: preset === 'ollama' ? 'llama3.2' : 'local-model',
+        modelDisplayName: '',
         apiKey: '',
       }));
       // Local presets clear the primary key field; mark the stored key for removal
@@ -1142,6 +1173,19 @@ export function AdminConsole() {
   // Masked draft key metadata
   const storedBackupCount = draft.backupKeyCount ?? 0;
   const newBackupKeys = (draft.apiKeys || []).filter((k) => k.trim().length > 0).length;
+  const trKeyCount = trDraft.keyCount || (trDraft.hasGeminiApiKey ? 1 : 0);
+  const trTypedBackupCount = trDraft.geminiApiKeys.filter((k) => k.trim().length > 0).length;
+  const trTranscriptionStatus = trDraft.hasGeminiApiKey
+    ? `${trKeyCount} key${trKeyCount === 1 ? '' : 's'} configured${
+        trDraft.geminiApiKeyHint
+          ? ` (primary ${trDraft.geminiApiKeyHint}${
+              trDraft.backupKeyCount > 0
+                ? ` + ${trDraft.backupKeyCount} backup${trDraft.backupKeyCount === 1 ? '' : 's'}`
+                : ''
+            })`
+          : ''
+      }.`
+    : 'Gemini Live engine is disabled until a key is saved.';
   const primaryKeyPlaceholder = draft.hasApiKey
     ? `Stored key${draft.apiKeyHint ? ` (${draft.apiKeyHint})` : ''} — leave blank to keep`
     : 'Enter API key';
@@ -1365,10 +1409,19 @@ export function AdminConsole() {
                     <Cpu className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
                   </div>
                   <div className="text-sm font-semibold truncate" title={savedAi.model}>
-                    {savedAi.endpointUrl ? savedAi.model || 'Configured' : 'Not configured'}
+                    {savedAi.endpointUrl
+                      ? savedAi.modelDisplayName || savedAi.model || 'Configured'
+                      : 'Not configured'}
                   </div>
-                  <div className="text-[11px] text-ink-500 dark:text-ink-400">
-                    {savedAi.provider === 'custom' ? 'Custom HTTPS' : 'Local Endpoint'}
+                  <div className="text-[11px] text-ink-500 dark:text-ink-400 truncate">
+                    {savedAi.modelDisplayName && savedAi.model ? (
+                      <>
+                        <span className="font-mono">{savedAi.model}</span> ·{' '}
+                        {savedAi.provider === 'custom' ? 'Custom HTTPS' : 'Local Endpoint'}
+                      </>
+                    ) : (
+                      <>{savedAi.provider === 'custom' ? 'Custom HTTPS' : 'Local Endpoint'}</>
+                    )}
                   </div>
                 </div>
 
@@ -1428,7 +1481,11 @@ export function AdminConsole() {
                     </div>
                     <div className="truncate">
                       <span className="text-ink-500 dark:text-ink-400">Model: </span>
-                      <span>{savedAi.model || 'Not set'}</span>
+                      <span>
+                        {savedAi.modelDisplayName
+                          ? `${savedAi.modelDisplayName}${savedAi.model ? ` (${savedAi.model})` : ''}`
+                          : savedAi.model || 'Not set'}
+                      </span>
                     </div>
                     <div className="truncate">
                       <span className="text-ink-500 dark:text-ink-400">Keys: </span>
@@ -1580,7 +1637,10 @@ export function AdminConsole() {
                               )}
                             </div>
                             <div className="mt-0.5 text-[10px] font-mono text-ink-500 dark:text-ink-400 truncate">
-                              {prof.model || 'No model'} · {hostLabel || 'No URL'}
+                              {prof.modelDisplayName
+                                ? `${prof.modelDisplayName}${prof.model ? ` (${prof.model})` : ''}`
+                                : prof.model || 'No model'}{' '}
+                              · {hostLabel || 'No URL'}
                               {totalKeys > 0 ? ` · ${totalKeys} key${totalKeys === 1 ? '' : 's'}` : ''}
                             </div>
                           </div>
@@ -1831,6 +1891,34 @@ export function AdminConsole() {
                           {modelsNotice.msg}
                         </p>
                       )}
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label htmlFor="admin-model-display-name" className="font-semibold">
+                          Model Display Name{' '}
+                          <span className="font-normal text-ink-500 dark:text-ink-400">(optional)</span>
+                        </label>
+                      </div>
+                      <input
+                        id="admin-model-display-name"
+                        type="text"
+                        value={draft.modelDisplayName || ''}
+                        onChange={(e) =>
+                          setDraft((prev) => ({ ...prev, modelDisplayName: e.target.value }))
+                        }
+                        placeholder="e.g. DeepSeek Flash"
+                        maxLength={120}
+                        aria-describedby="admin-model-display-name-help"
+                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-xs focus:outline-none focus:border-accent-600"
+                      />
+                      <p
+                        id="admin-model-display-name-help"
+                        className="mt-1 text-[11px] text-ink-500 dark:text-ink-400"
+                      >
+                        Friendly label shown to users in the workspace and chat instead of the model id.
+                        Leave blank to show the model id.
+                      </p>
                     </div>
 
                     <div>
@@ -2376,10 +2464,11 @@ export function AdminConsole() {
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">Transcription</h1>
                 <p className="text-xs text-ink-500 dark:text-ink-400">
-                  Configure the optional Gemini Live transcription engine (<code className="font-mono">gemini-transcribe-live-1</code>).
-                  Users can still choose the built-in Instant (browser) or Local Whisper engines; adding a Gemini API key enables the
-                  streaming cloud engine for every account. Keys are encrypted at rest and never sent to browsers — the server mints
-                  short-lived tokens per session.
+                  Configure the Gemini Live transcription engine (<code className="font-mono">gemini-transcribe-live-1</code>),
+                  which powers both live note transcription and chat voice input for every account. It detects the spoken language
+                  automatically. Add optional backup keys and Folio tries them in order automatically when a key is rate-limited, out of
+                  quota, or rejected. The transcription model is configured here only and is not shown in the workspace UI. Keys are
+                  encrypted at rest and never sent to browsers — the server mints short-lived tokens per session.
                 </p>
               </div>
 
@@ -2435,6 +2524,69 @@ export function AdminConsole() {
                   </div>
                 </div>
 
+                <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="admin-gemini-backup-keys" className="font-semibold">
+                      Backup API Keys <span className="font-normal text-ink-500">(optional)</span>
+                    </label>
+                    {trDraft.backupKeyCount > 0 && (
+                      <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20">
+                        {trDraft.backupKeyCount} stored
+                      </span>
+                    )}
+                  </div>
+                  <textarea
+                    id="admin-gemini-backup-keys"
+                    rows={2}
+                    value={trDraft.geminiApiKeys.join('\n')}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setTrDraft((prev) => ({ ...prev, geminiApiKeys: value.split('\n') }));
+                      if (value.trim()) setClearGeminiBackupKeys(false);
+                    }}
+                    placeholder="One key per line (AIza...); blank keeps stored backups"
+                    aria-describedby="admin-gemini-backup-keys-help"
+                    className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                  />
+                  <div id="admin-gemini-backup-keys-help" className="mt-1.5 space-y-1">
+                    {trDraft.backupKeyCount > 0 && (
+                      <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                        {trDraft.backupKeyCount} backup key{trDraft.backupKeyCount === 1 ? '' : 's'} stored — leave blank to keep.
+                      </p>
+                    )}
+                    {trDraft.backupKeyCount > 0 && trTypedBackupCount === 0 && (
+                      <label
+                        htmlFor="admin-clear-gemini-backup-keys"
+                        className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
+                      >
+                        <input
+                          id="admin-clear-gemini-backup-keys"
+                          type="checkbox"
+                          checked={clearGeminiBackupKeys}
+                          onChange={(e) => setClearGeminiBackupKeys(e.target.checked)}
+                          className="accent-[#2F5D50]"
+                        />
+                        <span>Clear stored backup keys</span>
+                      </label>
+                    )}
+                    {clearGeminiBackupKeys && trTypedBackupCount === 0 && trDraft.backupKeyCount > 0 && (
+                      <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
+                        All {trDraft.backupKeyCount} stored backup key
+                        {trDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.
+                      </p>
+                    )}
+                    {trTypedBackupCount > 0 && (
+                      <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                        {trTypedBackupCount} new backup key{trTypedBackupCount === 1 ? '' : 's'} will replace the stored backup
+                        keys when you save.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                      Tried in order after the primary key when it is rate-limited, rejected, or out of quota. Up to 20 keys.
+                    </p>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="admin-gemini-model" className="block font-semibold mb-1">
@@ -2472,9 +2624,7 @@ export function AdminConsole() {
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-paper-200 dark:border-ink-800">
                   <span className="text-[11px] text-ink-500 dark:text-ink-400">
-                    {trDraft.hasGeminiApiKey
-                      ? `Gemini Live engine is available to all accounts${trDraft.geminiApiKeyHint ? ` (key ${trDraft.geminiApiKeyHint})` : ''}.`
-                      : 'Gemini Live engine is disabled until a key is saved.'}
+                    {trTranscriptionStatus}
                   </span>
                   <button
                     type="submit"

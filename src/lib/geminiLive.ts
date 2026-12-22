@@ -106,6 +106,7 @@ export function buildGeminiAudioMessage(pcm16kFloat: Float32Array): Record<strin
 export interface GeminiServerEvent {
   setupComplete?: Record<string, unknown>;
   goAway?: { timeLeft?: string };
+  voiceActivity?: { type?: string; audioOffset?: string };
   serverContent?: {
     inputTranscription?: { text?: string };
     interimInputTranscription?: { text?: string };
@@ -146,11 +147,19 @@ export interface ParsedGeminiMessage {
     | 'interim_transcript'
     | 'final_transcript'
     | 'turn_complete'
+    | 'activity_start'
+    | 'activity_end'
     | 'go_away'
     | 'error'
     | 'other';
   text?: string;
   error?: string;
+  /**
+   * For `final_transcript` frames that also carried end-of-turn markers
+   * (Gemini sends `inputTranscription` and `generationComplete` as separate
+   * frames, but they can be coalesced into one WebSocket message).
+   */
+  endOfTurn?: boolean;
 }
 
 /**
@@ -159,7 +168,8 @@ export interface ParsedGeminiMessage {
  * Protocol observed on gemini-transcribe-live-1:
  * - serverContent.interimInputTranscription.text — live partial hypothesis
  * - serverContent.inputTranscription.text — finalized segment text
- * - serverContent.generationComplete (or turnComplete) — end of turn
+ * - serverContent.generationComplete / turnComplete — end of generation
+ * - voiceActivity.type = ACTIVITY_START | ACTIVITY_END — pause boundaries
  */
 export function parseGeminiServerMessage(raw: unknown): ParsedGeminiMessage {
   let msg: GeminiServerEvent | null = null;
@@ -176,17 +186,27 @@ export function parseGeminiServerMessage(raw: unknown): ParsedGeminiMessage {
 
   if (msg.setupComplete) return { kind: 'setup_complete' };
   if (msg.goAway) return { kind: 'go_away' };
-  if (msg.serverContent?.turnComplete || msg.serverContent?.generationComplete) {
-    return { kind: 'turn_complete' };
-  }
+
   const interim = msg.serverContent?.interimInputTranscription?.text;
   if (typeof interim === 'string' && interim.length > 0) {
-    return { kind: 'interim_transcript', text: interim };
+    const endOfTurn = Boolean(
+      msg.serverContent?.turnComplete || msg.serverContent?.generationComplete
+    );
+    return { kind: 'interim_transcript', text: interim, ...(endOfTurn ? { endOfTurn } : {}) };
   }
   const finalText = msg.serverContent?.inputTranscription?.text;
   if (typeof finalText === 'string' && finalText.length > 0) {
-    return { kind: 'final_transcript', text: finalText };
+    const endOfTurn = Boolean(
+      msg.serverContent?.turnComplete || msg.serverContent?.generationComplete
+    );
+    return { kind: 'final_transcript', text: finalText, ...(endOfTurn ? { endOfTurn } : {}) };
   }
+  if (msg.serverContent?.turnComplete || msg.serverContent?.generationComplete) {
+    return { kind: 'turn_complete' };
+  }
+  const activity = msg.voiceActivity?.type;
+  if (activity === 'ACTIVITY_START') return { kind: 'activity_start' };
+  if (activity === 'ACTIVITY_END') return { kind: 'activity_end' };
   const err = (msg as { error?: { message?: string } }).error;
   if (err) {
     return { kind: 'error', error: typeof err.message === 'string' ? err.message : 'Gemini Live error' };
@@ -204,6 +224,33 @@ export function mergeTranscriptFragment(current: string, incoming: string): stri
   if (incoming.startsWith(current)) return incoming;
   if (current.endsWith(incoming)) return current;
   return `${current}${incoming}`;
+}
+
+/**
+ * Decide whether a failed Gemini auth_tokens request should fail over to the
+ * next configured API key.
+ *
+ * Rate limits (429), auth failures (401/403), server errors (5xx), missing
+ * model/permission (404) and 400 responses that mention an API key, invalid
+ * argument, permission, quota or resource exhaustion are worth retrying with
+ * another key/project. Other 4xx responses are request errors and will fail
+ * the same way for every key.
+ */
+export function isGeminiAuthFailoverError(status: number, upstreamMessage?: string | null): boolean {
+  if (status === 429 || status === 401 || status === 403 || status === 404) return true;
+  if (status >= 500) return true;
+  if (status === 400) {
+    const msg = (upstreamMessage || '').toLowerCase();
+    return (
+      msg.includes('api key') ||
+      msg.includes('api_key') ||
+      msg.includes('invalid') ||
+      msg.includes('permission') ||
+      msg.includes('quota') ||
+      msg.includes('resource_exhausted')
+    );
+  }
+  return false;
 }
 
 export interface EphemeralTokenRequest {

@@ -21,6 +21,8 @@ export interface ChatTurn {
 export interface RequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Override the default 2048-token completion budget (e.g. for long transcripts). */
+  maxTokens?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 45_000;
@@ -470,7 +472,7 @@ export async function requestOpenAICompatible(
   const payload = JSON.stringify({
     model: config.model?.trim() || 'llama3.2',
     temperature: Number.isFinite(config.temperature) ? config.temperature : 0.3,
-    max_tokens: MAX_OUTPUT_TOKENS,
+    max_tokens: opts.maxTokens ?? MAX_OUTPUT_TOKENS,
     messages: buildMessages(
       config,
       userPrompt,
@@ -692,7 +694,7 @@ export async function openOpenAICompatibleStream(
   const payload = JSON.stringify({
     model: config.model?.trim() || 'llama3.2',
     temperature: Number.isFinite(config.temperature) ? config.temperature : 0.3,
-    max_tokens: MAX_OUTPUT_TOKENS,
+    max_tokens: opts.maxTokens ?? MAX_OUTPUT_TOKENS,
     stream: true,
     messages: buildMessages(
       config,

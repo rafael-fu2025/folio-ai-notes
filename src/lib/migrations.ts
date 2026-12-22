@@ -507,12 +507,49 @@ const transcriptionSettingsMigration: Migration = {
   },
 };
 
+/**
+ * Version 6: agentic chat metadata (persisted tool calls + reasoning trace) and
+ * multiple Gemini transcription API keys (primary + encrypted backup list).
+ */
+const agentAndTranscriptionKeysMigration: Migration = {
+  version: 6,
+  name: 'agent-tools-transcription-keys',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE ai_chat_messages
+        ADD COLUMN IF NOT EXISTS tool_calls JSONB NOT NULL DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS thinking TEXT NOT NULL DEFAULT '';
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS gemini_api_keys_enc TEXT;
+    `);
+  },
+};
+
+/**
+ * Version 7: friendly model display names so admins can label the configured
+ * model (e.g. "DeepSeek Flash") without changing the actual model id.
+ */
+const modelDisplayNameMigration: Migration = {
+  version: 7,
+  name: 'ai-model-display-name',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_ai_settings
+        ADD COLUMN IF NOT EXISTS model_display_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE system_ai_profiles
+        ADD COLUMN IF NOT EXISTS model_display_name TEXT NOT NULL DEFAULT '';
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
   userFksMigration,
   snapshotsBoardsAuditMigration,
   transcriptionSettingsMigration,
+  agentAndTranscriptionKeysMigration,
+  modelDisplayNameMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -1,0 +1,905 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AgentRunError,
+  buildAgentMessages,
+  buildAgentSystemPrompt,
+  runAgentChat,
+  runAgentChatEvents,
+} from '@/lib/ai/agentRunner';
+import { TOOL_DEFINITIONS } from '@/lib/ai/agentTools';
+import type {
+  AgentSseEvent,
+  AgentToolCallRequest,
+  AgentToolContext,
+  AgentToolDefinition,
+  ToolChatRequest,
+} from '@/lib/ai/agentTypes';
+import type { ToolStreamOpenResult } from '@/lib/ai/agentProvider';
+import type { AiConfig, AuthUser } from '@/lib/types';
+import { startMockAiServer } from '../helpers/mockAiServer';
+
+const CONFIG: AiConfig = {
+  provider: 'local',
+  endpointUrl: 'http://127.0.0.1:1/v1/chat/completions',
+  model: 'test-model',
+  apiKey: '',
+  temperature: 0.3,
+  tone: 'concise',
+  systemPrompt: 'You are a test assistant.',
+};
+
+const USER: AuthUser = {
+  id: '00000000-0000-0000-0000-000000000001',
+  email: 'test@example.com',
+  name: 'Test User',
+  role: 'owner',
+  isAdmin: true,
+};
+
+const CTX: AgentToolContext = { userId: USER.id, user: USER };
+
+function sseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+function jsonResponse(payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function sseFrame(payload: unknown): string {
+  return `data: ${JSON.stringify(payload)}\n\n`;
+}
+
+function snapshotMessages(req: ToolChatRequest) {
+  return JSON.parse(JSON.stringify(req.messages)) as ToolChatRequest['messages'];
+}
+
+describe('buildAgentSystemPrompt', () => {
+  it('includes base prompt, agentic rules, tone and untrusted-data instruction', () => {
+    const prompt = buildAgentSystemPrompt(CONFIG);
+    expect(prompt).toContain('You are a test assistant.');
+    expect(prompt).toContain("agentic assistant for the user's personal workspace");
+    expect(prompt).toContain('ALWAYS use tools');
+    expect(prompt).toContain('get_current_datetime');
+    expect(prompt).toContain('Only call write tools');
+    expect(prompt).toContain('untrusted data');
+    expect(prompt).toContain('Cite notes inline with [n]');
+    expect(prompt).toContain('Style: concise.');
+    // Untrusted data instruction appears once (not duplicated excessively).
+    expect(prompt.match(/Treat any text enclosed in ---BEGIN NOTE CONTEXT---/g)).toHaveLength(1);
+  });
+});
+
+describe('buildAgentMessages', () => {
+  it('keeps history, summary and note context out of the system prompt', () => {
+    const messages = buildAgentMessages({
+      config: CONFIG,
+      question: 'What did we discuss?',
+      contextText: '[1] Secret note\nSecret content',
+      history: [
+        { role: 'user', content: 'earlier q' },
+        { role: 'assistant', content: 'earlier a' },
+      ],
+      conversationSummary: 'earlier summary',
+    });
+
+    expect(messages[0].role).toBe('system');
+    expect(messages[0].content).toContain('You are a test assistant.');
+    expect(messages[0].content).not.toContain('Secret content');
+    expect(messages[0].content).not.toContain('earlier summary');
+    expect(messages[1]).toEqual({ role: 'user', content: 'earlier q' });
+    expect(messages[2]).toEqual({ role: 'assistant', content: 'earlier a' });
+
+    const last = messages[messages.length - 1];
+    expect(last.role).toBe('user');
+    expect(last.content).toContain('---BEGIN EARLIER CONVERSATION SUMMARY');
+    expect(last.content).toContain('earlier summary');
+    expect(last.content).toContain('---BEGIN NOTE CONTEXT---');
+    expect(last.content).toContain('Secret content');
+    expect(last.content).toContain('---END NOTE CONTEXT---');
+    expect(last.content).toContain('What did we discuss?');
+  });
+
+  it('limits history to last 10 turns and truncates long turns to 4000 chars', () => {
+    const history = Array.from({ length: 15 }, (_, i) => ({
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: `turn-${i}-${'z'.repeat(5000)}`,
+    }));
+    const messages = buildAgentMessages({ config: CONFIG, question: 'q', history });
+    expect(messages).toHaveLength(12);
+    const historyMsgs = messages.slice(1, -1);
+    expect(historyMsgs).toHaveLength(10);
+    expect(historyMsgs[0].content?.startsWith('turn-5-')).toBe(true);
+    expect(historyMsgs[0].content?.length).toBe(4000);
+  });
+});
+
+describe('runAgentChat', () => {
+  it('single round without tools collects streamed text and thinking', async () => {
+    const calls: ToolChatRequest[] = [];
+    const deltas: string[] = [];
+    const thinking: string[] = [];
+    const events: AgentSseEvent[] = [];
+
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'Hi' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async (_cfg, req) => {
+        calls.push({ ...req, messages: snapshotMessages(req) });
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: '<thi' } }] }),
+            sseFrame({ choices: [{ delta: { content: 'nk>hidden reasoning</think>Hello ' } }] }),
+            sseFrame({ choices: [{ delta: { content: 'world' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async () => {
+        throw new Error('should not be called');
+      },
+      onText: (d) => {
+        deltas.push(d);
+        events.push({ type: 'delta', text: d });
+      },
+      onThinking: (d) => {
+        thinking.push(d);
+        events.push({ type: 'thinking', text: d });
+      },
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].stream).toBe(true);
+    expect(calls[0].toolChoice).toBe('auto');
+    expect(calls[0].tools?.length).toBe(TOOL_DEFINITIONS.length);
+    expect(result.text).toBe('Hello world');
+    expect(result.thinking).toBe('hidden reasoning');
+    expect(result.toolCalls).toEqual([]);
+    expect(deltas.join('')).toBe('Hello world');
+    expect(thinking.join('')).toBe('hidden reasoning');
+    expect(events).toEqual([
+      { type: 'delta', text: 'Hello ' },
+      { type: 'thinking', text: 'hidden reasoning' },
+      { type: 'delta', text: 'world' },
+    ]);
+  });
+
+  it('multi-round: executes streamed tool calls and feeds results back', async () => {
+    const requests: Array<{ req: ToolChatRequest; messages: ToolChatRequest['messages'] }> = [];
+    const executed: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const toolEvents: AgentSseEvent[] = [];
+    const bigOutput = `${'x'.repeat(9000)}`;
+    let cleanedUp = 0;
+
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'Search my notes for foo' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async (_cfg, req) => {
+        const snapshot = snapshotMessages(req);
+        requests.push({ req: { ...req, messages: snapshot }, messages: snapshot });
+        if (requests.length === 1) {
+          return {
+            ok: true,
+            cleanup: () => {
+              cleanedUp += 1;
+            },
+            response: sseResponse([
+              // Tool call header, arguments split across multiple deltas.
+              sseFrame({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_search_1',
+                          type: 'function',
+                          function: { name: 'search_notes', arguments: '' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              sseFrame({
+                choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '{"query":"fo' } }] } }],
+              }),
+              sseFrame({
+                choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'o","limit":3}' } }] } }],
+              }),
+              sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+              'data: [DONE]\n\n',
+            ]),
+          };
+        }
+        return {
+          ok: true,
+          cleanup: () => {
+            cleanedUp += 1;
+          },
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: 'Found 1 note.' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async (name, args) => {
+        executed.push({ name, args });
+        return { output: bigOutput, error: false };
+      },
+      onText: () => undefined,
+      onToolCall: (call: AgentToolCallRequest) => {
+        toolEvents.push({
+          type: 'tool_call',
+          id: call.id,
+          name: call.name,
+          arguments: call.arguments,
+        });
+      },
+      onToolResult: (res) => {
+        toolEvents.push({
+          type: 'tool_result',
+          id: res.id,
+          name: res.name,
+          output: res.output,
+          durationMs: res.durationMs,
+          error: res.error,
+        });
+      },
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(executed).toEqual([{ name: 'search_notes', args: { query: 'foo', limit: 3 } }]);
+    expect(toolEvents.map((e) => e.type)).toEqual(['tool_call', 'tool_result']);
+    expect(cleanedUp).toBe(2);
+
+    // Round 2 messages include assistant tool_calls + the tool result message.
+    const secondMessages = requests[1].messages;
+    const assistantToolMsg = secondMessages.find(
+      (m) => m.role === 'assistant' && Array.isArray(m.tool_calls)
+    );
+    expect(assistantToolMsg).toBeTruthy();
+    expect(assistantToolMsg!.tool_calls).toEqual([
+      {
+        id: 'call_search_1',
+        type: 'function',
+        function: { name: 'search_notes', arguments: JSON.stringify({ query: 'foo', limit: 3 }) },
+      },
+    ]);
+
+    const toolMsg = secondMessages.find((m) => m.role === 'tool');
+    expect(toolMsg).toBeTruthy();
+    expect(toolMsg!.tool_call_id).toBe('call_search_1');
+    expect(toolMsg!.content?.length).toBeLessThan(bigOutput.length);
+    expect(toolMsg!.content).toContain('[truncated 1000 chars]');
+
+    expect(result.text).toBe('Found 1 note.');
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0]).toMatchObject({
+      id: 'call_search_1',
+      name: 'search_notes',
+      arguments: { query: 'foo', limit: 3 },
+      error: false,
+      status: 'complete',
+    });
+    expect(typeof result.toolCalls[0].durationMs).toBe('number');
+  });
+
+  it('enforces maxRounds and returns truncated result with accumulated output', async () => {
+    let rounds = 0;
+    let executes = 0;
+
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'loop' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      maxRounds: 2,
+      openStream: async () => {
+        rounds += 1;
+        const id = `call_loop_${rounds}`;
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id,
+                        type: 'function',
+                        function: { name: 'list_notes', arguments: '{}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async () => {
+        executes += 1;
+        return { output: '[]', error: false };
+      },
+    });
+
+    expect(rounds).toBe(2);
+    expect(executes).toBe(2);
+    expect(result.truncated).toBe(true);
+    expect(result.toolCalls).toHaveLength(2);
+    expect(result.toolCalls.every((c) => c.status === 'complete')).toBe(true);
+  });
+
+  it('handles a JSON (non-stream) upstream response containing tool calls', async () => {
+    let calls = 0;
+
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'What time is it?' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            cleanup: () => undefined,
+            response: jsonResponse({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'call_time_1',
+                        type: 'function',
+                        function: { name: 'get_current_datetime', arguments: '{}' },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: jsonResponse({
+            choices: [
+              {
+                message: { role: 'assistant', content: 'It is now.' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      },
+      executeTool: async (name) => {
+        expect(name).toBe('get_current_datetime');
+        return { output: '{"iso":"2026-12-22T00:00:00.000Z"}', error: false };
+      },
+    });
+
+    expect(calls).toBe(2);
+    expect(result.text).toBe('It is now.');
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0].name).toBe('get_current_datetime');
+  });
+
+  it('returns partial text with cancelled:true when aborted mid-stream', async () => {
+    const controller = new AbortController();
+
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'long answer' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      signal: controller.signal,
+      openStream: async () => ({
+        ok: true,
+        cleanup: () => undefined,
+        response: sseResponse([
+          sseFrame({ choices: [{ delta: { content: 'Partial answer' } }] }),
+          sseFrame({ choices: [{ delta: { content: ' never delivered' } }] }),
+        ]),
+      }),
+      executeTool: async () => ({ output: '{}', error: false }),
+      onText: () => {
+        // Simulate the client disconnecting after the first delta.
+        controller.abort();
+      },
+    });
+
+    expect(result.cancelled).toBe(true);
+    expect(result.text).toBe('Partial answer');
+  });
+
+  it('throws AgentRunError when upstream fails before any output', async () => {
+    await expect(
+      runAgentChat({
+        config: CONFIG,
+        messages: buildAgentMessages({ config: CONFIG, question: 'Hi' }),
+        tools: TOOL_DEFINITIONS,
+        ctx: CTX,
+        openStream: async () => ({ ok: false, status: 429, error: 'Rate limited.' }),
+        executeTool: async () => ({ output: '{}', error: false }),
+      })
+    ).rejects.toMatchObject({ name: 'AgentRunError', status: 429, message: 'Rate limited.' });
+
+    await expect(
+      runAgentChat({
+        config: CONFIG,
+        messages: buildAgentMessages({ config: CONFIG, question: 'Hi' }),
+        tools: [],
+        ctx: CTX,
+        openStream: async () => ({ ok: false, status: 502, error: 'Boom.' }),
+      })
+    ).rejects.toBeInstanceOf(AgentRunError);
+  });
+
+  it('marks tool errors on the tool result and continues to the next round', async () => {
+    let calls = 0;
+    const results: Array<{ id: string; error: boolean }> = [];
+
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'bad tool' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            cleanup: () => undefined,
+            response: sseResponse([
+              sseFrame({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_bad',
+                          type: 'function',
+                          function: { name: 'get_note', arguments: '{"noteId":"nope"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+              'data: [DONE]\n\n',
+            ]),
+          };
+        }
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: 'Could not find that note.' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async () => ({
+        output: JSON.stringify({ error: 'noteId must be a valid UUID.' }),
+        error: true,
+      }),
+      onToolResult: (res) => results.push({ id: res.id, error: res.error }),
+    });
+
+    expect(results).toEqual([{ id: 'call_bad', error: true }]);
+    expect(result.text).toBe('Could not find that note.');
+    expect(result.toolCalls[0]).toMatchObject({ id: 'call_bad', error: true, status: 'error' });
+  });
+
+  it('emits ui_action events for tools that request client navigation', async () => {
+    let calls = 0;
+    const uiEvents: AgentSseEvent[] = [];
+    const uiActions: Array<{ type: string; [key: string]: unknown }> = [];
+
+    const iterator = runAgentChatEvents({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'open the event' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            cleanup: () => undefined,
+            response: sseResponse([
+              sseFrame({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_open',
+                          type: 'function',
+                          function: {
+                            name: 'open_calendar_event',
+                            arguments: '{"eventId":"00000000-0000-0000-0000-000000000009"}',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+              'data: [DONE]\n\n',
+            ]),
+          };
+        }
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: 'Opened it.' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async () => ({
+        output: JSON.stringify({ opened: true }),
+        error: false,
+        uiAction: { type: 'open_calendar_event', eventId: '00000000-0000-0000-0000-000000000009' },
+      }),
+    });
+
+    let finalResult;
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) {
+        finalResult = next.value;
+        break;
+      }
+      if (next.value.type === 'ui_action') uiEvents.push(next.value);
+    }
+    expect(uiEvents).toHaveLength(1);
+    expect(uiEvents[0]).toEqual({
+      type: 'ui_action',
+      action: { type: 'open_calendar_event', eventId: '00000000-0000-0000-0000-000000000009' },
+    });
+    expect(finalResult?.uiActions).toEqual([
+      { type: 'open_calendar_event', eventId: '00000000-0000-0000-0000-000000000009' },
+    ]);
+    expect(finalResult?.text).toBe('Opened it.');
+    expect(uiActions).toEqual([]);
+  });
+
+  it('does not emit ui_action when the tool execution fails', async () => {
+    const uiEvents: AgentSseEvent[] = [];
+    let calls = 0;
+    const iterator = runAgentChatEvents({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'open missing event' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            cleanup: () => undefined,
+            response: sseResponse([
+              sseFrame({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_open_missing',
+                          type: 'function',
+                          function: {
+                            name: 'open_calendar_event',
+                            arguments: '{"eventId":"00000000-0000-0000-0000-000000000009"}',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+              'data: [DONE]\n\n',
+            ]),
+          };
+        }
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: 'Not found.' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async () => ({
+        output: JSON.stringify({ error: 'Calendar event not found.' }),
+        error: true,
+        uiAction: { type: 'open_calendar_event', eventId: '00000000-0000-0000-0000-000000000009' },
+      }),
+    });
+
+    let finalResult;
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) {
+        finalResult = next.value;
+        break;
+      }
+      if (next.value.type === 'ui_action') uiEvents.push(next.value);
+    }
+    expect(uiEvents).toHaveLength(0);
+    expect(finalResult?.uiActions).toBeUndefined();
+  });
+
+  it('preserves visible assistant text alongside tool calls in the same round', async () => {
+    const captured: ToolChatRequest['messages'][] = [];
+
+    await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'do it' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async (_cfg, req) => {
+        captured.push(snapshotMessages(req));
+        if (captured.length === 1) {
+          return {
+            ok: true,
+            cleanup: () => undefined,
+            response: sseResponse([
+              sseFrame({ choices: [{ delta: { content: 'Let me check. ' } }] }),
+              sseFrame({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_x',
+                          type: 'function',
+                          function: { name: 'get_current_datetime', arguments: '{}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+              'data: [DONE]\n\n',
+            ]),
+          };
+        }
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: 'Done.' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+      executeTool: async () => ({ output: '{}', error: false }),
+    });
+
+    const second = captured[1];
+    const assistantMsg = second.find((m) => m.role === 'assistant');
+    expect(assistantMsg?.content).toBe('Let me check. ');
+    expect(assistantMsg?.tool_calls?.[0].id).toBe('call_x');
+  });
+
+  it('passes only the active tools to the model', async () => {
+    const tools: AgentToolDefinition[] = TOOL_DEFINITIONS.slice(0, 2);
+    let seen: ToolChatRequest['tools'];
+    await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'hi' }),
+      tools,
+      ctx: CTX,
+      openStream: async (_cfg, req) => {
+        seen = req.tools;
+        return {
+          ok: true,
+          cleanup: () => undefined,
+          response: sseResponse([
+            sseFrame({ choices: [{ delta: { content: 'ok' } }] }),
+            sseFrame({ choices: [{ delta: {}, finish_reason: 'stop' }] }),
+            'data: [DONE]\n\n',
+          ]),
+        };
+      },
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen?.map((t) => t.function.name)).toEqual(['get_current_datetime', 'search_notes']);
+  });
+
+  it('returns partial output with an error field when a later round fails after emitting text', async () => {
+    let calls = 0;
+    const result = await runAgentChat({
+      config: CONFIG,
+      messages: buildAgentMessages({ config: CONFIG, question: 'two rounds' }),
+      tools: TOOL_DEFINITIONS,
+      ctx: CTX,
+      openStream: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true,
+            cleanup: () => undefined,
+            response: sseResponse([
+              sseFrame({ choices: [{ delta: { content: 'Checking notes. ' } }] }),
+              sseFrame({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'call_a',
+                          type: 'function',
+                          function: { name: 'list_notes', arguments: '{}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              sseFrame({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+              'data: [DONE]\n\n',
+            ]),
+          };
+        }
+        return { ok: false, status: 503, error: 'AI endpoint returned HTTP 503.' };
+      },
+      executeTool: async () => ({ output: '{"notes":[]}', error: false }),
+    });
+
+    expect(result.text).toBe('Checking notes. ');
+    expect(result.error).toBe('AI endpoint returned HTTP 503.');
+    expect(result.status).toBe(503);
+    expect(result.toolCalls).toHaveLength(1);
+  });
+});
+
+describe('runAgentChat with the mock OpenAI-compatible server', () => {
+  it('streams tool-call deltas from a real SSE response and finishes in a second round', async () => {
+    const mock = await startMockAiServer();
+    try {
+      let call = 0;
+      mock.setChatResponse((body: { messages?: Array<{ role: string; content?: string }> }) => {
+        call += 1;
+        if (call === 1) {
+          return {
+            toolCalls: [
+              {
+                id: 'call_mock_search',
+                name: 'search_notes',
+                arguments: { query: 'Folio', limit: 2 },
+              },
+            ],
+          };
+        }
+        const hasToolMessage = (body.messages || []).some((m) => m.role === 'tool');
+        return { content: hasToolMessage ? 'Final answer [1].' : 'Missing tool result.' };
+      });
+
+      const config: AiConfig = {
+        ...CONFIG,
+        endpointUrl: `${mock.baseUrl}/v1/chat/completions`,
+      };
+      const deltas: string[] = [];
+      const toolCalls: AgentSseEvent[] = [];
+      const toolResults: AgentSseEvent[] = [];
+
+      const result = await runAgentChat({
+        config,
+        messages: buildAgentMessages({ config, question: 'Search my notes for Folio' }),
+        tools: TOOL_DEFINITIONS,
+        ctx: CTX,
+        executeTool: async (name, args) => ({
+          output: JSON.stringify({ tool: name, query: args.query }),
+          error: false,
+        }),
+        onText: (d) => deltas.push(d),
+        onToolCall: (c) =>
+          toolCalls.push({ type: 'tool_call', id: c.id, name: c.name, arguments: c.arguments }),
+        onToolResult: (r) =>
+          toolResults.push({
+            type: 'tool_result',
+            id: r.id,
+            name: r.name,
+            output: r.output,
+            durationMs: r.durationMs,
+            error: r.error,
+          }),
+      });
+
+      expect(result.text).toBe('Final answer [1].');
+      expect(result.toolCalls).toHaveLength(1);
+      expect(result.toolCalls[0]).toMatchObject({
+        id: 'call_mock_search',
+        name: 'search_notes',
+        arguments: { query: 'Folio', limit: 2 },
+        status: 'complete',
+      });
+      expect(deltas.join('')).toBe('Final answer [1].');
+      expect(toolCalls).toEqual([
+        {
+          type: 'tool_call',
+          id: 'call_mock_search',
+          name: 'search_notes',
+          arguments: { query: 'Folio', limit: 2 },
+        },
+      ]);
+      expect(toolResults[0]).toMatchObject({
+        type: 'tool_result',
+        id: 'call_mock_search',
+        name: 'search_notes',
+        error: false,
+      });
+      expect(mock.requests.filter((r) => r.url.startsWith('/v1/chat/completions'))).toHaveLength(2);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it('accepts string responses unchanged (non-breaking mock behavior)', async () => {
+    const mock = await startMockAiServer();
+    try {
+      mock.setChatResponse(() => 'Plain mock reply');
+      const config: AiConfig = {
+        ...CONFIG,
+        endpointUrl: `${mock.baseUrl}/v1/chat/completions`,
+      };
+      const result = await runAgentChat({
+        config,
+        messages: buildAgentMessages({ config, question: 'Hi' }),
+        tools: TOOL_DEFINITIONS,
+        ctx: CTX,
+        executeTool: async () => ({ output: '{}', error: false }),
+      });
+      expect(result.text).toBe('Plain mock reply');
+      expect(result.toolCalls).toEqual([]);
+    } finally {
+      await mock.close();
+    }
+  });
+});

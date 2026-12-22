@@ -66,6 +66,7 @@ import {
   Share2,
   Shield,
   Sparkles,
+  SpellCheck,
   Square,
   Sun,
   Trash2,
@@ -85,11 +86,15 @@ import {
   formatRelativeTime,
   getWordCount,
 } from '@/lib/parsers/noteParser';
-import { ActionProposal, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment } from '@/lib/types';
+import { ActionProposal, AgentToolCall, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment } from '@/lib/types';
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
 import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspace/EditorToolbar';
-import { SPEECH_LANGUAGES, useLiveTranscription } from '@/lib/useLiveTranscription';
+import { useLiveTranscription } from '@/lib/useLiveTranscription';
+import { useChatDictation } from '@/lib/useChatDictation';
+import { AgentToolSteps } from '@/components/workspace/chat/AgentToolSteps';
+import { ThinkingBlock } from '@/components/workspace/chat/ThinkingBlock';
+import { ChatComposer } from '@/components/workspace/chat/ChatComposer';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -101,6 +106,57 @@ import { DatabaseViews } from '@/components/workspace/DatabaseViews';
 import { WhiteboardView } from '@/components/workspace/WhiteboardView';
 import { StudyView } from '@/components/workspace/StudyView';
 import { AccountModal, ImportExportModal, WebClipModal } from '@/components/workspace/WorkspaceModals';
+import { TranscriptCorrectionModal } from '@/components/workspace/TranscriptCorrectionModal';
+
+function appendDictation(prev: string, text: string): string {
+  const addition = text.trim();
+  if (!addition) return prev;
+  if (!prev.trim()) return addition;
+  if (/\s$/.test(prev)) return prev + addition;
+  return `${prev} ${addition}`;
+}
+
+/**
+ * Replace the live-dictation tail in the input with the newest partial text.
+ * Words already finalized stay put; only what the engine is still revising changes.
+ */
+function withDictationTail(base: string, tail: string): string {
+  if (!tail) return base;
+  if (!base) return tail;
+  if (/\s$/.test(base)) return base + tail;
+  return `${base} ${tail}`;
+}
+
+const ASSISTANT_WIDTH_KEY = 'folio:assistant-width';
+const ASSISTANT_MIN_WIDTH = 280;
+const ASSISTANT_MAX_WIDTH = 720;
+const ASSISTANT_DEFAULT_WIDTH = 304;
+
+function clampAssistantWidth(width: number): number {
+  if (!Number.isFinite(width)) return ASSISTANT_DEFAULT_WIDTH;
+  return Math.min(ASSISTANT_MAX_WIDTH, Math.max(ASSISTANT_MIN_WIDTH, Math.round(width)));
+}
+
+function readStoredAssistantWidth(): number {
+  if (typeof window === 'undefined') return ASSISTANT_DEFAULT_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(ASSISTANT_WIDTH_KEY);
+    if (!raw) return ASSISTANT_DEFAULT_WIDTH;
+    const parsed = Number(raw);
+    return clampAssistantWidth(parsed);
+  } catch {
+    return ASSISTANT_DEFAULT_WIDTH;
+  }
+}
+
+function settleToolCalls(toolCalls?: AgentToolCall[]): AgentToolCall[] | undefined {
+  if (!toolCalls || toolCalls.length === 0) return toolCalls;
+  return toolCalls.map((call) =>
+    call.status === 'running'
+      ? { ...call, status: call.error ? ('error' as const) : ('complete' as const) }
+      : call
+  );
+}
 
 const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
   { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
@@ -288,6 +344,11 @@ export function FolioWorkspace() {
 
   const [aiTab, setAiTab] = useState<'ask' | 'brief' | 'actions' | 'outline'>('ask');
   const [aiInput, setAiInput] = useState('');
+  // Text committed before the current dictation tail, so live updates can
+  // rewrite the tail in place inside the input field.
+  const dictationBaseRef = useRef('');
+  // Agent mode (tools enabled) vs Quick (direct answer).
+  const [aiAgentic, setAiAgentic] = useState(true);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiBusyAction, setAiBusyAction] = useState<QuickAiAction | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
@@ -306,7 +367,9 @@ export function FolioWorkspace() {
 
   const [activeCitation, setActiveCitation] = useState<AiCitation | null>(null);
   const [recipeOutput, setRecipeOutput] = useState<{ title: string; text: string } | null>(null);
+  const [focusedCalendarEventId, setFocusedCalendarEventId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptCorrectOpen, setTranscriptCorrectOpen] = useState(false);
   const [manualSpeaker, setManualSpeaker] = useState('');
   const [manualTime, setManualTime] = useState('00:00');
   const [manualLine, setManualLine] = useState('');
@@ -336,6 +399,10 @@ export function FolioWorkspace() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [assistantOpen, setAssistantOpen] = useState(true);
+  const [assistantWidth, setAssistantWidth] = useState<number>(ASSISTANT_DEFAULT_WIDTH);
+  const [assistantResizing, setAssistantResizing] = useState(false);
+  const assistantWidthRef = useRef(ASSISTANT_DEFAULT_WIDTH);
+  const assistantResizeCleanupRef = useRef<(() => void) | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [leftDrawer, setLeftDrawer] = useState(false);
   const [aiDrawer, setAiDrawer] = useState(false);
@@ -398,11 +465,129 @@ export function FolioWorkspace() {
       store.addTranscriptSegments(noteId, segments);
       setTranscriptOpen(true);
     },
-    onAudioSaved: (noteId) => {
-      store.markNoteHasAudio(noteId);
+    onToast: showToast,
+  });
+
+  const dictation = useChatDictation({
+    geminiConfigured: store.transcription?.geminiConfigured ?? false,
+    geminiModel: store.transcription?.geminiModel,
+    geminiVocabulary: store.transcription?.vocabulary,
+    getCommittedText: () => dictationBaseRef.current,
+    onInterim: (text) => {
+      // Type dictated words directly into the input field: keep the already
+      // committed text as the base and replace only the live tail.
+      const base = dictationBaseRef.current;
+      setAiInput(withDictationTail(base, text));
+    },
+    onFinal: (text) => {
+      const nextBase = appendDictation(dictationBaseRef.current, text);
+      dictationBaseRef.current = nextBase;
+      setAiInput(nextBase);
     },
     onToast: showToast,
   });
+
+  useEffect(() => {
+    if (!dictation.recording) {
+      dictationBaseRef.current = aiInput;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dictation.recording]);
+
+  // Restore the saved width of the AI Assistant panel and clamp it to the
+  // current viewport so a wide saved value never squeezes the editor away.
+  useEffect(() => {
+    const stored = readStoredAssistantWidth();
+    const clamped = clampAssistantWidth(Math.min(stored, window.innerWidth - 360));
+    assistantWidthRef.current = clamped;
+    setAssistantWidth(clamped);
+    return () => {
+      assistantResizeCleanupRef.current?.();
+      assistantResizeCleanupRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => {
+      const maxForViewport = Math.max(
+        ASSISTANT_MIN_WIDTH,
+        Math.min(ASSISTANT_MAX_WIDTH, window.innerWidth - 360)
+      );
+      const next = Math.min(assistantWidthRef.current, maxForViewport);
+      if (next !== assistantWidthRef.current) {
+        assistantWidthRef.current = next;
+        setAssistantWidth(next);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const persistAssistantWidth = (width: number) => {
+    try {
+      window.localStorage.setItem(ASSISTANT_WIDTH_KEY, String(width));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const applyAssistantWidth = (rawWidth: number) => {
+    const maxForViewport = Math.max(
+      ASSISTANT_MIN_WIDTH,
+      Math.min(ASSISTANT_MAX_WIDTH, window.innerWidth - 360)
+    );
+    const next = clampAssistantWidth(Math.min(rawWidth, maxForViewport));
+    if (next === assistantWidthRef.current) return;
+    assistantWidthRef.current = next;
+    setAssistantWidth(next);
+  };
+
+  const startAssistantResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = assistantWidthRef.current;
+    setAssistantResizing(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (ev: PointerEvent) => {
+      // Dragging left widens the assistant panel.
+      applyAssistantWidth(startWidth + (startX - ev.clientX));
+    };
+    const finish = (ev?: PointerEvent) => {
+      if (ev) applyAssistantWidth(startWidth + (startX - ev.clientX));
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      assistantResizeCleanupRef.current = null;
+      setAssistantResizing(false);
+      persistAssistantWidth(assistantWidthRef.current);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    assistantResizeCleanupRef.current = () =>
+      finish();
+  };
+
+  const onAssistantResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    e.preventDefault();
+    if (e.key === 'Home') {
+      applyAssistantWidth(ASSISTANT_MIN_WIDTH);
+    } else if (e.key === 'End') {
+      applyAssistantWidth(ASSISTANT_MAX_WIDTH);
+    } else {
+      const step = e.shiftKey ? 64 : 24;
+      applyAssistantWidth(assistantWidthRef.current + (e.key === 'ArrowLeft' ? step : -step));
+    }
+    persistAssistantWidth(assistantWidthRef.current);
+  };
 
   useEffect(() => {
     const onOnline = async () => {
@@ -1192,6 +1377,7 @@ export function FolioWorkspace() {
             noteId: store.activeNoteId ?? undefined,
             stream: true,
             history,
+            agentic: aiAgentic,
           }),
         });
 
@@ -1203,6 +1389,7 @@ export function FolioWorkspace() {
             text: data.error || 'AI request failed.',
             error: true,
             streaming: false,
+            toolCalls: settleToolCalls(prev.toolCalls),
           }));
           return;
         }
@@ -1224,39 +1411,145 @@ export function FolioWorkspace() {
               if (!line.startsWith('data:')) continue;
               try {
                 const payload = JSON.parse(line.slice(5).trim()) as {
-                  type: 'delta' | 'done' | 'error';
+                  type:
+                    | 'status'
+                    | 'delta'
+                    | 'thinking'
+                    | 'tool_call'
+                    | 'tool_result'
+                    | 'ui_action'
+                    | 'done'
+                    | 'error';
                   text?: string;
                   citations?: AiCitation[];
                   insertable?: string | null;
                   error?: string;
                   compactedCount?: number;
                   compactedNow?: boolean;
+                  retrievalMode?: string;
+                  id?: string;
+                  name?: string;
+                  arguments?: Record<string, unknown>;
+                  output?: string;
+                  durationMs?: number;
+                  toolCalls?: AgentToolCall[];
+                  thinking?: string;
+                  action?: { type?: string; eventId?: string };
+                  uiActions?: Array<{ type?: string; eventId?: string }>;
                 };
-                if (payload.type === 'delta' && payload.text) {
+                const applyUiActions = (actions: Array<{ type?: string; eventId?: string }> | undefined) => {
+                  if (!Array.isArray(actions)) return;
+                  for (const action of actions) {
+                    if (action?.type === 'open_calendar_event' && typeof action.eventId === 'string') {
+                      setFocusedCalendarEventId(action.eventId);
+                      store.setView('calendar');
+                    }
+                  }
+                };
+                if (payload.type === 'status') {
+                  // progress signal only
+                } else if (payload.type === 'ui_action') {
+                  if (
+                    payload.action?.type === 'open_calendar_event' &&
+                    typeof payload.action.eventId === 'string'
+                  ) {
+                    setFocusedCalendarEventId(payload.action.eventId);
+                    store.setView('calendar');
+                  }
+                } else if (payload.type === 'delta' && payload.text) {
                   store.updateLastAiMessage((prev) => ({
                     ...prev,
                     text: prev.text + payload.text,
                   }));
-                } else if (payload.type === 'done') {
+                } else if (payload.type === 'thinking' && payload.text) {
                   store.updateLastAiMessage((prev) => ({
                     ...prev,
-                    text: payload.text ?? prev.text,
-                    citations: payload.citations || [],
-                    insertable: payload.insertable || null,
-                    streaming: false,
+                    thinking: (prev.thinking ?? '') + payload.text,
                   }));
+                } else if (payload.type === 'tool_call') {
+                  store.updateLastAiMessage((prev) => {
+                    const existing = prev.toolCalls || [];
+                    if (payload.id && existing.some((t) => t.id === payload.id)) {
+                      return prev;
+                    }
+                    const call: AgentToolCall = {
+                      id: payload.id || `tool-${Date.now()}-${existing.length}`,
+                      name: payload.name || 'tool',
+                      arguments:
+                        payload.arguments && typeof payload.arguments === 'object'
+                          ? payload.arguments
+                          : {},
+                      status: 'running',
+                    };
+                    return { ...prev, toolCalls: [...existing, call] };
+                  });
+                } else if (payload.type === 'tool_result') {
+                  store.updateLastAiMessage((prev) => {
+                    const existing = prev.toolCalls || [];
+                    const isError = Boolean(payload.error);
+                    const durationMs =
+                      typeof payload.durationMs === 'number' ? payload.durationMs : undefined;
+                    const matched = Boolean(payload.id) && existing.some((t) => t.id === payload.id);
+                    const next = existing.map((t) =>
+                      t.id === payload.id
+                        ? {
+                            ...t,
+                            output: payload.output ?? '',
+                            durationMs: durationMs ?? t.durationMs,
+                            error: isError,
+                            status: isError ? ('error' as const) : ('complete' as const),
+                          }
+                        : t
+                    );
+                    if (!matched && payload.id) {
+                      next.push({
+                        id: payload.id,
+                        name: payload.name || 'tool',
+                        arguments: {},
+                        output: payload.output ?? '',
+                        durationMs,
+                        error: isError,
+                        status: isError ? 'error' : 'complete',
+                      });
+                    }
+                    return { ...prev, toolCalls: next };
+                  });
+                } else if (payload.type === 'done') {
+                  store.updateLastAiMessage((prev) => {
+                    const providedToolCalls = Array.isArray(payload.toolCalls)
+                      ? payload.toolCalls.map((call) => ({
+                          ...call,
+                          status:
+                            call.error || call.status === 'error'
+                              ? ('error' as const)
+                              : ('complete' as const),
+                        }))
+                      : settleToolCalls(prev.toolCalls);
+                    return {
+                      ...prev,
+                      text: payload.text ?? prev.text,
+                      citations: payload.citations || [],
+                      insertable: payload.insertable || null,
+                      streaming: false,
+                      toolCalls: providedToolCalls,
+                      thinking:
+                        payload.thinking && !prev.thinking ? payload.thinking : prev.thinking,
+                    };
+                  });
                   if (typeof payload.compactedCount === 'number') {
                     store.setAiCompactedCount(payload.compactedCount);
                   }
                   if (payload.compactedNow) {
                     showToast('Older chat turns compacted into session memory');
                   }
+                  applyUiActions(payload.uiActions);
                 } else if (payload.type === 'error') {
                   store.updateLastAiMessage((prev) => ({
                     ...prev,
                     text: payload.error || 'AI stream interrupted.',
                     error: true,
                     streaming: false,
+                    toolCalls: settleToolCalls(prev.toolCalls),
                   }));
                 }
               } catch {
@@ -1264,7 +1557,11 @@ export function FolioWorkspace() {
               }
             }
           }
-          store.updateLastAiMessage((prev) => ({ ...prev, streaming: false }));
+          store.updateLastAiMessage((prev) => ({
+            ...prev,
+            streaming: false,
+            toolCalls: settleToolCalls(prev.toolCalls),
+          }));
         } else {
           const data = (await res.json().catch(() => ({}))) as {
             text?: string;
@@ -1272,13 +1569,34 @@ export function FolioWorkspace() {
             insertable?: string | null;
             compactedCount?: number;
             error?: string;
+            toolCalls?: AgentToolCall[];
+            thinking?: string;
+            uiActions?: Array<{ type?: string; eventId?: string }>;
           };
+          if (Array.isArray(data.uiActions)) {
+            for (const action of data.uiActions) {
+              if (action?.type === 'open_calendar_event' && typeof action.eventId === 'string') {
+                setFocusedCalendarEventId(action.eventId);
+                store.setView('calendar');
+              }
+            }
+          }
           store.updateLastAiMessage((prev) => ({
             ...prev,
             text: data.text || 'No response.',
             citations: data.citations || [],
             insertable: data.insertable || null,
             streaming: false,
+            toolCalls: Array.isArray(data.toolCalls)
+              ? data.toolCalls.map((call) => ({
+                  ...call,
+                  status:
+                    call.error || call.status === 'error'
+                      ? ('error' as const)
+                      : ('complete' as const),
+                }))
+              : settleToolCalls(prev.toolCalls),
+            thinking: data.thinking && !prev.thinking ? data.thinking : prev.thinking,
           }));
           if (typeof data.compactedCount === 'number') {
             store.setAiCompactedCount(data.compactedCount);
@@ -1290,6 +1608,7 @@ export function FolioWorkspace() {
             ...prev,
             text: prev.text || 'Stopped.',
             streaming: false,
+            toolCalls: settleToolCalls(prev.toolCalls),
           }));
         } else {
           store.updateLastAiMessage((prev) => ({
@@ -1297,6 +1616,7 @@ export function FolioWorkspace() {
             text: 'Could not reach AI assistant.',
             error: true,
             streaming: false,
+            toolCalls: settleToolCalls(prev.toolCalls),
           }));
         }
       } finally {
@@ -2132,7 +2452,10 @@ export function FolioWorkspace() {
 
                 <Tooltip label={transcription.isRecording ? 'Stop transcription' : 'Live voice transcription'}>
                   <button
-                    onClick={transcription.toggle}
+                    onClick={() => {
+                      if (!transcription.isRecording) setTranscriptOpen(true);
+                      transcription.toggle();
+                    }}
                     className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors ${
                       transcription.isRecording
                         ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
@@ -2368,28 +2691,15 @@ export function FolioWorkspace() {
               <span className="font-medium text-red-800 dark:text-red-200 shrink-0">
                 {transcription.mode === 'speech' ? 'Transcribing' : 'Capturing meeting audio'} ({transcription.elapsedFormatted})
               </span>
-              {transcription.modelStatus === 'loading' && transcription.engine === 'local' && (
+              {transcription.interimText && (
                 <span className="text-ink-600 dark:text-ink-300 truncate">
-                  Loading local Whisper model{transcription.modelProgress > 0 ? ` ${transcription.modelProgress}%` : '…'} — speech is buffered until it&apos;s ready
-                </span>
-              )}
-              {!(transcription.modelStatus === 'loading' && transcription.engine === 'local') && transcription.interimText && (
-                <span className="text-ink-600 dark:text-ink-300 truncate italic">
                   &ldquo;{transcription.interimText}&rdquo;
                 </span>
               )}
-              {!(transcription.modelStatus === 'loading' && transcription.engine === 'local') && !transcription.interimText && transcription.pendingChunks > 0 && (
-                <span className="text-ink-600 dark:text-ink-300 truncate">
-                  Transcribing {transcription.pendingChunks} chunk{transcription.pendingChunks === 1 ? '' : 's'}…
+              {!transcription.interimText && (
+                <span className="text-ink-500 dark:text-ink-400 truncate">
+                  {transcription.speaking ? 'Hearing you…' : 'Listening… speak to transcribe'}
                 </span>
-              )}
-              {!(transcription.modelStatus === 'loading' && transcription.engine === 'local') && !transcription.interimText && transcription.pendingChunks === 0 && transcription.speaking && (
-                <span className="text-ink-600 dark:text-ink-300 truncate">
-                  Capturing speech…
-                </span>
-              )}
-              {!(transcription.modelStatus === 'loading' && transcription.engine === 'local') && !transcription.interimText && transcription.pendingChunks === 0 && !transcription.speaking && (
-                <span className="text-ink-500 dark:text-ink-400 truncate">Listening… speak to transcribe</span>
               )}
             </div>
             <button
@@ -2428,6 +2738,8 @@ export function FolioWorkspace() {
           <CalendarView
             notes={store.notes}
             events={store.calendarEvents}
+            focusedEventId={focusedCalendarEventId}
+            onFocusedEventHandled={() => setFocusedCalendarEventId(null)}
             onOpenNote={(id) => {
               store.setView('all');
               store.setActiveNoteId(id);
@@ -2456,6 +2768,7 @@ export function FolioWorkspace() {
               }
             }}
             onAddEvent={store.addCalendarEvent}
+            onUpdateEvent={store.updateCalendarEvent}
             onImportIcs={store.importIcsCalendar}
             onDeleteEvent={store.deleteCalendarEvent}
             onToast={showToast}
@@ -3047,62 +3360,6 @@ export function FolioWorkspace() {
                 </div>
                 <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-900/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <CustomSelect
-                      value={transcription.language}
-                      onChange={transcription.setLanguage}
-                      size="sm"
-                      ariaLabel="Spoken language"
-                      options={SPEECH_LANGUAGES}
-                    />
-                    <div
-                      className="inline-flex items-center bg-paper-200/70 dark:bg-ink-800 p-0.5 r-control text-[10px]"
-                      role="group"
-                      aria-label="Transcription engine"
-                    >
-                      <button
-                        type="button"
-                        disabled={transcription.isRecording}
-                        onClick={() => transcription.setEngine('browser')}
-                        title="Browser speech recognition: instant word-by-word (uses your browser's speech service; Chromium)"
-                        className={`px-1.5 py-0.5 r-tag ${
-                          transcription.engine === 'browser'
-                            ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
-                            : 'text-ink-500'
-                        } disabled:opacity-50`}
-                      >
-                        Instant
-                      </button>
-                      <button
-                        type="button"
-                        disabled={transcription.isRecording || !store.transcription?.geminiConfigured}
-                        onClick={() => transcription.setEngine('gemini')}
-                        title={
-                          store.transcription?.geminiConfigured
-                            ? 'Gemini Live: streaming cloud transcription (gemini-transcribe-live-1) — best accuracy'
-                            : 'Gemini Live: ask an admin to add a Gemini API key in the Admin Console'
-                        }
-                        className={`px-1.5 py-0.5 r-tag ${
-                          transcription.engine === 'gemini'
-                            ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
-                            : 'text-ink-500'
-                        } disabled:opacity-50`}
-                      >
-                        Gemini Live
-                      </button>
-                      <button
-                        type="button"
-                        disabled={transcription.isRecording}
-                        onClick={() => transcription.setEngine('local')}
-                        title="Local Whisper: runs in your browser via WebGPU/WASM (offline after model download)"
-                        className={`px-1.5 py-0.5 r-tag ${
-                          transcription.engine === 'local'
-                            ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
-                            : 'text-ink-500'
-                        } disabled:opacity-50`}
-                      >
-                        Local Whisper
-                      </button>
-                    </div>
                     <button
                       type="button"
                       onClick={() => transcription.setStripFillers(!transcription.stripFillers)}
@@ -3137,51 +3394,43 @@ export function FolioWorkspace() {
                       />
                     </div>
                     {activeNote.transcript.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAssistantOpen(true);
-                          setAiTab('brief');
-                          void handleGenerateBrief();
-                        }}
-                        className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        <span>Summarize</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setTranscriptCorrectOpen(true)}
+                          disabled={activeNote.isPrivate}
+                          title={
+                            activeNote.isPrivate
+                              ? 'Unlock this note before using AI corrections.'
+                              : 'Check the transcript for mis-transcribed words (you review before anything changes)'
+                          }
+                          className="h-6 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-950 text-ink-700 dark:text-paper-200 font-medium inline-flex items-center gap-1 hover:border-accent-600/40 hover:text-accent-700 dark:hover:text-emerald-300 disabled:opacity-40"
+                        >
+                          <SpellCheck className="w-3 h-3" />
+                          <span>Fix transcript</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssistantOpen(true);
+                            setAiTab('brief');
+                            void handleGenerateBrief();
+                          }}
+                          className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Summarize</span>
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
-                {transcription.modelStatus === 'loading' && transcription.engine === 'local' && (
-                  <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-paper-100/80 dark:bg-ink-950/70 flex items-center justify-between gap-3 text-[11px] text-ink-700 dark:text-paper-200">
-                    <div className="flex items-center gap-2">
-                      <Loader2 className="w-3 h-3 animate-spin text-accent-600 dark:text-emerald-400" />
-                      <span>
-                        Loading local Whisper model{transcription.modelName ? ` (${transcription.modelName})` : ''} (cached after first run)
-                        {transcription.modelProgress > 0 ? ` · ${transcription.modelProgress}%` : '...'}
-                      </span>
-                    </div>
-                    <div className="w-24 h-1.5 rounded-full bg-paper-200 dark:bg-ink-800 overflow-hidden">
-                      <div
-                        className="h-full bg-accent-600 dark:bg-emerald-400 transition-[width] duration-150"
-                        style={{ width: `${Math.max(8, transcription.modelProgress)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
                 {transcription.recording && (
                   <div className="px-3 py-1.5 border-b border-accent-600/20 bg-accent-50/70 dark:bg-accent-900/30 flex items-center justify-between gap-3 text-[11px]">
                     <div className="flex items-center gap-2 text-accent-700 dark:text-emerald-300 font-medium min-w-0">
                       <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
                       <span className="truncate">
-                        {transcription.audioSource === 'meeting' ? 'Live tab audio' : 'Live mic'} ({transcription.elapsedFormatted})
-                        {transcription.engine === 'gemini'
-                          ? ' · Gemini Live'
-                          : transcription.engine === 'browser' && transcription.audioSource === 'mic'
-                          ? ' · Browser speech'
-                          : transcription.modelBackend
-                          ? ` · Whisper ${transcription.modelBackend.toUpperCase()}`
-                          : ''}
+                        {transcription.audioSource === 'meeting' ? 'Live tab audio' : 'Live mic'} ({transcription.elapsedFormatted}) · Gemini Live
                       </span>
                     </div>
                     <div className="flex items-center gap-2 flex-1 max-w-[180px]">
@@ -3192,35 +3441,15 @@ export function FolioWorkspace() {
                         />
                       </div>
                       <span className="text-[10px] text-ink-500 tabular-nums shrink-0">
-                        {transcription.engine === 'gemini'
-                          ? transcription.geminiStatus === 'connecting'
-                            ? 'Connecting…'
-                            : transcription.geminiStatus === 'error'
-                            ? 'Connection error'
-                            : transcription.speaking
-                            ? 'Hearing you'
-                            : 'Listening'
-                          : transcription.modelStatus === 'loading' && transcription.engine === 'local'
-                          ? 'Loading model…'
-                          : transcription.pendingChunks > 0
-                          ? `Transcribing (${transcription.pendingChunks})`
+                        {transcription.geminiStatus === 'connecting'
+                          ? 'Connecting…'
+                          : transcription.geminiStatus === 'error'
+                          ? 'Connection error'
                           : transcription.speaking
                           ? 'Hearing you'
-                          : transcription.audioLevel > 5
-                          ? 'Voice'
                           : 'Listening'}
                       </span>
                     </div>
-                  </div>
-                )}
-                {!transcription.recording && (transcription.pendingChunks > 0 || transcription.uploading) && (
-                  <div className="px-3 py-1.5 border-b border-paper-200 dark:border-ink-800 bg-paper-100/80 dark:bg-ink-950/70 flex items-center gap-2 text-[11px] text-ink-600 dark:text-paper-300">
-                    <Loader2 className="w-3 h-3 animate-spin text-accent-600 dark:text-emerald-400" />
-                    <span>
-                      {transcription.pendingChunks > 0
-                        ? `Finishing final transcript (${transcription.pendingChunks} chunk${transcription.pendingChunks === 1 ? '' : 's'})...`
-                        : 'Saving recording...'}
-                    </span>
                   </div>
                 )}
                 {activeNote.hasAudio && (
@@ -3319,12 +3548,15 @@ export function FolioWorkspace() {
                     ))
                   )}
                   {transcription.interimText && (
-                    <div className="p-2 r-control bg-accent-50/60 dark:bg-accent-900/20 border border-dashed border-accent-600/30">
+                    <div className="p-2 r-control bg-white dark:bg-ink-950 border border-accent-600/40">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-accent-700 dark:text-emerald-300">{liveSpeaker || 'You'}</span>
-                        <span className="font-mono text-[10px] text-ink-400">live</span>
+                        <span className="font-semibold text-ink-900 dark:text-paper-50">
+                          {liveSpeaker || 'You'}
+                        </span>
+                        <span className="font-mono text-[10px] text-ink-400">now</span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
                       </div>
-                      <p className="text-ink-600 dark:text-ink-300 mt-0.5 italic">{transcription.interimText}</p>
+                      <p className="text-ink-600 dark:text-ink-300 mt-0.5">{transcription.interimText}</p>
                     </div>
                   )}
                 </div>
@@ -3386,13 +3618,52 @@ export function FolioWorkspace() {
         )}
       </main>
 
+      {/* DRAG HANDLE: resize the AI Assistant panel (desktop only) */}
+      {showDesktopAssistant && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize AI Assistant panel"
+          aria-valuemin={ASSISTANT_MIN_WIDTH}
+          aria-valuemax={ASSISTANT_MAX_WIDTH}
+          aria-valuenow={assistantWidth}
+          tabIndex={0}
+          title="Drag to resize the AI Assistant panel (double-click to reset)"
+          onPointerDown={startAssistantResize}
+          onKeyDown={onAssistantResizeKeyDown}
+          onDoubleClick={() => {
+            applyAssistantWidth(ASSISTANT_DEFAULT_WIDTH);
+            persistAssistantWidth(assistantWidthRef.current);
+          }}
+          className={`hidden xl:block w-1.5 -mx-[3px] shrink-0 z-50 cursor-col-resize touch-none relative group focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 ${
+            assistantResizing ? 'bg-accent-600/40' : ''
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+              assistantResizing
+                ? 'bg-accent-600'
+                : 'bg-transparent group-hover:bg-accent-600/50 group-focus-visible:bg-accent-600'
+            }`}
+          />
+        </div>
+      )}
+
       {/* RIGHT AI ASSISTANT PANEL */}
       <aside
-        className={`fixed xl:static inset-y-0 right-0 z-40 shrink-0 flex flex-col bg-paper-50 dark:bg-ink-900 border-paper-200 dark:border-ink-800 overflow-hidden transition-[width,opacity,transform] duration-200 ease-out ${
+        style={
+          showDesktopAssistant
+            ? ({ ['--assistant-width' as string]: `${assistantWidth}px` } as React.CSSProperties)
+            : undefined
+        }
+        className={`fixed xl:static inset-y-0 right-0 z-40 shrink-0 flex flex-col bg-paper-50 dark:bg-ink-900 border-paper-200 dark:border-ink-800 overflow-hidden ${
+          assistantResizing ? '' : 'transition-[width,opacity,transform] duration-200 ease-out'
+        } ${
           aiDrawer ? 'translate-x-0 w-80 border-l' : 'translate-x-full w-80'
         } ${
           showDesktopAssistant
-            ? 'xl:translate-x-0 xl:w-[304px] xl:opacity-100 xl:border-l'
+            ? 'xl:translate-x-0 xl:opacity-100 xl:border-l xl:w-[var(--assistant-width,304px)]'
             : 'xl:translate-x-0 xl:w-0 xl:opacity-0 xl:border-l-0 xl:pointer-events-none'
         }`}
       >
@@ -3404,13 +3675,20 @@ export function FolioWorkspace() {
               <Link
                 href="/admin"
                 className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 hover:bg-paper-300 dark:hover:bg-ink-700 truncate max-w-[110px]"
-                title="Managed in Admin Console"
+                title={
+                  store.aiConfig.modelDisplayName && store.aiConfig.model
+                    ? `${store.aiConfig.modelDisplayName} (${store.aiConfig.model}) — managed in Admin Console`
+                    : 'Managed in Admin Console'
+                }
               >
-                {store.aiConfig.model || 'Configure AI'}
+                {store.aiConfig.modelDisplayName || store.aiConfig.model || 'Configure AI'}
               </Link>
             ) : (
-              <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[110px]">
-                {store.aiConfig.model || 'AI Ready'}
+              <span
+                className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[110px]"
+                title={store.aiConfig.model || undefined}
+              >
+                {store.aiConfig.modelDisplayName || store.aiConfig.model || 'AI Ready'}
               </span>
             )}
           </div>
@@ -3443,76 +3721,72 @@ export function FolioWorkspace() {
 
         {aiTab === 'ask' && (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="px-3.5 py-2 border-b border-paper-200 dark:border-ink-800 space-y-1.5 text-[11px]">
-              <div className="flex items-center justify-between">
-                <span className="text-ink-500">Context scope</span>
-                <div className="flex gap-1">
-                  {(['note', 'meetings', 'all'] as const).map((sc) => (
-                    <button
-                      key={sc}
-                      onClick={() => store.setAiScope(sc)}
-                      className={`px-2 py-0.5 r-tag font-medium ${store.aiScope === sc ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950' : 'text-ink-500'}`}
+            {(store.aiMessages.length > 0 || store.aiCompactedCount > 0) && (
+              <div className="px-3.5 py-1.5 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between text-[10px]">
+                <div className="flex items-center gap-1.5">
+                  {store.aiCompactedCount > 0 ? (
+                    <Tooltip
+                      label={`${store.aiCompactedCount} earlier messages summarized into session memory to preserve context.`}
+                      side="bottom"
                     >
-                      {sc === 'note' ? 'Note' : sc === 'meetings' ? 'Meetings' : 'All'}
-                    </button>
-                  ))}
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 r-tag bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20 font-medium">
+                        <Sparkles className="w-2.5 h-2.5" />
+                        <span>Compacted ({store.aiCompactedCount})</span>
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <span className="text-ink-400">Chat history saved</span>
+                  )}
                 </div>
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={async () => {
+                    await store.clearAiMessages();
+                    showToast('Chat history cleared');
+                  }}
+                  className="inline-flex items-center gap-1 text-ink-500 hover:text-ink-900 dark:hover:text-paper-100 disabled:opacity-40"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear chat</span>
+                </button>
               </div>
-              {(store.aiMessages.length > 0 || store.aiCompactedCount > 0) && (
-                <div className="flex items-center justify-between pt-1 border-t border-paper-200/70 dark:border-ink-800/70 text-[10px]">
-                  <div className="flex items-center gap-1.5">
-                    {store.aiCompactedCount > 0 ? (
-                      <Tooltip
-                        label={`${store.aiCompactedCount} earlier messages summarized into session memory to preserve context.`}
-                        side="bottom"
-                      >
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 r-tag bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20 font-medium">
-                          <Sparkles className="w-2.5 h-2.5" />
-                          <span>Compacted ({store.aiCompactedCount})</span>
-                        </span>
-                      </Tooltip>
-                    ) : (
-                      <span className="text-ink-400">Chat history saved</span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={aiLoading}
-                    onClick={async () => {
-                      await store.clearAiMessages();
-                      showToast('Chat history cleared');
-                    }}
-                    className="inline-flex items-center gap-1 text-ink-500 hover:text-ink-900 dark:hover:text-paper-100 disabled:opacity-40"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Clear chat</span>
-                  </button>
-                </div>
-              )}
-            </div>
+            )}
 
-            <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
+            <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-3 py-3.5 space-y-2.5 text-xs">
               {store.aiMessages.length === 0 ? (
                 <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3.5 text-ink-500 space-y-2">
                   <p>Ask anything about your notes—summarize meetings, pull out decisions, or search across your workspace.</p>
                   <p className="text-[11px] text-ink-400 truncate">
                     {store.aiConfig.endpointUrl
-                      ? `Model: ${store.aiConfig.model || 'Configured by admin'}`
+                      ? `Model: ${
+                          store.aiConfig.modelDisplayName
+                            ? `${store.aiConfig.modelDisplayName}${
+                                store.aiConfig.model ? ` (${store.aiConfig.model})` : ''
+                              }`
+                            : store.aiConfig.model || 'Configured by admin'
+                        }`
                       : 'AI has not been configured by the admin yet.'}
                   </p>
                 </div>
               ) : (
                 store.aiMessages.map((msg, idx) => (
-                  <div key={idx} className={msg.role === 'user' ? 'ml-6' : 'mr-2'}>
+                  <div key={idx} className={msg.role === 'user' ? 'pl-6' : 'pr-3'}>
                     <div
-                      className={`r-panel px-3 py-2.5 leading-relaxed ${
+                      className={`px-3.5 py-3 leading-relaxed ${
                         msg.role === 'user'
-                          ? 'whitespace-pre-wrap bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
+                          ? 'whitespace-pre-wrap rounded-xl bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
                           : msg.error
-                          ? 'whitespace-pre-wrap bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                          : 'bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800'
+                          ? 'whitespace-pre-wrap rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                          : 'rounded-xl bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800'
                       }`}
                     >
+                      {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
+                        <AgentToolSteps toolCalls={msg.toolCalls} />
+                      )}
+                      {msg.role === 'assistant' && msg.thinking && (
+                        <ThinkingBlock thinking={msg.thinking} />
+                      )}
                       {msg.role === 'assistant' && !msg.error ? (
                         msg.text ? (
                           <div className="markdown-body text-xs leading-relaxed">
@@ -3555,7 +3829,9 @@ export function FolioWorkspace() {
                               <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:150ms]" />
                               <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:300ms]" />
                             </span>
-                            <span>Thinking…</span>
+                            <span>
+                              {msg.toolCalls && msg.toolCalls.length > 0 ? 'Working…' : 'Thinking…'}
+                            </span>
                           </div>
                         ) : null
                       ) : (
@@ -3618,39 +3894,49 @@ export function FolioWorkspace() {
               </div>
             )}
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (aiLoading) return;
-                if (submitAiQuestion(aiInput)) setAiInput('');
+            <ChatComposer
+              value={aiInput}
+              onChange={(next) => {
+                setAiInput(next);
+                // Keep the committed-dictation base in sync so live speech
+                // continues after any manual edit.
+                dictationBaseRef.current = next;
               }}
-              className="p-3 border-t border-paper-200 dark:border-ink-800 flex gap-1.5"
-            >
-              <input
-                value={aiInput}
-                onChange={(e) => setAiInput(e.target.value)}
-                placeholder="Ask about your notes..."
-                aria-label="Ask AI about your notes"
-                className="flex-1 h-8 px-2.5 r-control text-xs bg-white dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
-              />
-              {aiLoading ? (
-                <button
-                  type="button"
-                  onClick={() => chatAbortRef.current?.abort()}
-                  title="Stop generating"
-                  className="h-8 w-8 flex items-center justify-center r-control bg-red-600 text-white"
-                >
-                  <Square className="w-3 h-3 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  className="h-8 w-8 flex items-center justify-center r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950"
-                >
-                  <ArrowUp className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </form>
+              onSubmit={() => {
+                if (dictation.recording) dictation.stop();
+                if (submitAiQuestion(aiInput)) {
+                  setAiInput('');
+                  dictationBaseRef.current = '';
+                }
+              }}
+              loading={aiLoading}
+              onStop={() => chatAbortRef.current?.abort()}
+              dictation={{
+                recording: dictation.recording,
+                status: dictation.status,
+                supported: dictation.supported,
+                toggle: () => {
+                  if (!dictation.recording) {
+                    dictationBaseRef.current = aiInput;
+                  }
+                  dictation.toggle();
+                },
+              }}
+              scope={store.aiScope}
+              onScopeChange={(scope) => store.setAiScope(scope)}
+              model={store.aiConfig.model || ''}
+              modelDisplayName={store.aiConfig.modelDisplayName || ''}
+              agentic={aiAgentic}
+              onAgenticChange={setAiAgentic}
+              onNewChat={() => {
+                if (aiLoading) return;
+                void (async () => {
+                  await store.clearAiMessages();
+                  showToast('Chat history cleared');
+                })();
+              }}
+              isAdmin={Boolean(store.user?.isAdmin)}
+            />
           </div>
         )}
 
@@ -4254,6 +4540,23 @@ export function FolioWorkspace() {
         onLogin={store.authLogin}
         onRegister={store.authRegister}
         onLogout={store.authLogout}
+        onToast={showToast}
+      />
+
+      <TranscriptCorrectionModal
+        open={transcriptCorrectOpen}
+        noteId={activeNote?.id || null}
+        transcript={activeNote?.transcript || []}
+        onClose={() => setTranscriptCorrectOpen(false)}
+        onApplied={(updatedCount, skippedCount) => {
+          if (updatedCount > 0) {
+            showToast(
+              `Corrected ${updatedCount} transcript segment${updatedCount === 1 ? '' : 's'}${
+                skippedCount > 0 ? ` · ${skippedCount} skipped` : ''
+              }`
+            );
+          }
+        }}
         onToast={showToast}
       />
 

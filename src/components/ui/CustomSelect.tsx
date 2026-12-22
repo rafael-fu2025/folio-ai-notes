@@ -101,6 +101,23 @@ export function CustomSelect({
     });
   }, [filteredOptions, open, value]);
 
+  const setMenuStyleIfChanged = useCallback((next: CSSProperties) => {
+    setMenuStyle((prev) => {
+      if (!prev) return next;
+      if (
+        prev.left === next.left &&
+        prev.right === next.right &&
+        prev.top === next.top &&
+        prev.bottom === next.bottom &&
+        prev.maxHeight === next.maxHeight &&
+        prev.maxWidth === next.maxWidth
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
     if (!trigger) return;
@@ -116,10 +133,23 @@ export function CustomSelect({
     );
     const openUp = spaceBelow < Math.min(estimatedHeight, 180) && spaceAbove > spaceBelow;
 
+    // Menus size to their content, never to the trigger's width.
+    const measuredWidth = menuRef.current?.offsetWidth ?? 0;
+    const fallbackWidth = Math.min(280, Math.max(176, rect.width));
+    const menuWidth = measuredWidth > 0 ? measuredWidth : fallbackWidth;
+    const maxWidth = Math.max(160, viewportW - 16);
+
+    let left = align === 'right' ? rect.right - menuWidth : rect.left;
+    if (left + menuWidth > viewportW - 8) left = viewportW - 8 - menuWidth;
+    if (left < 8) left = 8;
+
     const style: CSSProperties = {
       position: 'fixed',
       zIndex: 120,
       maxHeight: Math.min(256, Math.max(120, (openUp ? spaceAbove : spaceBelow) - 8)),
+      maxWidth,
+      width: 'max-content',
+      left,
     };
 
     if (openUp) {
@@ -128,17 +158,8 @@ export function CustomSelect({
       style.top = rect.bottom + gap;
     }
 
-    if (fullWidth) {
-      style.width = rect.width;
-      style.left = Math.max(8, Math.min(rect.left, viewportW - rect.width - 8));
-    } else if (align === 'right') {
-      style.right = Math.max(8, viewportW - rect.right);
-    } else {
-      style.left = Math.max(8, Math.min(rect.left, viewportW - 184));
-    }
-
-    setMenuStyle(style);
-  }, [align, filteredOptions.length, fullWidth, searchable]);
+    setMenuStyleIfChanged(style);
+  }, [align, filteredOptions.length, searchable, setMenuStyleIfChanged]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -146,6 +167,10 @@ export function CustomSelect({
       return;
     }
     updatePosition();
+    // Re-measure once the real content width is known so the menu can shift
+    // away from the viewport edge without ever matching the trigger width.
+    const raf = requestAnimationFrame(updatePosition);
+    return () => cancelAnimationFrame(raf);
   }, [open, updatePosition]);
 
   const closeMenu = useCallback((restoreFocus: boolean) => {
@@ -292,9 +317,7 @@ export function CustomSelect({
             aria-label={ariaLabel}
             style={menuStyle}
             onKeyDown={handleKeyDown}
-            className={`${
-              fullWidth ? '' : menuWidthClass
-            } r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 overflow-y-auto animate-menu-in outline-none`}
+            className={`${menuWidthClass} r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 overflow-y-auto animate-menu-in outline-none`}
           >
             {searchable && (
               <div className="sticky top-0 z-10 px-1.5 pb-1 pt-0.5 bg-white dark:bg-ink-900 border-b border-paper-200 dark:border-ink-800 mb-1">

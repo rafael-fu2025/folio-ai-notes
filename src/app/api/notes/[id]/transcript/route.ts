@@ -10,11 +10,11 @@ import {
   requireContentLength,
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
-import { ensureDatabaseReady, formatMsToTimestamp, getPool } from '@/lib/db';
+import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } from '@/lib/db';
 import { assertNoteOwned } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { safeFetchBuffer, validateAiEndpoint } from '@/lib/safeFetch';
-import { transcriptBodySchema } from '@/lib/validation';
+import { transcriptBodySchema, transcriptCorrectionsApplySchema } from '@/lib/validation';
 import { appendTranscriptSegments, getAiConfigFromDb } from '@/lib/workspaceRepo';
 import {
   deriveAudioTranscriptionUrl,
@@ -619,6 +619,100 @@ export async function POST(
     }
 
     throw new HttpError(415, 'Unsupported content type.');
+  } catch (err) {
+    return apiError(err);
+  }
+}
+
+/**
+ * Apply user-approved transcript corrections in one batch.
+ *
+ * Each correction includes the `original` text the user reviewed; the update
+ * only applies when the stored segment still has that exact text, so a
+ * concurrent edit is never silently overwritten. Corrections that no longer
+ * match are reported back in `skipped` instead of failing the whole batch.
+ */
+export async function PATCH(
+  req: Request,
+  context: { params: { id: string } }
+) {
+  try {
+    const user = await requireUser();
+    assertSameOrigin(req);
+    const noteId = parseUuidParam(context.params.id, 'id');
+    const clientId = req.headers.get('x-folio-client-id') || undefined;
+
+    await ensureDatabaseReady();
+    await assertNoteOwned(getPool(), user.id, noteId);
+
+    const body = await readJson(req, transcriptCorrectionsApplySchema, 2 * 1024 * 1024);
+
+    const result = await withTransaction(async (client) => {
+      const updated: Array<{
+        id: string;
+        speaker: string;
+        startMs: number;
+        time: string;
+        text: string;
+      }> = [];
+      const skipped: Array<{ segmentId: string; reason: string }> = [];
+
+      for (const correction of body.corrections) {
+        const res = await client.query<{
+          id: string;
+          speaker: string;
+          start_ms: number;
+          text: string;
+        }>(
+          `UPDATE transcript_segments
+           SET text = $1
+           WHERE id = $2 AND note_id = $3 AND user_id = $4 AND text = $5
+           RETURNING id, speaker, start_ms, text`,
+          [correction.corrected, correction.segmentId, noteId, user.id, correction.original]
+        );
+        const row = res.rows[0];
+        if (row) {
+          updated.push({
+            id: row.id,
+            speaker: row.speaker,
+            startMs: row.start_ms,
+            time: formatMsToTimestamp(row.start_ms),
+            text: row.text,
+          });
+          continue;
+        }
+        // Explain why nothing changed: missing segment vs. text changed since review.
+        const exists = await client.query<{ text: string }>(
+          `SELECT text FROM transcript_segments
+           WHERE id = $1 AND note_id = $2 AND user_id = $3`,
+          [correction.segmentId, noteId, user.id]
+        );
+        skipped.push({
+          segmentId: correction.segmentId,
+          reason: exists.rows[0] ? 'text_changed' : 'not_found',
+        });
+      }
+
+      if (updated.length > 0) {
+        await client.query(
+          `UPDATE notes SET updated_at = now() WHERE id = $1 AND user_id = $2`,
+          [noteId, user.id]
+        );
+      }
+
+      return { updated, skipped };
+    });
+
+    if (result.updated.length > 0) {
+      publishWorkspaceEvent(user.id, { resource: 'transcript', id: noteId, clientId });
+    }
+
+    return NextResponse.json({
+      ok: true,
+      updated: result.updated,
+      updatedCount: result.updated.length,
+      skipped: result.skipped,
+    });
   } catch (err) {
     return apiError(err);
   }
