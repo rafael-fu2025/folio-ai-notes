@@ -9,8 +9,11 @@ export const metadata: Metadata = {
   title: 'Folio — AI Note Taker Workspace',
   description: 'Local-first editorial AI note taker with customizable and local AI endpoints.',
   icons: {
-    icon: [{ url: '/favicon.ico', sizes: 'any' }],
-    shortcut: '/favicon.ico',
+    icon: [
+      { url: '/icon.png?v=2', type: 'image/png', sizes: '48x48' },
+      { url: '/favicon.ico?v=2', sizes: 'any' },
+    ],
+    shortcut: '/icon.png?v=2',
     apple: '/apple-touch-icon.png',
   },
 };
