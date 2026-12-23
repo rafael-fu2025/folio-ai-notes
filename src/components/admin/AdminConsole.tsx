@@ -26,16 +26,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { getAvailableModelOptions, sanitizeModelOptions } from '@/lib/modelOptions';
 import {
   AiConfig,
+  AiModelOption,
   AiProviderProfile,
   AuthUser,
   EMPTY_AI_CONFIG,
   UserRole,
   WorkspaceTier,
 } from '@/lib/types';
-import { CustomSelect, SelectOption } from '@/components/ui/CustomSelect';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
 
 interface AdminStats {
   totalUsers: number;
@@ -133,6 +136,8 @@ function toMaskedDraft(config: AiConfig): AiConfig {
     endpointUrl,
     model: config.model || '',
     modelDisplayName: config.modelDisplayName || '',
+    modelLogo: config.modelLogo || '',
+    models: getAvailableModelOptions(config),
     apiKey: '',
     apiKeys: [],
     temperature,
@@ -158,6 +163,8 @@ function profileToDraft(profile: AiProviderProfile, activeProfileId: string | nu
     endpointUrl: profile.endpointUrl || '',
     model: profile.model || '',
     modelDisplayName: profile.modelDisplayName || '',
+    modelLogo: profile.modelLogo || '',
+    models: getAvailableModelOptions(profile),
     apiKey: '',
     apiKeys: [],
     temperature: profile.temperature,
@@ -190,6 +197,8 @@ function buildAiConfigPayload(
     endpointUrl: config.endpointUrl.trim(),
     model: config.model.trim(),
     modelDisplayName: (config.modelDisplayName || '').trim(),
+    modelLogo: config.modelLogo || '',
+    models: sanitizeModelOptions(config.models),
     temperature: config.temperature,
     tone: config.tone,
     systemPrompt: config.systemPrompt,
@@ -305,6 +314,24 @@ export function AdminConsole() {
       return true;
     }
     return false;
+  }, []);
+
+  const handleModelsChange = useCallback((models: AiModelOption[], activeModel: string) => {
+    // Keep display names untrimmed while the user is typing; payload
+    // sanitization trims and validates everything on save.
+    const next = models.map((m) => ({
+      id: m.id.trim().slice(0, 200),
+      displayName: (m.displayName || '').slice(0, 120),
+      logo: m.logo || '',
+    }));
+    const active = next.find((m) => m.id === activeModel) ?? next[0];
+    setDraft((prev) => ({
+      ...prev,
+      models: next,
+      model: active?.id || '',
+      modelDisplayName: active?.displayName || '',
+      modelLogo: active?.logo || '',
+    }));
   }, []);
 
   const loadOverview = useCallback(async (opts?: { silent?: boolean }) => {
@@ -493,14 +520,6 @@ export function AdminConsole() {
     }
   };
 
-  const modelOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = fetchedModels.map((m) => ({ value: m, label: m }));
-    if (draft.model && !fetchedModels.includes(draft.model)) {
-      opts.unshift({ value: draft.model, label: draft.model, badge: 'Current' });
-    }
-    return opts;
-  }, [fetchedModels, draft.model]);
-
   const buildDraftTestConfig = () => {
     const { activeProfileId: _activeProfileId, ...rest } = buildAiConfigPayload(draft, {
       activeProfileId: null,
@@ -511,38 +530,59 @@ export function AdminConsole() {
   };
 
   const applyPreset = (preset: 'openai' | 'openrouter' | 'ollama' | 'lmstudio') => {
+    const withPresetModel = (
+      prev: AiConfig,
+      patch: Partial<AiConfig>,
+      modelId: string
+    ): AiConfig => ({
+      ...prev,
+      ...patch,
+      model: modelId,
+      modelDisplayName: '',
+      modelLogo: '',
+      models: [{ id: modelId, displayName: '', logo: '' }],
+    });
     if (preset === 'openai') {
       // Custom presets keep any stored key unless the user replaces it explicitly.
       setClearPrimaryKey(false);
-      setDraft((prev) => ({
-        ...prev,
-        provider: 'custom',
-        endpointUrl: 'https://api.openai.com/v1/chat/completions',
-        model: 'gpt-4o-mini',
-        modelDisplayName: '',
-      }));
+      setDraft((prev) =>
+        withPresetModel(
+          prev,
+          {
+            provider: 'custom',
+            endpointUrl: 'https://api.openai.com/v1/chat/completions',
+          },
+          'gpt-4o-mini'
+        )
+      );
     } else if (preset === 'openrouter') {
       setClearPrimaryKey(false);
-      setDraft((prev) => ({
-        ...prev,
-        provider: 'custom',
-        endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
-        model: 'anthropic/claude-3.5-sonnet',
-        modelDisplayName: '',
-      }));
+      setDraft((prev) =>
+        withPresetModel(
+          prev,
+          {
+            provider: 'custom',
+            endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
+          },
+          'anthropic/claude-3.5-sonnet'
+        )
+      );
     } else {
       const hadStoredOrTypedKey = Boolean(draft.hasApiKey || draft.apiKey?.trim());
-      setDraft((prev) => ({
-        ...prev,
-        provider: 'local',
-        endpointUrl:
-          preset === 'ollama'
-            ? 'http://localhost:11434/v1/chat/completions'
-            : 'http://localhost:1234/v1/chat/completions',
-        model: preset === 'ollama' ? 'llama3.2' : 'local-model',
-        modelDisplayName: '',
-        apiKey: '',
-      }));
+      setDraft((prev) =>
+        withPresetModel(
+          prev,
+          {
+            provider: 'local',
+            endpointUrl:
+              preset === 'ollama'
+                ? 'http://localhost:11434/v1/chat/completions'
+                : 'http://localhost:1234/v1/chat/completions',
+            apiKey: '',
+          },
+          preset === 'ollama' ? 'llama3.2' : 'local-model'
+        )
+      );
       // Local presets clear the primary key field; mark the stored key for removal
       // so an old cloud key is not silently reused when saving.
       if (hadStoredOrTypedKey) setClearPrimaryKey(true);
@@ -578,9 +618,20 @@ export function AdminConsole() {
         saveCachedModels(draft.endpointUrl, models);
         setFetchedModels(models);
         setManualModelInput(false);
-        if (!draft.model || !models.includes(draft.model)) {
-          setDraft((prev) => ({ ...prev, model: models[0] }));
-        }
+        setDraft((prev) => {
+          const existing = getAvailableModelOptions(prev);
+          if (prev.model && existing.some((m) => m.id === prev.model)) {
+            return { ...prev, models: existing };
+          }
+          const first = models[0];
+          return {
+            ...prev,
+            model: first,
+            modelDisplayName: '',
+            modelLogo: '',
+            models: existing.length > 0 ? existing : [{ id: first, displayName: '', logo: '' }],
+          };
+        });
         setModelsNotice({
           ok: true,
           msg:
@@ -1189,7 +1240,6 @@ export function AdminConsole() {
   const primaryKeyPlaceholder = draft.hasApiKey
     ? `Stored key${draft.apiKeyHint ? ` (${draft.apiKeyHint})` : ''} — leave blank to keep`
     : 'Enter API key';
-  const modelUsesSelect = fetchedModels.length > 0 && !manualModelInput;
 
   if (loading) {
     return (
@@ -1291,9 +1341,20 @@ export function AdminConsole() {
       {/* Top Bar */}
       <header className="h-14 px-5 bg-white dark:bg-ink-900 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between shrink-0 sticky top-0 z-20">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 r-control bg-accent-600 text-paper-50 flex items-center justify-center">
-            <Shield className="w-4 h-4" aria-hidden="true" />
-          </div>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logo-light.png"
+            alt=""
+            aria-hidden="true"
+            className="w-9 h-9 object-contain dark:hidden"
+          />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logo-dark.png"
+            alt=""
+            aria-hidden="true"
+            className="hidden dark:block w-9 h-9 object-contain"
+          />
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold tracking-tight">Folio Admin Console</span>
@@ -1820,107 +1881,22 @@ export function AdminConsole() {
                     className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
                   />
 
+                  <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
+                    <ModelOptionsEditor
+                      models={draft.models || []}
+                      activeModel={draft.model || ''}
+                      fetchedModels={fetchedModels}
+                      manualInput={manualModelInput}
+                      fetchingModels={fetchingModels}
+                      notice={modelsNotice}
+                      onChange={handleModelsChange}
+                      onFetchModels={handleFetchModels}
+                      onManualInputChange={setManualModelInput}
+                      onToast={showToast}
+                    />
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label
-                          htmlFor={modelUsesSelect ? 'admin-model-select' : 'admin-model-input'}
-                          className="font-semibold"
-                        >
-                          Model
-                        </label>
-                        <div className="flex items-center gap-2">
-                          {fetchedModels.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setManualModelInput((v) => !v)}
-                              className="text-[10px] text-ink-600 dark:text-ink-300 hover:text-ink-900 dark:hover:text-paper-100 underline"
-                            >
-                              {manualModelInput ? 'Pick from list' : 'Type manually'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={fetchingModels}
-                            aria-busy={fetchingModels}
-                            onClick={handleFetchModels}
-                            className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-700 dark:text-paper-200 disabled:opacity-50"
-                          >
-                            {fetchingModels ? (
-                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                            )}
-                            <span>Fetch Models</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {modelUsesSelect ? (
-                        <CustomSelect
-                          id="admin-model-select"
-                          value={draft.model}
-                          onChange={(v) => setDraft((prev) => ({ ...prev, model: v }))}
-                          size="md"
-                          fullWidth
-                          searchable={modelOptions.length > 8}
-                          searchPlaceholder="Filter models..."
-                          ariaLabel="Select global AI model"
-                          options={modelOptions}
-                        />
-                      ) : (
-                        <input
-                          id="admin-model-input"
-                          type="text"
-                          required
-                          value={draft.model}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, model: e.target.value }))}
-                          placeholder="llama3.2 or gpt-4o-mini"
-                          className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                        />
-                      )}
-                      {modelsNotice && (
-                        <p
-                          role={modelsNotice.ok ? 'status' : 'alert'}
-                          className={`mt-1 text-[11px] ${
-                            modelsNotice.ok
-                              ? 'text-accent-700 dark:text-emerald-300'
-                              : 'text-amber-800 dark:text-amber-300'
-                          }`}
-                        >
-                          {modelsNotice.msg}
-                        </p>
-                      )}
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label htmlFor="admin-model-display-name" className="font-semibold">
-                          Model Display Name{' '}
-                          <span className="font-normal text-ink-500 dark:text-ink-400">(optional)</span>
-                        </label>
-                      </div>
-                      <input
-                        id="admin-model-display-name"
-                        type="text"
-                        value={draft.modelDisplayName || ''}
-                        onChange={(e) =>
-                          setDraft((prev) => ({ ...prev, modelDisplayName: e.target.value }))
-                        }
-                        placeholder="e.g. DeepSeek Flash"
-                        maxLength={120}
-                        aria-describedby="admin-model-display-name-help"
-                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-xs focus:outline-none focus:border-accent-600"
-                      />
-                      <p
-                        id="admin-model-display-name-help"
-                        className="mt-1 text-[11px] text-ink-500 dark:text-ink-400"
-                      >
-                        Friendly label shown to users in the workspace and chat instead of the model id.
-                        Leave blank to show the model id.
-                      </p>
-                    </div>
-
                     <div>
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <label htmlFor="admin-primary-key" className="font-semibold">

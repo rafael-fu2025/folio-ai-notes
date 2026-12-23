@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidModelLogoDataUrl } from '@/lib/modelLogo';
 
 export const NOTE_TYPES = [
   'Note',
@@ -172,11 +173,29 @@ export const recipeCreateSchema = z.object({
 
 // ---------- AI configuration ----------
 
+export const aiModelOptionSchema = z.object({
+  id: z.string().trim().min(1).max(200),
+  displayName: z.string().trim().max(120).optional(),
+  logo: z
+    .string()
+    .trim()
+    .max(1_500_000)
+    .refine((v) => v === '' || isValidModelLogoDataUrl(v), 'Invalid model logo image.')
+    .optional(),
+});
+
 export const aiConfigSchema = z.object({
   provider: providerSchema.optional(),
   endpointUrl: z.string().trim().max(2000).optional(),
   model: z.string().trim().max(200).optional(),
   modelDisplayName: z.string().trim().max(120).optional(),
+  modelLogo: z
+    .string()
+    .trim()
+    .max(1_500_000)
+    .refine((v) => v === '' || isValidModelLogoDataUrl(v), 'Invalid model logo image.')
+    .optional(),
+  models: z.array(aiModelOptionSchema).max(50).optional(),
   apiKey: z.string().max(4000).optional(),
   apiKeys: z.array(z.string().max(4000)).max(20).optional(),
   temperature: z.number().finite().min(0).max(2).optional(),
@@ -215,26 +234,52 @@ export const chatTurnSchema = z.object({
   content: z.string().max(20_000),
 });
 
-export const aiChatSchema = z.object({
-  question: z.string().trim().min(1, 'Question is required.').max(20_000),
-  scope: aiScopeSchema.optional(),
-  noteId: uuidSchema.nullable().optional(),
-  stream: z.boolean().optional(),
-  history: z.array(chatTurnSchema).max(50).optional(),
+export const aiChatSchema = z
+  .object({
+    question: z.string().trim().max(20_000).default(''),
+    scope: aiScopeSchema.optional(),
+    noteId: uuidSchema.nullable().optional(),
+    stream: z.boolean().optional(),
+    history: z.array(chatTurnSchema).max(50).optional(),
+  /** Chat attachments to include as model context (text + vision images). */
+  attachmentIds: z.array(uuidSchema).max(100).optional(),
+  /** Optional selected model id (must be in the provider's configured models). */
+  model: z.string().trim().max(200).optional(),
   /** Agentic tool use (default true). Set false for plain single-shot answers. */
   agentic: z.boolean().optional(),
-  /** Optional allowlist/denylist of tool names for this request. */
-  disabledTools: z.array(z.string().trim().max(64)).max(40).optional(),
-  // Deprecated: accepted for backward compatibility but ignored server-side.
-  scopeNotes: z.array(z.unknown()).max(100).optional(),
-  aiConfig: z.unknown().optional(),
-});
+    /** Optional allowlist/denylist of tool names for this request. */
+    disabledTools: z.array(z.string().trim().max(64)).max(40).optional(),
+    // Deprecated: accepted for backward compatibility but ignored server-side.
+    scopeNotes: z.array(z.unknown()).max(100).optional(),
+    aiConfig: z.unknown().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.question.trim() && (!value.attachmentIds || value.attachmentIds.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['question'],
+        message: 'Question or at least one attachment is required.',
+      });
+    }
+  });
 
 export const briefLayoutSchema = z.enum(['hybrid', 'checkin', 'lecture', 'interview', 'executive']);
 
 export const aiBriefSchema = z.object({
   noteId: uuidSchema,
   layout: briefLayoutSchema.optional(),
+});
+
+export const aiLiveNoteSchema = z.object({
+  noteId: uuidSchema,
+  /** Current note draft (may include notes streamed in earlier live increments). */
+  content: z.string().max(2_000_000).optional(),
+});
+
+export const aiNoteMetaSchema = z.object({
+  noteId: uuidSchema,
+  /** Current note content; falls back to the stored note server-side. */
+  content: z.string().max(2_000_000).optional(),
 });
 
 export const aiEnhanceSchema = z.object({

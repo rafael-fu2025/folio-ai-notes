@@ -19,6 +19,8 @@ interface Props {
   shortcut?: string;
   side?: 'top' | 'bottom';
   align?: 'center' | 'left' | 'right';
+  /** Optional layout classes for the trigger wrapper. */
+  className?: string;
   children: ReactNode;
 }
 
@@ -27,6 +29,7 @@ export function Tooltip({
   shortcut,
   side = 'bottom',
   align = 'center',
+  className = '',
   children,
 }: Props) {
   const [visible, setVisible] = useState(false);
@@ -146,7 +149,7 @@ export function Tooltip({
   return (
     <span
       ref={triggerRef}
-      className="relative inline-flex items-center"
+      className={`relative ${className || 'inline-flex items-center'}`}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocusCapture={show}

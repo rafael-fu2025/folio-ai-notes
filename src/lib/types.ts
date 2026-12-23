@@ -1,3 +1,5 @@
+import type { ChatAttachmentMeta } from './chatAttachments';
+
 export type NoteType = 'Note' | 'Meeting' | 'Spec' | 'Research' | 'Daily' | 'Web Clip' | 'Person' | 'Book' | 'Project';
 
 export type WorkspaceView =
@@ -108,12 +110,24 @@ export interface ParsedTask {
   due: string | null;
 }
 
+export interface AiModelOption {
+  id: string;
+  /** Friendly label for this model (falls back to the id). */
+  displayName?: string;
+  /** Data URL logo for this model. */
+  logo?: string;
+}
+
 export interface AiConfig {
   provider: 'custom' | 'local';
   endpointUrl: string;
   model: string;
   /** Friendly label shown to users instead of the raw model id (optional). */
   modelDisplayName?: string;
+  /** Optional data URL for a model/provider logo shown in the chat input. */
+  modelLogo?: string;
+  /** Selectable models for this provider, each with optional display name + logo. */
+  models?: AiModelOption[];
   apiKey: string;
   apiKeys?: string[];
   temperature: number;
@@ -135,6 +149,10 @@ export interface AiProviderProfile {
   model: string;
   /** Friendly label shown to users instead of the raw model id (optional). */
   modelDisplayName?: string;
+  /** Optional data URL for this provider profile's logo. */
+  modelLogo?: string;
+  /** Selectable models for this profile. */
+  models?: AiModelOption[];
   apiKey: string;
   apiKeys: string[];
   temperature: number;
@@ -152,6 +170,8 @@ export const EMPTY_AI_CONFIG: AiConfig = {
   endpointUrl: 'http://localhost:11434/v1/chat/completions',
   model: 'llama3.2',
   modelDisplayName: '',
+  modelLogo: '',
+  models: [],
   apiKey: '',
   apiKeys: [],
   temperature: 0.3,
@@ -192,6 +212,8 @@ export interface AiChatMessage {
   streaming?: boolean;
   toolCalls?: AgentToolCall[];
   thinking?: string;
+  /** File attachments uploaded with this message (user messages). */
+  attachments?: ChatAttachmentMeta[];
 }
 
 export interface EnhanceBlock {
@@ -200,6 +222,8 @@ export interface EnhanceBlock {
   text: string;
   accepted?: boolean;
   dismissed?: boolean;
+  /** How accepting this draft should apply it (default: append). */
+  applyMode?: 'append' | 'replace';
 }
 
 export interface ActionProposal {

@@ -10,6 +10,10 @@ import {
   getCandidateApiKeys,
   isKeyFailoverError,
 } from '@/lib/ai/provider';
+import {
+  isVisionUnsupportedStatus,
+  stripImagesFromMessages,
+} from '@/lib/ai/contentParts';
 import type {
   AgentToolCallRequest,
   AgentToolDefinition,
@@ -289,6 +293,11 @@ export async function openToolChatStream(
   }
   const apiKeys = getCandidateApiKeys(config);
   const payload = JSON.stringify(buildPayload(config, req, true));
+  // Fallback body without image parts for text-only models; only built when
+  // the server rejects multimodal content.
+  const textOnlyReq = stripImagesFromMessages(req);
+  const textOnlyPayload = JSON.stringify(buildPayload(config, textOnlyReq, true));
+  let visionRejected = false;
 
   let lastError: ToolStreamOpenResult = { ok: false, status: 502, error: 'Could not reach AI endpoint.' };
   const signal = req.signal;
@@ -309,7 +318,7 @@ export async function openToolChatStream(
           opened = await safeFetchResponse(url, {
             method: 'POST',
             headers,
-            body: payload,
+            body: visionRejected ? textOnlyPayload : payload,
             allowLocal: config.provider === 'local',
             timeoutMs: STREAM_TIMEOUT_MS,
             signal,
@@ -369,6 +378,13 @@ export async function openToolChatStream(
         cleanup();
         const status = response.status;
         lastError = { ok: false, status, error: `AI endpoint returned HTTP ${status}.` };
+        // Some local models/proxies reject image parts in multipart content.
+        // Retry once without images so the answer still works.
+        if (!visionRejected && isVisionUnsupportedStatus(status, detail)) {
+          visionRejected = true;
+          attempt -= 1;
+          continue;
+        }
         const failover = isKeyFailoverError(status, detail);
         if (failover && k < apiKeys.length - 1) break;
         if (status >= 500 && attempt < MAX_RETRIES) {
@@ -411,6 +427,9 @@ export async function requestToolChat(
   }
   const apiKeys = getCandidateApiKeys(config);
   const payload = JSON.stringify(buildPayload(config, req, false));
+  const textOnlyReq = stripImagesFromMessages(req);
+  const textOnlyPayload = JSON.stringify(buildPayload(config, textOnlyReq, false));
+  let visionRejected = false;
   const signal = req.signal;
 
   let lastError: ToolChatResponse = { ok: false, status: 502, error: 'Could not reach AI endpoint.' };
@@ -425,7 +444,7 @@ export async function requestToolChat(
           fetched = await safeFetchBuffer(url, {
             method: 'POST',
             headers,
-            body: payload,
+            body: visionRejected ? textOnlyPayload : payload,
             allowLocal: config.provider === 'local',
             timeoutMs: DEFAULT_TIMEOUT_MS,
             maxBytes: MAX_RESPONSE_BYTES,
@@ -471,6 +490,11 @@ export async function requestToolChat(
         const status = fetched.status;
         const detail = fetched.text.slice(0, 500);
         lastError = { ok: false, status, error: `AI endpoint returned HTTP ${status}.` };
+        if (!visionRejected && isVisionUnsupportedStatus(status, detail)) {
+          visionRejected = true;
+          attempt -= 1;
+          continue;
+        }
         const failover = isKeyFailoverError(status, detail);
         if (failover && k < apiKeys.length - 1) break;
         if (status >= 500 && attempt < MAX_RETRIES) {

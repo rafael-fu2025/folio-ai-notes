@@ -32,7 +32,7 @@ export interface UseChatDictationOptions {
   onToast?: (msg: string) => void;
 }
 
-export type ChatDictationStatus = 'idle' | 'connecting' | 'listening' | 'error';
+export type ChatDictationStatus = 'idle' | 'connecting' | 'listening' | 'stopping' | 'error';
 
 export interface ChatDictationState {
   /** True when Gemini Live is configured by an admin. */
@@ -40,6 +40,8 @@ export interface ChatDictationState {
   recording: boolean;
   status: ChatDictationStatus;
   error: string | null;
+  /** Rolling history of recent mic loudness (0-100) for the live waveform. */
+  audioLevels: number[];
   start: () => Promise<void>;
   stop: () => void;
   toggle: () => void;
@@ -48,6 +50,8 @@ export interface ChatDictationState {
 const TARGET_SAMPLE_RATE = 16000;
 const MAX_PENDING_SECONDS = 5;
 const GEMINI_SETUP_TIMEOUT_MS = 12000;
+const WAVE_BAR_COUNT = 7;
+const EMPTY_WAVE_LEVELS = Array.from({ length: WAVE_BAR_COUNT }, () => 0);
 const UNAVAILABLE_MESSAGE =
   'Voice input is unavailable until an admin configures a Gemini API key in the Admin Console.';
 const DISCONNECTED_TOAST = 'Voice input disconnected. Tap the mic to try again.';
@@ -73,6 +77,9 @@ export function useChatDictation({
   const [recording, setRecording] = useState(false);
   const [status, setStatus] = useState<ChatDictationStatus>('idle');
   const [error, setError] = useState<string | null>(null);
+  const [audioLevels, setAudioLevels] = useState<number[]>(() => [...EMPTY_WAVE_LEVELS]);
+  const audioLevelsRef = useRef<number[]>([...EMPTY_WAVE_LEVELS]);
+  const smoothedAudioLevelRef = useRef(0);
 
   const geminiConfiguredRef = useRef(geminiConfigured);
   const geminiModelRef = useRef(geminiModel);
@@ -108,6 +115,21 @@ export function useChatDictation({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearStopTimer = useCallback(() => {
+    if (stopTimerRef.current) {
+      clearTimeout(stopTimerRef.current);
+      stopTimerRef.current = null;
+    }
+  }, []);
+
+  const resetAudioLevels = useCallback(() => {
+    smoothedAudioLevelRef.current = 0;
+    const zeros = [...EMPTY_WAVE_LEVELS];
+    audioLevelsRef.current = zeros;
+    setAudioLevels(zeros);
+  }, []);
 
   const cleanupGemini = useCallback(() => {
     geminiReadyRef.current = false;
@@ -166,7 +188,9 @@ export function useChatDictation({
   }, []);
 
   const endSession = useCallback(
-    (opts?: { error?: string; toast?: string }) => {
+    (opts?: { error?: string; toast?: string; nextStatus?: ChatDictationStatus }) => {
+      clearStopTimer();
+      resetAudioLevels();
       sessionRef.current += 1;
       stoppedRef.current = true;
       activeRef.current = false;
@@ -189,11 +213,11 @@ export function useChatDictation({
         setStatus('error');
       } else {
         setError(null);
-        setStatus('idle');
+        setStatus(opts?.nextStatus ?? 'idle');
       }
       if (opts?.toast) onToastRef.current?.(opts.toast);
     },
-    [cleanupGemini]
+    [cleanupGemini, clearStopTimer, resetAudioLevels]
   );
 
   const startGemini = useCallback(
@@ -447,6 +471,27 @@ export function useChatDictation({
       processor.onaudioprocess = (ev) => {
         if (session !== sessionRef.current) return;
         const input = ev.inputBuffer.getChannelData(0);
+
+        // Publish actual mic loudness so the composer waveform reacts to the
+        // user's voice instead of animating statically.
+        let sumSquares = 0;
+        for (let i = 0; i < input.length; i++) {
+          sumSquares += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSquares / Math.max(1, input.length));
+        const target = Math.min(100, Math.round(rms * 500));
+        const prevLevel = smoothedAudioLevelRef.current;
+        let nextLevel =
+          prevLevel === 0 ? target : Math.round(prevLevel * 0.55 + target * 0.45);
+        if (nextLevel < 2) nextLevel = 0;
+        smoothedAudioLevelRef.current = nextLevel;
+        const prevLevels = audioLevelsRef.current;
+        if (nextLevel !== 0 || prevLevels.some((v) => v !== 0)) {
+          const nextLevels = [...prevLevels.slice(1), nextLevel];
+          audioLevelsRef.current = nextLevels;
+          setAudioLevels(nextLevels);
+        }
+
         const pcm16k = resampleTo16k(input, nativeRate);
         if (geminiReadyRef.current) {
           sendAudioFrame(pcm16k);
@@ -484,6 +529,8 @@ export function useChatDictation({
 
   const start = useCallback(async () => {
     if (startingRef.current || activeRef.current) return;
+    clearStopTimer();
+    resetAudioLevels();
     startingRef.current = true;
     stoppedRef.current = false;
     const session = ++sessionRef.current;
@@ -511,32 +558,42 @@ export function useChatDictation({
     } finally {
       startingRef.current = false;
     }
-  }, [cleanupGemini, endSession, startGemini]);
+  }, [cleanupGemini, clearStopTimer, endSession, resetAudioLevels, startGemini]);
 
   const stop = useCallback(() => {
-    endSession();
-  }, [endSession]);
+    if (!recording || status === 'stopping') return;
+    // Stop capture immediately, but keep a brief "stopping" state so the UI
+    // can show that dictation is finishing instead of snapping to idle.
+    endSession({ nextStatus: 'stopping' });
+    stopTimerRef.current = setTimeout(() => {
+      stopTimerRef.current = null;
+      setStatus((curr) => (curr === 'stopping' ? 'idle' : curr));
+    }, 650);
+  }, [endSession, recording, status]);
 
   const toggle = useCallback(() => {
+    if (status === 'stopping') return;
     if (recording) stop();
     else void start();
-  }, [recording, start, stop]);
+  }, [recording, start, status, stop]);
 
   useEffect(() => {
     return () => {
+      clearStopTimer();
       sessionRef.current += 1;
       stoppedRef.current = true;
       activeRef.current = false;
       startingRef.current = false;
       cleanupGemini();
     };
-  }, [cleanupGemini]);
+  }, [cleanupGemini, clearStopTimer]);
 
   return {
     supported: geminiConfigured,
     recording,
     status,
     error,
+    audioLevels,
     start,
     stop,
     toggle,

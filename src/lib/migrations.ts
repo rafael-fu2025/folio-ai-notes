@@ -542,6 +542,71 @@ const modelDisplayNameMigration: Migration = {
   },
 };
 
+/**
+ * Version 8: chat attachments (files uploaded in the AI chat composer) with
+ * extracted text for model context and raw bytes for vision/downloads.
+ * Also persists the attachment metadata snapshot on chat messages.
+ */
+const chatAttachmentsMigration: Migration = {
+  version: 8,
+  name: 'chat-attachments',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS chat_attachments (
+        id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id        UUID NOT NULL,
+        filename       TEXT NOT NULL,
+        mime_type      TEXT NOT NULL,
+        size_bytes     INT NOT NULL,
+        kind           TEXT NOT NULL DEFAULT 'binary',
+        extracted_text TEXT NOT NULL DEFAULT '',
+        note           TEXT NOT NULL DEFAULT '',
+        data           BYTEA NOT NULL,
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT fk_chat_attachments_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_attachments_user_created
+        ON chat_attachments (user_id, created_at DESC);
+      ALTER TABLE ai_chat_messages
+        ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+    `);
+  },
+};
+
+/**
+ * Version 9: optional admin-uploaded model logo (data URL) shown beside the
+ * model name in the chat composer, per global settings and per saved profile.
+ */
+const aiModelLogoMigration: Migration = {
+  version: 9,
+  name: 'ai-model-logo',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_ai_settings
+        ADD COLUMN IF NOT EXISTS model_logo TEXT NOT NULL DEFAULT '';
+      ALTER TABLE system_ai_profiles
+        ADD COLUMN IF NOT EXISTS model_logo TEXT NOT NULL DEFAULT '';
+    `);
+  },
+};
+
+/**
+ * Version 10: multiple selectable models per provider (JSONB array of
+ * { id, displayName?, logo? }), each with its own optional logo/display name.
+ */
+const aiModelOptionsMigration: Migration = {
+  version: 10,
+  name: 'ai-model-options',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_ai_settings
+        ADD COLUMN IF NOT EXISTS models JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE system_ai_profiles
+        ADD COLUMN IF NOT EXISTS models JSONB NOT NULL DEFAULT '[]'::jsonb;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -550,6 +615,9 @@ export const MIGRATIONS: Migration[] = [
   transcriptionSettingsMigration,
   agentAndTranscriptionKeysMigration,
   modelDisplayNameMigration,
+  chatAttachmentsMigration,
+  aiModelLogoMigration,
+  aiModelOptionsMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

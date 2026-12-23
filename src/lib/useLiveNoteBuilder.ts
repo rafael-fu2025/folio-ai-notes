@@ -1,0 +1,374 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+import {
+  composeLiveNoteContent,
+  finalizeLiveNoteContent,
+} from '@/lib/ai/liveNote';
+
+interface LiveNoteBuilderOptions {
+  isRecording: boolean;
+  recordingNoteId: string | null;
+  /** Effective enable flag (user toggle + AI not busy with another action). */
+  enabled: boolean;
+  onToast: (message: string) => void;
+  /** Called once per recording session before the first streamed write. */
+  onBeforeFirstWrite: (noteId: string) => void;
+  /** Called after each streamed note update (e.g. to auto-scroll the editor). */
+  onContentUpdate?: (noteId: string) => void;
+  /** Called once per session after the first non-empty note update. */
+  onFirstBuildComplete?: (noteId: string) => void;
+  /** Called once after recording stops and the grace window expires. */
+  onSessionEnd?: (noteId: string) => void;
+}
+
+interface LiveSession {
+  noteId: string | null;
+  processedCount: number;
+  active: boolean;
+  stopTimer: ReturnType<typeof setTimeout> | null;
+  snapshotted: boolean;
+  metaSuggested: boolean;
+  failed: boolean;
+}
+
+const BUILD_DEBOUNCE_MS = 1_200;
+const STOP_GRACE_MS = 6_000;
+
+/**
+ * While live transcription is recording, incrementally build the note in the
+ * actual note editor: each new finalized transcript segment schedules a
+ * streaming `/api/ai/live-note` call whose Markdown deltas are appended to the
+ * note content in real time. Existing typed content is preserved (append-only).
+ */
+export function useLiveNoteBuilder({
+  isRecording,
+  recordingNoteId,
+  enabled,
+  onToast,
+  onBeforeFirstWrite,
+  onContentUpdate,
+  onFirstBuildComplete,
+  onSessionEnd,
+}: LiveNoteBuilderOptions): { writing: boolean } {
+  const [writing, setWriting] = useState(false);
+  const notes = useWorkspaceStore((s) => s.notes);
+
+  const callbacksRef = useRef({
+    onToast,
+    onBeforeFirstWrite,
+    onContentUpdate,
+    onFirstBuildComplete,
+    onSessionEnd,
+  });
+  callbacksRef.current = {
+    onToast,
+    onBeforeFirstWrite,
+    onContentUpdate,
+    onFirstBuildComplete,
+    onSessionEnd,
+  };
+
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const mountedRef = useRef(true);
+  const wasRecordingRef = useRef(false);
+  const sessionRef = useRef<LiveSession>({
+    noteId: null,
+    processedCount: 0,
+    active: false,
+    stopTimer: null,
+    snapshotted: false,
+    metaSuggested: false,
+    failed: false,
+  });
+  const writingRef = useRef(false);
+  const pendingRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const scheduleBuildRef = useRef<(delayMs?: number) => void>(() => undefined);
+  const runBuildRef = useRef<() => Promise<void>>(async () => undefined);
+
+  const countNoteId = recordingNoteId || sessionRef.current.noteId;
+  const recordingNote = countNoteId
+    ? notes.find((n) => n.id === countNoteId)
+    : undefined;
+  const transcriptCount = recordingNote?.transcript.length ?? 0;
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const scheduleBuild = useCallback(
+    (delayMs = BUILD_DEBOUNCE_MS) => {
+      if (!mountedRef.current) return;
+      clearTimer();
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        void runBuildRef.current();
+      }, delayMs);
+    },
+    [clearTimer]
+  );
+  scheduleBuildRef.current = scheduleBuild;
+
+  const markFirstBuildComplete = useCallback((noteId: string) => {
+    const session = sessionRef.current;
+    if (session.noteId !== noteId || session.metaSuggested) return;
+    session.metaSuggested = true;
+    callbacksRef.current.onFirstBuildComplete?.(noteId);
+  }, []);
+
+  const runBuild = useCallback(async () => {
+    if (!mountedRef.current) return;
+    if (!enabledRef.current) return;
+    const session = sessionRef.current;
+    if (!session.active || !session.noteId || session.failed) return;
+    if (writingRef.current) {
+      pendingRef.current = true;
+      return;
+    }
+
+    const noteId = session.noteId;
+    const state = useWorkspaceStore.getState();
+    const note = state.notes.find((n) => n.id === noteId);
+    if (!note || note.isPrivate) return;
+    const currentCount = note.transcript.length;
+    if (currentCount <= session.processedCount) return;
+
+    writingRef.current = true;
+    pendingRef.current = false;
+    session.processedCount = currentCount;
+    setWriting(true);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const existingContent = note.content;
+    let lastWritten = existingContent;
+    let accumulated = '';
+
+    try {
+      if (!session.snapshotted) {
+        session.snapshotted = true;
+        callbacksRef.current.onBeforeFirstWrite(noteId);
+      }
+
+      const res = await fetch('/api/ai/live-note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ noteId, content: existingContent }),
+      });
+
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Live AI notes failed — check AI settings.');
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('text/event-stream') || !res.body) {
+        const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+        if (data.error) throw new Error(data.error);
+        accumulated = data.text || '';
+        if (finalizeInto(noteId, existingContent, accumulated, lastWritten)) {
+          markFirstBuildComplete(noteId);
+        }
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamError: string | null = null;
+      let stoppedForEdit = false;
+
+      const applyFragment = (fragment: string) => {
+        accumulated = fragment;
+        const current = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+        if (!current) {
+          stoppedForEdit = true;
+          controller.abort();
+          return;
+        }
+        // User typed in the editor mid-stream: never overwrite their edit.
+        if (current.content !== lastWritten) {
+          stoppedForEdit = true;
+          controller.abort();
+          return;
+        }
+        const next = composeLiveNoteContent(existingContent, accumulated);
+        useWorkspaceStore.getState().updateNote(noteId, { content: next }, false);
+        lastWritten = next;
+        callbacksRef.current.onContentUpdate?.(noteId);
+      };
+
+      while (!stoppedForEdit) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? '';
+        for (const frame of frames) {
+          const line = frame.trim();
+          if (!line.startsWith('data:')) continue;
+          let payload: { type?: string; text?: string; error?: string };
+          try {
+            payload = JSON.parse(line.slice(5).trim()) as typeof payload;
+          } catch {
+            continue;
+          }
+          if (payload.type === 'delta' && payload.text) {
+            applyFragment(accumulated + payload.text);
+            if (stoppedForEdit) break;
+          } else if (payload.type === 'done') {
+            if (!accumulated && payload.text) {
+              applyFragment(payload.text);
+            }
+            break;
+          } else if (payload.type === 'error') {
+            streamError = payload.error || 'Live notes stream was interrupted.';
+            break;
+          }
+        }
+      }
+      if (stoppedForEdit) return;
+      if (streamError) throw new Error(streamError);
+
+      const current = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+      if (current && current.content === lastWritten) {
+        const finalContent = finalizeLiveNoteContent(existingContent, accumulated);
+        useWorkspaceStore.getState().updateNote(noteId, { content: finalContent }, true);
+        if (finalContent !== current.content) {
+          callbacksRef.current.onContentUpdate?.(noteId);
+          markFirstBuildComplete(noteId);
+        }
+      }
+    } catch (err) {
+      const aborted = (err as { name?: string })?.name === 'AbortError';
+      if (!aborted && mountedRef.current && !session.failed) {
+        session.failed = true;
+        const message = err instanceof Error && err.message ? err.message : '';
+        callbacksRef.current.onToast(
+          message.startsWith('Live AI notes')
+            ? message
+            : `Live AI notes: ${message || 'could not generate live notes.'}`
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      writingRef.current = false;
+      if (mountedRef.current) setWriting(false);
+      const latestSession = sessionRef.current;
+      const latestNote = useWorkspaceStore
+        .getState()
+        .notes.find((n) => n.id === noteId);
+      const hasMore =
+        pendingRef.current ||
+        (latestNote?.transcript.length ?? 0) > latestSession.processedCount;
+      pendingRef.current = false;
+      if (
+        mountedRef.current &&
+        latestSession.active &&
+        latestSession.noteId === noteId &&
+        !latestSession.failed &&
+        hasMore
+      ) {
+        scheduleBuildRef.current(600);
+      }
+    }
+  }, [markFirstBuildComplete]);
+  runBuildRef.current = runBuild;
+
+  function finalizeInto(
+    noteId: string,
+    existingContent: string,
+    fragment: string,
+    lastWritten: string
+  ): boolean {
+    const current = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+    if (!current || current.content !== lastWritten) return false;
+    const finalContent = finalizeLiveNoteContent(existingContent, fragment);
+    if (finalContent === current.content) return false;
+    useWorkspaceStore.getState().updateNote(noteId, { content: finalContent }, true);
+    callbacksRef.current.onContentUpdate?.(noteId);
+    return true;
+  }
+
+  // Manage recording session lifecycle (start resets cursor; stop keeps a short
+  // grace window so the final flushed transcript segment is still processed).
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (isRecording && recordingNoteId) {
+      const justStarted = !wasRecordingRef.current || session.noteId !== recordingNoteId;
+      if (session.stopTimer) {
+        clearTimeout(session.stopTimer);
+        session.stopTimer = null;
+      }
+      if (justStarted) {
+        const note = useWorkspaceStore.getState().notes.find((n) => n.id === recordingNoteId);
+        sessionRef.current = {
+          noteId: recordingNoteId,
+          processedCount: note?.transcript.length ?? 0,
+          active: true,
+          stopTimer: null,
+          snapshotted: false,
+          metaSuggested: false,
+          failed: false,
+        };
+      } else {
+        session.active = true;
+      }
+      wasRecordingRef.current = true;
+      return;
+    }
+    if (!isRecording && session.active) {
+      wasRecordingRef.current = false;
+      if (!session.stopTimer) {
+        session.stopTimer = setTimeout(() => {
+          const current = sessionRef.current;
+          current.active = false;
+          current.stopTimer = null;
+          if (current.noteId) callbacksRef.current.onSessionEnd?.(current.noteId);
+        }, STOP_GRACE_MS);
+      }
+    }
+  }, [isRecording, recordingNoteId]);
+
+  // Each new transcript segment during (or just after) recording triggers a
+  // debounced live-note build.
+  useEffect(() => {
+    if (!enabled) return;
+    const session = sessionRef.current;
+    if (!session.active || !session.noteId || session.failed) return;
+    if (transcriptCount <= session.processedCount) return;
+    scheduleBuild();
+  }, [transcriptCount, enabled, isRecording, scheduleBuild]);
+
+  // Turning live notes off cancels any scheduled build (an in-flight stream is
+  // allowed to finish so the note does not end mid-sentence).
+  useEffect(() => {
+    if (!enabled) {
+      clearTimer();
+      pendingRef.current = false;
+    }
+  }, [enabled, clearTimer]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+      abortRef.current?.abort();
+      if (sessionRef.current.stopTimer) {
+        clearTimeout(sessionRef.current.stopTimer);
+        sessionRef.current.stopTimer = null;
+      }
+    };
+  }, [clearTimer]);
+
+  return { writing };
+}

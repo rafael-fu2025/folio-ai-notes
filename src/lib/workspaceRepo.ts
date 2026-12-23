@@ -15,6 +15,7 @@ import {
   type AiConfigMergeInput,
 } from '@/lib/aiConfigMask';
 import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
+import { sanitizeModelOptions } from '@/lib/modelOptions';
 import { NotFoundError } from '@/lib/api';
 import { assertNotebookCapacityByUserId } from '@/lib/tierGuards';
 import {
@@ -138,7 +139,7 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         [userId]
       ),
       getPool().query<AiSettingsRow>(
-        `SELECT provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+        `SELECT provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
          FROM system_ai_settings WHERE id = 1`
       ),
       pool.query<{ id: string; name: string; prompt: string }>(
@@ -184,8 +185,9 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         is_error: boolean;
         tool_calls: AgentToolCall[] | null;
         thinking: string | null;
+        attachments: AiChatMessage['attachments'] | null;
       }>(
-        `SELECT id, role, content, citations, insertable, is_error, tool_calls, thinking
+        `SELECT id, role, content, citations, insertable, is_error, tool_calls, thinking, attachments
          FROM ai_chat_messages
          WHERE user_id = $1
          ORDER BY created_at ASC`,
@@ -309,6 +311,10 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         ? (r.tool_calls as AgentToolCall[])
         : undefined,
     thinking: r.thinking || undefined,
+    attachments:
+      Array.isArray(r.attachments) && r.attachments.length > 0
+        ? r.attachments
+        : undefined,
   }));
   const aiChatSummary = chatSessRes.rows[0]?.summary || '';
   const aiCompactedCount = Number(chatSessRes.rows[0]?.compacted_count || 0);
@@ -390,7 +396,7 @@ export interface SyncNoteDerivedOptions {
 
 async function loadAiConfigForClient(client: PoolClient): Promise<AiConfig> {
   const res = await client.query<AiSettingsRow>(
-    `SELECT provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+    `SELECT provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
      FROM system_ai_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -550,6 +556,8 @@ interface AiSettingsRow {
   base_url: string;
   model: string;
   model_display_name?: string | null;
+  model_logo?: string | null;
+  models?: unknown;
   api_key_enc: string | null;
   api_keys_enc: string | null;
   temperature: number;
@@ -578,6 +586,8 @@ function rowToAiConfig(row: AiSettingsRow, activeProfileIdOverride?: string | nu
     endpointUrl: row.base_url || '',
     model: row.model || '',
     modelDisplayName: row.model_display_name || '',
+    modelLogo: row.model_logo || '',
+    models: sanitizeModelOptions(row.models),
     apiKey: decryptSecret(row.api_key_enc),
     apiKeys: parseBackupKeys(row.api_keys_enc),
     temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
@@ -596,6 +606,8 @@ function rowToAiProviderProfile(row: AiProfileRow): AiProviderProfile {
     endpointUrl: config.endpointUrl,
     model: config.model,
     modelDisplayName: config.modelDisplayName || '',
+    modelLogo: config.modelLogo || '',
+    models: config.models || [],
     apiKey: config.apiKey,
     apiKeys: config.apiKeys ?? [],
     temperature: config.temperature,
@@ -646,13 +658,15 @@ async function persistSystemAiSettings(
 ): Promise<ReturnType<typeof sealAiConfigSecrets>> {
   const stored = sealAiConfigSecrets(config);
   await getPool().query(
-    `INSERT INTO system_ai_settings (id, provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+    `INSERT INTO system_ai_settings (id, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, now())
      ON CONFLICT (id) DO UPDATE SET
        provider = EXCLUDED.provider,
        base_url = EXCLUDED.base_url,
        model = EXCLUDED.model,
        model_display_name = EXCLUDED.model_display_name,
+       model_logo = EXCLUDED.model_logo,
+       models = EXCLUDED.models,
        api_key_enc = EXCLUDED.api_key_enc,
        api_keys_enc = EXCLUDED.api_keys_enc,
        temperature = EXCLUDED.temperature,
@@ -665,6 +679,8 @@ async function persistSystemAiSettings(
       config.endpointUrl,
       config.model,
       config.modelDisplayName || '',
+      config.modelLogo || '',
+      JSON.stringify(config.models || []),
       stored.apiKeyEncrypted,
       stored.apiKeysEncrypted,
       config.temperature,
@@ -679,7 +695,7 @@ async function persistSystemAiSettings(
 export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
   await ensureDatabaseReady();
   const res = await getPool().query<AiSettingsRow>(
-    `SELECT provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+    `SELECT provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
      FROM system_ai_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -705,6 +721,8 @@ export async function saveGlobalAiConfig(body: AiConfigMergeInput): Promise<AiCo
     endpointUrl: merged.endpointUrl,
     model: merged.model,
     modelDisplayName: merged.modelDisplayName || '',
+    modelLogo: merged.modelLogo || '',
+    models: merged.models || [],
     apiKey: stored.apiKeyPlain,
     apiKeys: stored.backupKeys,
     temperature: merged.temperature,
@@ -720,7 +738,7 @@ export async function saveGlobalAiConfig(body: AiConfigMergeInput): Promise<AiCo
 export async function listAiProviderProfiles(): Promise<AiProviderProfile[]> {
   await ensureDatabaseReady();
   const res = await getPool().query<AiProfileRow>(
-    `SELECT id, name, provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
+    `SELECT id, name, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
      FROM system_ai_profiles
      ORDER BY updated_at DESC`
   );
@@ -744,7 +762,7 @@ export async function saveAiProviderProfile(input: {
   let existingProfile: AiProfileRow | null = null;
   if (input.id) {
     const ex = await pool.query<AiProfileRow>(
-      `SELECT id, name, provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
+      `SELECT id, name, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
        FROM system_ai_profiles
        WHERE id = $1`,
       [input.id]
@@ -765,9 +783,10 @@ export async function saveAiProviderProfile(input: {
   if (input.id) {
     const upd = await pool.query<{ id: string; updated_at: Date }>(
       `UPDATE system_ai_profiles
-       SET name = $1, provider = $2, base_url = $3, model = $4, model_display_name = $5, api_key_enc = $6,
-           api_keys_enc = $7, temperature = $8, tone = $9, system_prompt = $10, updated_at = now()
-       WHERE id = $11
+       SET name = $1, provider = $2, base_url = $3, model = $4, model_display_name = $5, model_logo = $6,
+           models = $7::jsonb, api_key_enc = $8, api_keys_enc = $9, temperature = $10, tone = $11,
+           system_prompt = $12, updated_at = now()
+       WHERE id = $13
        RETURNING id, updated_at`,
       [
         cleanName,
@@ -775,6 +794,8 @@ export async function saveAiProviderProfile(input: {
         merged.endpointUrl,
         merged.model,
         merged.modelDisplayName || '',
+        merged.modelLogo || '',
+        JSON.stringify(merged.models || []),
         stored.apiKeyEncrypted,
         stored.apiKeysEncrypted,
         merged.temperature,
@@ -789,8 +810,8 @@ export async function saveAiProviderProfile(input: {
     row = upd.rows[0];
   } else {
     const ins = await pool.query<{ id: string; updated_at: Date }>(
-      `INSERT INTO system_ai_profiles (name, provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO system_ai_profiles (name, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12)
        RETURNING id, updated_at`,
       [
         cleanName,
@@ -798,6 +819,8 @@ export async function saveAiProviderProfile(input: {
         merged.endpointUrl,
         merged.model,
         merged.modelDisplayName || '',
+        merged.modelLogo || '',
+        JSON.stringify(merged.models || []),
         stored.apiKeyEncrypted,
         stored.apiKeysEncrypted,
         merged.temperature,
@@ -815,6 +838,8 @@ export async function saveAiProviderProfile(input: {
     endpointUrl: merged.endpointUrl,
     model: merged.model,
     modelDisplayName: merged.modelDisplayName || '',
+    modelLogo: merged.modelLogo || '',
+    models: merged.models || [],
     apiKey: stored.apiKeyPlain,
     apiKeys: stored.backupKeys,
     temperature: merged.temperature,
@@ -829,6 +854,8 @@ export async function saveAiProviderProfile(input: {
       endpointUrl: merged.endpointUrl,
       model: merged.model,
       modelDisplayName: merged.modelDisplayName || '',
+      modelLogo: merged.modelLogo || '',
+      models: merged.models || [],
       apiKey: stored.apiKeyPlain,
       apiKeys: stored.backupKeys,
       temperature: merged.temperature,
@@ -847,7 +874,7 @@ export async function activateAiProviderProfile(profileId: string): Promise<AiCo
   await ensureDatabaseReady();
   const pool = getPool();
   const res = await pool.query<AiProfileRow>(
-    `SELECT id, name, provider, base_url, model, model_display_name, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
+    `SELECT id, name, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
      FROM system_ai_profiles
      WHERE id = $1`,
     [profileId]
@@ -967,6 +994,7 @@ export async function clearWorkspaceData(): Promise<void> {
       'flashcards',
       'ai_chat_messages',
       'ai_chat_sessions',
+      'chat_attachments',
       'whiteboard_boards',
       'ai_recipes',
       'notes',

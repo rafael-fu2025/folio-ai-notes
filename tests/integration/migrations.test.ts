@@ -27,7 +27,7 @@ describeDb('versioned database migrations', () => {
     g.folioSchemaReady = undefined;
   });
 
-  it('records migration versions 1-7 in schema_migrations', async () => {
+  it('records migration versions 1-10 in schema_migrations', async () => {
     const res = await pool.query<{ version: number; name: string }>(
       `SELECT version, name FROM schema_migrations ORDER BY version ASC`
     );
@@ -39,6 +39,9 @@ describeDb('versioned database migrations', () => {
     expect(byVersion.get(5)).toBe('transcription-settings');
     expect(byVersion.get(6)).toBe('agent-tools-transcription-keys');
     expect(byVersion.get(7)).toBe('ai-model-display-name');
+    expect(byVersion.get(8)).toBe('chat-attachments');
+    expect(byVersion.get(9)).toBe('ai-model-logo');
+    expect(byVersion.get(10)).toBe('ai-model-options');
   });
 
   it('creates all expected tables', async () => {
@@ -63,6 +66,7 @@ describeDb('versioned database migrations', () => {
       'system_transcription_settings',
       'ai_chat_sessions',
       'ai_chat_messages',
+      'chat_attachments',
       'flashcards',
       'whiteboard_boards',
       'audit_logs',
@@ -119,13 +123,22 @@ describeDb('versioned database migrations', () => {
     expect(settingsCols.has('api_keys_enc')).toBe(true);
     expect(settingsCols.has('active_profile_id')).toBe(true);
     expect(settingsCols.has('model_display_name')).toBe(true);
+    expect(settingsCols.has('model_logo')).toBe(true);
+    expect(settingsCols.has('models')).toBe(true);
 
     const profileCols = await columns('system_ai_profiles');
     expect(profileCols.has('model_display_name')).toBe(true);
+    expect(profileCols.has('model_logo')).toBe(true);
+    expect(profileCols.has('models')).toBe(true);
 
     const chatMessageCols = await columns('ai_chat_messages');
     expect(chatMessageCols.has('tool_calls')).toBe(true);
     expect(chatMessageCols.has('thinking')).toBe(true);
+    expect(chatMessageCols.has('attachments')).toBe(true);
+
+    const chatAttachmentCols = await columns('chat_attachments');
+    expect(chatAttachmentCols.has('extracted_text')).toBe(true);
+    expect(chatAttachmentCols.has('data')).toBe(true);
 
     const transcriptionCols = await columns('system_transcription_settings');
     expect(transcriptionCols.has('gemini_api_keys_enc')).toBe(true);
@@ -179,6 +192,7 @@ describeDb('versioned database migrations', () => {
       'action_proposals',
       'ai_chat_sessions',
       'ai_chat_messages',
+      'chat_attachments',
       'flashcards',
       'ai_settings',
     ]) {

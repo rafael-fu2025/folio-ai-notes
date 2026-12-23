@@ -138,7 +138,11 @@ interface WorkspaceState {
   openOrCreateDailyNote: (dateIso?: string) => Promise<void>;
   updateNote: (id: string, patch: Partial<Note>, immediate?: boolean) => void;
   toggleTaskInNote: (noteId: string, lineIndex: number) => void;
-  saveSnapshot: (noteId: string, reason: string) => Promise<boolean>;
+  saveSnapshot: (
+    noteId: string,
+    reason: string,
+    snapshot?: { title?: string; content?: string }
+  ) => Promise<boolean>;
   restoreSnapshot: (noteId: string, snapshotId: string) => Promise<boolean>;
   addTranscriptSegments: (noteId: string, segments: TranscriptSegment[]) => void;
   updateTranscriptSegment: (
@@ -794,12 +798,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     get().updateNote(noteId, { content: lines.join('\n') }, true);
   },
 
-  saveSnapshot: async (noteId, reason) => {
+  saveSnapshot: async (noteId, reason, snapshot) => {
     try {
       const res = await fetch(`/api/notes/${noteId}/snapshots`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({
+          reason,
+          ...(snapshot?.title !== undefined ? { title: snapshot.title } : {}),
+          ...(snapshot?.content !== undefined ? { content: snapshot.content } : {}),
+        }),
       });
       if (!res.ok) return false;
       const snap = await res.json();

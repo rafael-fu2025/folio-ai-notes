@@ -151,6 +151,7 @@ export async function DELETE(req: Request, context: { params: { id: string } }) 
       await client.query(`DELETE FROM flashcards WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [targetId]);
+      await client.query(`DELETE FROM chat_attachments WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM whiteboard_boards WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM users WHERE id = $1`, [targetId]);
     });
