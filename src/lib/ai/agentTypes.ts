@@ -1,4 +1,5 @@
 import type { AuthUser } from '@/lib/types';
+import type { ChatContentPart } from '@/lib/ai/contentParts';
 
 /**
  * Shared contracts for the agentic chat pipeline.
@@ -72,7 +73,7 @@ export type AgentSseEvent =
 /** Chat message shaped for GPT-style tool calling. */
 export interface OpenAiChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   tool_calls?: Array<{
     id: string;
     type: 'function';

@@ -10,6 +10,7 @@ import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  ArrowDown,
   ArrowUp,
   ArrowUpDown,
   AudioLines,
@@ -29,7 +30,6 @@ import {
   ChevronRight,
   Copy,
   Download,
-  Feather,
   FileCode2,
   FileDown,
   FileText,
@@ -87,11 +87,25 @@ import {
   getWordCount,
 } from '@/lib/parsers/noteParser';
 import { ActionProposal, AgentToolCall, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment } from '@/lib/types';
+import {
+  classifyFile,
+  formatBytes,
+  guessMimeType,
+  type ChatAttachmentKind,
+  type ChatAttachmentMeta,
+} from '@/lib/chatAttachments';
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
 import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspace/EditorToolbar';
 import { useLiveTranscription } from '@/lib/useLiveTranscription';
 import { useChatDictation } from '@/lib/useChatDictation';
+import { useLiveNoteBuilder } from '@/lib/useLiveNoteBuilder';
+import {
+  buildNoteMetaPatch,
+  sanitizeSuggestedTags,
+  sanitizeSuggestedTitle,
+} from '@/lib/noteMeta';
+import { getAvailableModelOptions, resolveModelSelection } from '@/lib/modelOptions';
 import { AgentToolSteps } from '@/components/workspace/chat/AgentToolSteps';
 import { ThinkingBlock } from '@/components/workspace/chat/ThinkingBlock';
 import { ChatComposer } from '@/components/workspace/chat/ChatComposer';
@@ -128,6 +142,7 @@ function withDictationTail(base: string, tail: string): string {
 }
 
 const ASSISTANT_WIDTH_KEY = 'folio:assistant-width';
+const SELECTED_CHAT_MODEL_KEY = 'folio:selected-chat-model';
 const ASSISTANT_MIN_WIDTH = 280;
 const ASSISTANT_MAX_WIDTH = 720;
 const ASSISTANT_DEFAULT_WIDTH = 304;
@@ -135,6 +150,15 @@ const ASSISTANT_DEFAULT_WIDTH = 304;
 function clampAssistantWidth(width: number): number {
   if (!Number.isFinite(width)) return ASSISTANT_DEFAULT_WIDTH;
   return Math.min(ASSISTANT_MAX_WIDTH, Math.max(ASSISTANT_MIN_WIDTH, Math.round(width)));
+}
+
+function readStoredChatModel(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(SELECTED_CHAT_MODEL_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 function readStoredAssistantWidth(): number {
@@ -210,9 +234,19 @@ function AuthScreen({ onLogin, onRegister, onToast }: AuthScreenProps) {
     <div className="h-full w-full overflow-y-auto flex items-center justify-center p-4 sm:p-6 bg-paper-50 dark:bg-ink-950">
       <div className="w-full max-w-sm r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl p-6 space-y-5">
         <div className="space-y-1.5 text-center">
-          <div className="inline-flex w-10 h-10 r-panel bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 items-center justify-center">
-            <Feather className="w-5 h-5" />
-          </div>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logo-light.png"
+            alt="Folio logo"
+            className="inline-block w-12 h-12 object-contain dark:hidden"
+          />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logo-dark.png"
+            alt=""
+            aria-hidden="true"
+            className="hidden dark:inline-block w-12 h-12 object-contain"
+          />
           <h1 className="text-lg font-semibold tracking-tight">Folio</h1>
           <p className="text-xs text-ink-500 dark:text-ink-400">
             Sign in to open your private AI note workspace.
@@ -349,6 +383,43 @@ export function FolioWorkspace() {
   const dictationBaseRef = useRef('');
   // Agent mode (tools enabled) vs Quick (direct answer).
   const [aiAgentic, setAiAgentic] = useState(true);
+  // Model chosen by the user from the provider's configured model list.
+  const [selectedChatModel, setSelectedChatModel] = useState<string>(() =>
+    readStoredChatModel()
+  );
+  const chatModelOptions = useMemo(
+    () => getAvailableModelOptions(store.aiConfig),
+    [store.aiConfig]
+  );
+  const activeChatModel = useMemo(
+    () => resolveModelSelection(store.aiConfig, selectedChatModel),
+    [store.aiConfig, selectedChatModel]
+  );
+  const activeChatModelId = activeChatModel?.id || store.aiConfig.model || '';
+  const activeChatModelName = activeChatModel?.displayName || '';
+  const activeChatModelLogo = activeChatModel?.logo || '';
+
+  useEffect(() => {
+    if (!activeChatModel?.id) return;
+    if (selectedChatModel === activeChatModel.id) return;
+    setSelectedChatModel(activeChatModel.id);
+    try {
+      window.localStorage.setItem(SELECTED_CHAT_MODEL_KEY, activeChatModel.id);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeChatModel, selectedChatModel]);
+
+  const handleChatModelSelect = (modelId: string) => {
+    const match = chatModelOptions.find((opt) => opt.id === modelId);
+    if (!match) return;
+    setSelectedChatModel(match.id);
+    try {
+      window.localStorage.setItem(SELECTED_CHAT_MODEL_KEY, match.id);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [aiLoading, setAiLoading] = useState(false);
   const [aiBusyAction, setAiBusyAction] = useState<QuickAiAction | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
@@ -370,6 +441,7 @@ export function FolioWorkspace() {
   const [focusedCalendarEventId, setFocusedCalendarEventId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcriptCorrectOpen, setTranscriptCorrectOpen] = useState(false);
+  const [liveNotesEnabled, setLiveNotesEnabled] = useState(true);
   const [manualSpeaker, setManualSpeaker] = useState('');
   const [manualTime, setManualTime] = useState('00:00');
   const [manualLine, setManualLine] = useState('');
@@ -385,6 +457,8 @@ export function FolioWorkspace() {
   const [wikiQuery, setWikiQuery] = useState<string | null>(null);
   const [wikiIndex, setWikiIndex] = useState(0);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [chatAttachments, setChatAttachments] = useState<ChatAttachmentMeta[]>([]);
+  const [uploadingChatAttachments, setUploadingChatAttachments] = useState(false);
   const [clipModalOpen, setClipModalOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -395,10 +469,13 @@ export function FolioWorkspace() {
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatAtBottomRef = useRef(true);
+  const [showChatScrollDown, setShowChatScrollDown] = useState(false);
   const createFlashcardRef = useRef<() => void>(() => {});
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [assistantOpen, setAssistantOpen] = useState(true);
+  const focusRestoreRef = useRef<{ sidebar: boolean; assistant: boolean } | null>(null);
   const [assistantWidth, setAssistantWidth] = useState<number>(ASSISTANT_DEFAULT_WIDTH);
   const [assistantResizing, setAssistantResizing] = useState(false);
   const assistantWidthRef = useRef(ASSISTANT_DEFAULT_WIDTH);
@@ -455,6 +532,62 @@ export function FolioWorkspace() {
     store.updateNote(noteId, patch);
   };
 
+  // Titles previously suggested by AI for each note, so a later AI title can
+  // refine its own suggestion but never overwrite a title the user typed.
+  const aiSuggestedTitlesRef = useRef<Map<string, string>>(new Map());
+
+  const fetchNoteMetaSuggestion = async (
+    noteId: string,
+    content?: string
+  ): Promise<{ title: string; tags: string[] } | null> => {
+    try {
+      const res = await fetch('/api/ai/note-meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ noteId, ...(content !== undefined ? { content } : {}) }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json().catch(() => null)) as {
+        title?: unknown;
+        tags?: unknown;
+      } | null;
+      if (!data) return null;
+      return {
+        title: sanitizeSuggestedTitle(data.title),
+        tags: sanitizeSuggestedTags(data.tags),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const buildNoteMetaPatchFor = (
+    note: { id: string; title: string; tags: string[] },
+    suggestion: { title?: string; tags?: string[] } | null
+  ): { title?: string; tags?: string[] } => {
+    if (!suggestion) return {};
+    const patch = buildNoteMetaPatch(
+      { title: note.title, tags: note.tags },
+      suggestion,
+      { previousAiTitle: aiSuggestedTitlesRef.current.get(note.id) ?? null }
+    );
+    if (patch.title) aiSuggestedTitlesRef.current.set(note.id, patch.title);
+    return patch;
+  };
+
+  const applyLiveNoteMeta = async (noteId: string) => {
+    const note = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+    if (!note || note.isPrivate) return;
+    if (!note.content.trim() && note.transcript.length === 0) return;
+    const suggestion = await fetchNoteMetaSuggestion(noteId, note.content);
+    if (!suggestion) return;
+    const latest = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+    if (!latest) return;
+    const patch = buildNoteMetaPatchFor(latest, suggestion);
+    if (Object.keys(patch).length === 0) return;
+    store.updateNote(noteId, patch, false);
+  };
+
   const transcription = useLiveTranscription({
     noteId: store.activeNoteId,
     speakerLabel: liveSpeaker,
@@ -466,6 +599,34 @@ export function FolioWorkspace() {
       setTranscriptOpen(true);
     },
     onToast: showToast,
+  });
+
+  // While live transcription runs, have AI append new notes into the note
+  // editor as each transcript segment is finalized (streamed live typing).
+  const { writing: liveNoteWriting } = useLiveNoteBuilder({
+    isRecording: transcription.isRecording,
+    recordingNoteId: transcription.recordingNoteId,
+    enabled: liveNotesEnabled && aiBusyAction === null && !aiLoading,
+    onToast: showToast,
+    onBeforeFirstWrite: async (noteId) => {
+      const note = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+      if (!note) return;
+      pushUndoCheckpoint(note.id, note.title, note.content);
+      await store.saveSnapshot(note.id, 'Before live AI notes');
+    },
+    onContentUpdate: (noteId) => {
+      if (useWorkspaceStore.getState().activeNoteId !== noteId) return;
+      requestAnimationFrame(() => {
+        const el = editorRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    },
+    onFirstBuildComplete: (noteId) => {
+      void applyLiveNoteMeta(noteId);
+    },
+    onSessionEnd: (noteId) => {
+      void applyLiveNoteMeta(noteId);
+    },
   });
 
   const dictation = useChatDictation({
@@ -734,15 +895,39 @@ export function FolioWorkspace() {
     setMobileListOpen(false);
   }, [store.activeNoteId]);
 
-  // Keep the newest chat message in view while streaming
+  // Keep the newest chat message in view while streaming, unless the user
+  // has scrolled up to read older responses.
   const lastAiMessageText = store.aiMessages[store.aiMessages.length - 1]?.text ?? '';
   const lastAiMessageStreaming = Boolean(store.aiMessages[store.aiMessages.length - 1]?.streaming);
   useEffect(() => {
     if (aiTab !== 'ask') return;
+    chatAtBottomRef.current = true;
+    setShowChatScrollDown(false);
+  }, [aiTab]);
+  useEffect(() => {
+    if (aiTab !== 'ask') return;
     const el = chatScrollRef.current;
     if (!el) return;
+    if (!chatAtBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [store.aiMessages.length, lastAiMessageText, lastAiMessageStreaming, aiTab]);
+
+  const handleChatScroll = () => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distanceFromBottom <= 64;
+    chatAtBottomRef.current = atBottom;
+    setShowChatScrollDown((prev) => (prev === !atBottom ? prev : !atBottom));
+  };
+
+  const scrollChatToBottom = () => {
+    const el = chatScrollRef.current;
+    chatAtBottomRef.current = true;
+    setShowChatScrollDown(false);
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
 
   // Remove ?auth=required once the user is authenticated
   useEffect(() => {
@@ -786,6 +971,9 @@ export function FolioWorkspace() {
   const activeNote = useMemo(
     () => store.notes.find((n) => n.id === store.activeNoteId) ?? null,
     [store.notes, store.activeNoteId]
+  );
+  const enhanceDraftReplaces = Boolean(
+    store.enhanceDraft?.some((b) => b.kind === 'ai' && b.applyMode === 'replace')
   );
 
   const tasksByNote = useMemo(() => {
@@ -1328,7 +1516,17 @@ export function FolioWorkspace() {
         store.updateNote(activeNote.id, { content: updated }, true);
         showToast(opts?.label || 'Updated selected text', () => handleUndo());
       } else {
-        store.setEnhanceDraft(data.blocks);
+        // A full-note Summarize is a replacement: accepting it should replace
+        // the noisy originals (e.g. live notes) with the clean summary rather
+        // than appending a duplicate at the bottom.
+        const replaceNote = action === 'summarize' && !selectedText;
+        store.setEnhanceDraft(
+          replaceNote
+            ? data.blocks.map((b) =>
+                b.kind === 'ai' ? { ...b, applyMode: 'replace' as const } : b
+              )
+            : data.blocks
+        );
       }
     } catch {
       showToast('Failed to reach AI endpoint');
@@ -1337,9 +1535,88 @@ export function FolioWorkspace() {
     }
   };
 
+  const uploadChatAttachmentFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setUploadingChatAttachments(true);
+    // Show optimistic chips immediately so large uploads feel responsive.
+    const pendingEntries = files.map((file) => {
+      const tempId = `pending:${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const mimeType = file.type || guessMimeType(file.name);
+      const optimistic: ChatAttachmentMeta = {
+        id: tempId,
+        filename: file.name,
+        mimeType,
+        sizeBytes: file.size,
+        kind: classifyFile(file.name, mimeType),
+        hasText: false,
+        textChars: 0,
+        image: (mimeType || '').startsWith('image/'),
+        note: '',
+        url: '',
+        createdAt: new Date().toISOString(),
+      };
+      return { file, tempId, optimistic };
+    });
+    setChatAttachments((prev) => [...prev, ...pendingEntries.map((p) => p.optimistic)]);
+
+    try {
+      for (const entry of pendingEntries) {
+        try {
+          const form = new FormData();
+          form.append('file', entry.file, entry.file.name);
+          const res = await fetch('/api/chat/attachments', { method: 'POST', body: form });
+          const data = (await res.json().catch(() => ({}))) as Partial<ChatAttachmentMeta> & {
+            error?: string;
+          };
+          if (!res.ok || !data.id) {
+            setChatAttachments((prev) =>
+              prev.filter((item) => item.id !== entry.tempId)
+            );
+            showToast(data.error || `Could not attach ${entry.file.name}.`);
+            continue;
+          }
+          const meta: ChatAttachmentMeta = {
+            id: data.id,
+            filename: data.filename || entry.file.name,
+            mimeType: data.mimeType || entry.optimistic.mimeType,
+            sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : entry.file.size,
+            kind: (data.kind as ChatAttachmentKind) || entry.optimistic.kind,
+            hasText: Boolean(data.hasText),
+            textChars: typeof data.textChars === 'number' ? data.textChars : 0,
+            image: Boolean(data.image),
+            note: data.note || '',
+            url: data.url || `/api/chat/attachments/${data.id}`,
+            createdAt: data.createdAt || new Date().toISOString(),
+          };
+          setChatAttachments((prev) =>
+            prev.map((item) => (item.id === entry.tempId ? meta : item))
+          );
+        } catch {
+          setChatAttachments((prev) => prev.filter((item) => item.id !== entry.tempId));
+          showToast(`Could not upload ${entry.file.name}.`);
+        }
+      }
+    } finally {
+      setUploadingChatAttachments(false);
+    }
+  };
+
+  const removeChatAttachment = (id: string) => {
+    setChatAttachments((prev) => prev.filter((item) => item.id !== id));
+    if (!id.startsWith('pending:')) {
+      void fetch(`/api/chat/attachments/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+  };
+
   const submitAiQuestion = (promptText: string): boolean => {
     const q = promptText.trim();
-    if (!q || aiLoading) return false;
+    if (aiLoading) return false;
+    if (uploadingChatAttachments) {
+      showToast('Wait for attachments to finish uploading.');
+      return false;
+    }
+    const readyAttachments = chatAttachments.filter((a) => !a.id.startsWith('pending:'));
+    if (!q && readyAttachments.length === 0) return false;
 
     if (store.aiScope === 'note' && !store.activeNoteId) {
       showToast('Open a note before asking with note scope.');
@@ -1355,7 +1632,13 @@ export function FolioWorkspace() {
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.text }));
 
-    store.pushAiMessage({ role: 'user', text: q });
+    chatAtBottomRef.current = true;
+    setShowChatScrollDown(false);
+    store.pushAiMessage({
+      role: 'user',
+      text: q,
+      ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+    });
     store.pushAiMessage({ role: 'assistant', text: '', streaming: true });
     setAiLoading(true);
 
@@ -1378,6 +1661,10 @@ export function FolioWorkspace() {
             stream: true,
             history,
             agentic: aiAgentic,
+            ...(activeChatModelId ? { model: activeChatModelId } : {}),
+            ...(readyAttachments.length > 0
+              ? { attachmentIds: readyAttachments.map((a) => a.id) }
+              : {}),
           }),
         });
 
@@ -1651,6 +1938,109 @@ export function FolioWorkspace() {
     }
   };
 
+  /**
+   * Summarize the active note + transcript into the note page itself.
+   * This is what the transcript drawer's Summarize button used to send to the
+   * AI Assistant Brief tab; it now appends a Markdown summary to the note
+   * (with a pre-change snapshot and Undo).
+   */
+  const handleSummarizeTranscript = async () => {
+    if (!activeNote || aiBusyAction) return;
+    if (activeNote.isPrivate) {
+      showToast('Unlock this note before using AI.');
+      return;
+    }
+    const noteId = activeNote.id;
+    setAiBusyAction('summarize');
+    try {
+      const res = await fetch('/api/ai/transform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ noteId, mode: 'summarize' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+      const summary = (data.text || '').trim();
+      if (!res.ok || !summary) {
+        showToast(data.error || 'Summarize failed — ask your admin to check AI settings');
+        return;
+      }
+      // Read the latest note content so we replace the current draft rather
+      // than overwriting edits typed while the AI request was in flight.
+      const latest =
+        useWorkspaceStore.getState().notes.find((n) => n.id === noteId) ?? activeNote;
+      pushUndoCheckpoint(latest.id, latest.title, latest.content);
+      const [, metaSuggestion] = await Promise.all([
+        store.saveSnapshot(latest.id, 'Before summarizing transcript', {
+          title: latest.title,
+          content: latest.content,
+        }),
+        fetchNoteMetaSuggestion(latest.id, summary),
+      ]);
+      const nextContent = summary.endsWith('\n') ? summary : `${summary}\n`;
+      const metaPatch = buildNoteMetaPatchFor(latest, metaSuggestion);
+      store.updateNote(latest.id, { content: nextContent, ...metaPatch }, true);
+      requestAnimationFrame(() => {
+        const el = editorRef.current;
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+      showToast(
+        'Note replaced with AI summary — previous version saved in Version History',
+        () => handleUndo()
+      );
+    } catch {
+      showToast('Failed to reach AI endpoint');
+    } finally {
+      setAiBusyAction(null);
+    }
+  };
+
+  const handleAcceptEnhanceDraft = async () => {
+    if (!activeNote || !store.enhanceDraft) return;
+    const draft = store.enhanceDraft;
+    const replaceNote = draft.some((b) => b.kind === 'ai' && b.applyMode === 'replace');
+    const addition = draft
+      .filter((b) => b.kind === 'ai' && !b.dismissed)
+      .map((b) => b.text)
+      .join('\n\n')
+      .trim();
+    if (!addition) {
+      store.setEnhanceDraft(null);
+      return;
+    }
+    const latest =
+      useWorkspaceStore.getState().notes.find((n) => n.id === activeNote.id) ?? activeNote;
+    pushUndoCheckpoint(latest.id, latest.title, latest.content);
+    const [, metaSuggestion] = await Promise.all([
+      store.saveSnapshot(
+        latest.id,
+        replaceNote ? 'Before replacing note with AI summary' : 'Before accepting AI output',
+        { title: latest.title, content: latest.content }
+      ),
+      replaceNote
+        ? fetchNoteMetaSuggestion(latest.id, addition)
+        : Promise.resolve(null),
+    ]);
+    const base = latest.content.trimEnd();
+    const nextContent = replaceNote
+      ? `${addition}\n`
+      : base
+      ? `${base}\n\n${addition}\n`
+      : `${addition}\n`;
+    const metaPatch = replaceNote ? buildNoteMetaPatchFor(latest, metaSuggestion) : {};
+    store.updateNote(latest.id, { content: nextContent, ...metaPatch }, true);
+    store.setEnhanceDraft(null);
+    showToast(
+      replaceNote
+        ? 'Replaced note with AI summary — previous version saved in Version History'
+        : 'Merged AI output into note',
+      () => handleUndo()
+    );
+  };
+
   const runRecipe = async (recipeId: string) => {
     const recipe = store.recipes.find((r) => r.id === recipeId);
     if (!recipe || !activeNote || recipeLoadingId) return;
@@ -1793,8 +2183,35 @@ export function FolioWorkspace() {
     );
   }
 
-  const showDesktopSidebars = sidebarOpen && !focusMode;
-  const showDesktopAssistant = assistantOpen && !focusMode;
+  const showDesktopSidebars = sidebarOpen;
+  const showDesktopAssistant = assistantOpen;
+
+  const enterFocusMode = () => {
+    focusRestoreRef.current = { sidebar: sidebarOpen, assistant: assistantOpen };
+    setFocusMode(true);
+    setSidebarOpen(false);
+    setAssistantOpen(false);
+  };
+
+  const exitFocusMode = () => {
+    const previous = focusRestoreRef.current;
+    focusRestoreRef.current = null;
+    setFocusMode(false);
+    setSidebarOpen(previous ? previous.sidebar : true);
+    setAssistantOpen(previous ? previous.assistant : true);
+  };
+
+  const toggleFocusMode = () => {
+    if (focusMode) exitFocusMode();
+    else enterFocusMode();
+  };
+
+  // Leaving focus mode by opening one panel should only reveal that panel.
+  const leaveFocusModeForPanel = () => {
+    if (!focusMode) return;
+    focusRestoreRef.current = null;
+    setFocusMode(false);
+  };
 
   return (
     <div className="flex h-full w-full overflow-hidden relative">
@@ -1820,9 +2237,20 @@ export function FolioWorkspace() {
       >
         <div className="h-12 px-3 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 flex items-center justify-center">
-              <Feather className="w-3.5 h-3.5" />
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo-light.png"
+              alt=""
+              aria-hidden="true"
+              className="w-7 h-7 object-contain dark:hidden"
+            />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo-dark.png"
+              alt=""
+              aria-hidden="true"
+              className="hidden dark:block w-7 h-7 object-contain"
+            />
             <span className="font-semibold text-sm tracking-tight">Folio</span>
             <span className="r-tag text-[10px] font-medium px-1.5 py-0.5 bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-400">
               {store.saving ? 'Saving' : 'Synced'}
@@ -2375,7 +2803,7 @@ export function FolioWorkspace() {
                 onClick={() => {
                   if (window.innerWidth < 1024) setLeftDrawer(true);
                   else {
-                    setFocusMode(false);
+                    leaveFocusModeForPanel();
                     setSidebarOpen((v) => !v);
                   }
                 }}
@@ -2422,8 +2850,8 @@ export function FolioWorkspace() {
                     label: 'New Notebook',
                     icon: <FolderPlus className="w-3.5 h-3.5" />,
                     onClick: () => {
+                      leaveFocusModeForPanel();
                       setSidebarOpen(true);
-                      setFocusMode(false);
                       setAddingNotebook(true);
                     },
                   }}
@@ -2534,7 +2962,7 @@ export function FolioWorkspace() {
 
                 <Tooltip label={focusMode ? 'Exit focus mode' : 'Focus mode'}>
                   <button
-                    onClick={() => setFocusMode((v) => !v)}
+                    onClick={toggleFocusMode}
                     className={`hidden md:flex p-1.5 r-control transition-colors ${
                       focusMode
                         ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
@@ -2636,18 +3064,15 @@ export function FolioWorkspace() {
                 onClick={() => {
                   if (window.innerWidth < 1280) setAiDrawer(true);
                   else {
-                    setFocusMode(false);
+                    leaveFocusModeForPanel();
                     setAssistantOpen((v) => !v);
                   }
                 }}
-                className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                  showDesktopAssistant
-                    ? 'bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border-accent-600/25'
-                    : 'bg-white dark:bg-ink-900 border-paper-200 dark:border-ink-800 text-ink-700 dark:text-paper-200'
-                }`}
+                className="p-1.5 r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800"
+                aria-label={showDesktopAssistant ? 'Hide Assistant' : 'Show Assistant'}
+                aria-expanded={showDesktopAssistant}
               >
-                <Wand2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Assistant</span>
+                <PanelLeft className="w-4 h-4 -scale-x-100" aria-hidden="true" />
               </button>
             </Tooltip>
           </div>
@@ -2968,17 +3393,15 @@ export function FolioWorkspace() {
                   <span className="font-medium text-accent-700 dark:text-emerald-300">AI Output Preview</span>
                   <div className="flex gap-1.5">
                     <button
-                      onClick={async () => {
-                        pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
-                        await store.saveSnapshot(activeNote.id, 'Before accepting AI output');
-                        const add = store.enhanceDraft!.filter((b) => b.kind === 'ai' && !b.dismissed).map((b) => b.text).join('\n\n');
-                        store.updateNote(activeNote.id, { content: `${activeNote.content.trimEnd()}\n\n${add}` }, true);
-                        store.setEnhanceDraft(null);
-                        showToast('Merged AI output into note', () => handleUndo());
-                      }}
+                      onClick={() => void handleAcceptEnhanceDraft()}
+                      title={
+                        enhanceDraftReplaces
+                          ? 'Replace the note content with this summary. The previous version is saved to Version History.'
+                          : 'Append the AI output to the end of the note'
+                      }
                       className="h-6 px-2.5 r-control bg-accent-600 text-white text-[11px] font-medium"
                     >
-                      Accept &amp; Append
+                      {enhanceDraftReplaces ? 'Accept & Replace' : 'Accept & Append'}
                     </button>
                     <button onClick={() => store.setEnhanceDraft(null)} className="h-6 px-2 r-control border border-paper-300 dark:border-ink-700 text-[11px]">
                       Close
@@ -3118,11 +3541,24 @@ export function FolioWorkspace() {
                   onContextMenu={(e) => {
                     e.preventDefault();
                     const el = editorRef.current;
-                    const hasSelection = Boolean(el && el.selectionEnd > el.selectionStart);
-                    const selText = hasSelection && el ? activeNote.content.slice(el.selectionStart, el.selectionEnd) : '';
+                    const selStart = el ? el.selectionStart : 0;
+                    const selEnd = el ? el.selectionEnd : 0;
+                    const hasSelection = Boolean(el && selEnd > selStart);
+                    const selText = hasSelection && el ? activeNote.content.slice(selStart, selEnd) : '';
+                    // Restore the exact selection/caret before running an action
+                    // so it works even if focus/selection changed while open.
+                    const withEditorSelection = (fn: () => void) => () => {
+                      const editor = editorRef.current;
+                      if (editor) {
+                        editor.focus();
+                        editor.setSelectionRange(selStart, selEnd);
+                      }
+                      fn();
+                    };
                     setContextMenu({
                       x: e.clientX,
                       y: e.clientY,
+                      keepFocus: true,
                       items: [
                         {
                           id: 'ed-undo',
@@ -3157,45 +3593,45 @@ export function FolioWorkspace() {
                           icon: <Bold className="w-3.5 h-3.5" />,
                           shortcut: 'Ctrl+B',
                           dividerBefore: true,
-                          onClick: () => applyFormat('bold'),
+                          onClick: withEditorSelection(() => applyFormat('bold')),
                         },
                         {
                           id: 'ed-italic',
                           label: 'Italic',
                           icon: <Italic className="w-3.5 h-3.5" />,
                           shortcut: 'Ctrl+I',
-                          onClick: () => applyFormat('italic'),
+                          onClick: withEditorSelection(() => applyFormat('italic')),
                         },
                         {
                           id: 'ed-h2',
                           label: 'Heading 2',
                           icon: <Heading2 className="w-3.5 h-3.5" />,
-                          onClick: () => applyFormat('h2'),
+                          onClick: withEditorSelection(() => applyFormat('h2')),
                         },
                         {
                           id: 'ed-todo',
                           label: 'Insert Checklist',
                           icon: <ListTodo className="w-3.5 h-3.5" />,
-                          onClick: () => applyFormat('todo'),
+                          onClick: withEditorSelection(() => applyFormat('todo')),
                         },
                         {
                           id: 'ed-link',
                           label: 'Wrap as [[Wiki-Link]]',
                           icon: <Link2 className="w-3.5 h-3.5" />,
-                          onClick: () => applyFormat('wikilink'),
+                          onClick: withEditorSelection(() => applyFormat('wikilink')),
                         },
                         {
                           id: 'ed-tighten',
                           label: hasSelection ? 'AI Tighten Selection' : 'AI Tighten Note',
                           icon: <Sparkles className="w-3.5 h-3.5" />,
                           dividerBefore: true,
-                          onClick: () => void handleQuickAiAction('tighten'),
+                          onClick: withEditorSelection(() => void handleQuickAiAction('tighten')),
                         },
                         {
                           id: 'ed-summarize',
                           label: 'AI Summarize',
                           icon: <Wand2 className="w-3.5 h-3.5" />,
-                          onClick: () => void handleQuickAiAction('summarize'),
+                          onClick: withEditorSelection(() => void handleQuickAiAction('summarize')),
                         },
                       ],
                     });
@@ -3382,6 +3818,27 @@ export function FolioWorkspace() {
                     >
                       Noise cleanup
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setLiveNotesEnabled((v) => !v)}
+                      disabled={activeNote.isPrivate}
+                      aria-pressed={liveNotesEnabled}
+                      title={
+                        activeNote.isPrivate
+                          ? 'Unlock this note to use live AI notes.'
+                          : liveNotesEnabled
+                          ? 'AI writes new notes into this note while transcribing'
+                          : 'Live AI note writing is off'
+                      }
+                      className={`h-6 px-2 r-tag border transition-colors inline-flex items-center gap-1 disabled:opacity-40 ${
+                        liveNotesEnabled
+                          ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/30 font-medium'
+                          : 'bg-white dark:bg-ink-950 text-ink-500 border-paper-300 dark:border-ink-700'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Live AI notes</span>
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <div className="relative">
@@ -3411,15 +3868,21 @@ export function FolioWorkspace() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setAssistantOpen(true);
-                            setAiTab('brief');
-                            void handleGenerateBrief();
-                          }}
-                          className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1"
+                          onClick={() => void handleSummarizeTranscript()}
+                          disabled={activeNote.isPrivate || aiBusyAction !== null || liveNoteWriting}
+                          title={
+                            activeNote.isPrivate
+                              ? 'Unlock this note before using AI.'
+                              : 'Summarize the note and transcript into the note page'
+                          }
+                          className="h-6 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1 disabled:opacity-40"
                         >
-                          <Sparkles className="w-3 h-3" />
-                          <span>Summarize</span>
+                          {aiBusyAction === 'summarize' ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="w-3 h-3" />
+                          )}
+                          <span>{aiBusyAction === 'summarize' ? 'Summarizing…' : 'Summarize'}</span>
                         </button>
                       </>
                     )}
@@ -3432,6 +3895,12 @@ export function FolioWorkspace() {
                       <span className="truncate">
                         {transcription.audioSource === 'meeting' ? 'Live tab audio' : 'Live mic'} ({transcription.elapsedFormatted}) · Gemini Live
                       </span>
+                      {liveNoteWriting && (
+                        <span className="inline-flex items-center gap-1 shrink-0 text-[10px] font-semibold text-accent-700 dark:text-emerald-300">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>AI writing notes…</span>
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 flex-1 max-w-[180px]">
                       <div className="flex-1 h-1.5 rounded-full bg-paper-200 dark:bg-ink-800 overflow-hidden">
@@ -3587,8 +4056,21 @@ export function FolioWorkspace() {
           </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-            <div className="w-10 h-10 r-panel bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 flex items-center justify-center text-ink-500">
-              <Feather className="w-5 h-5" />
+            <div className="flex items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo-light.png"
+                alt=""
+                aria-hidden="true"
+                className="w-12 h-12 object-contain dark:hidden"
+              />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo-dark.png"
+                alt=""
+                aria-hidden="true"
+                className="hidden dark:block w-12 h-12 object-contain"
+              />
             </div>
             <div className="space-y-1">
               <h2 className="text-sm font-semibold">Start writing in Folio</h2>
@@ -3620,34 +4102,40 @@ export function FolioWorkspace() {
 
       {/* DRAG HANDLE: resize the AI Assistant panel (desktop only) */}
       {showDesktopAssistant && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize AI Assistant panel"
-          aria-valuemin={ASSISTANT_MIN_WIDTH}
-          aria-valuemax={ASSISTANT_MAX_WIDTH}
-          aria-valuenow={assistantWidth}
-          tabIndex={0}
-          title="Drag to resize the AI Assistant panel (double-click to reset)"
-          onPointerDown={startAssistantResize}
-          onKeyDown={onAssistantResizeKeyDown}
-          onDoubleClick={() => {
-            applyAssistantWidth(ASSISTANT_DEFAULT_WIDTH);
-            persistAssistantWidth(assistantWidthRef.current);
-          }}
-          className={`hidden xl:block w-1.5 -mx-[3px] shrink-0 z-50 cursor-col-resize touch-none relative group focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 ${
-            assistantResizing ? 'bg-accent-600/40' : ''
-          }`}
+        <Tooltip
+          label="Drag to resize the AI Assistant panel (double-click to reset)"
+          side="top"
+          align="right"
+          className="hidden xl:block self-stretch shrink-0 -mx-[3px] z-50"
         >
-          <span
-            aria-hidden="true"
-            className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
-              assistantResizing
-                ? 'bg-accent-600'
-                : 'bg-transparent group-hover:bg-accent-600/50 group-focus-visible:bg-accent-600'
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize AI Assistant panel"
+            aria-valuemin={ASSISTANT_MIN_WIDTH}
+            aria-valuemax={ASSISTANT_MAX_WIDTH}
+            aria-valuenow={assistantWidth}
+            tabIndex={0}
+            onPointerDown={startAssistantResize}
+            onKeyDown={onAssistantResizeKeyDown}
+            onDoubleClick={() => {
+              applyAssistantWidth(ASSISTANT_DEFAULT_WIDTH);
+              persistAssistantWidth(assistantWidthRef.current);
+            }}
+            className={`w-1.5 h-full cursor-col-resize touch-none relative group focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 ${
+              assistantResizing ? 'bg-accent-600/40' : ''
             }`}
-          />
-        </div>
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+                assistantResizing
+                  ? 'bg-accent-600'
+                  : 'bg-transparent group-hover:bg-accent-600/50 group-focus-visible:bg-accent-600'
+              }`}
+            />
+          </div>
+        </Tooltip>
       )}
 
       {/* RIGHT AI ASSISTANT PANEL */}
@@ -3671,36 +4159,19 @@ export function FolioWorkspace() {
           <div className="flex items-center gap-2 min-w-0">
             <Wand2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" />
             <span className="text-sm font-semibold truncate">AI Assistant</span>
-            {store.user?.isAdmin ? (
-              <Link
-                href="/admin"
-                className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 hover:bg-paper-300 dark:hover:bg-ink-700 truncate max-w-[110px]"
-                title={
-                  store.aiConfig.modelDisplayName && store.aiConfig.model
-                    ? `${store.aiConfig.modelDisplayName} (${store.aiConfig.model}) — managed in Admin Console`
-                    : 'Managed in Admin Console'
-                }
-              >
-                {store.aiConfig.modelDisplayName || store.aiConfig.model || 'Configure AI'}
-              </Link>
-            ) : (
-              <span
-                className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 truncate max-w-[110px]"
-                title={store.aiConfig.model || undefined}
-              >
-                {store.aiConfig.modelDisplayName || store.aiConfig.model || 'AI Ready'}
-              </span>
-            )}
           </div>
-          <button
-            onClick={() => {
-              setAiDrawer(false);
-              setAssistantOpen(false);
-            }}
-            className="p-1 text-ink-500 hover:bg-paper-200 dark:hover:bg-ink-800 r-control"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <Tooltip label="Close assistant" side="bottom" align="right">
+            <button
+              onClick={() => {
+                setAiDrawer(false);
+                setAssistantOpen(false);
+              }}
+              aria-label="Close assistant"
+              className="p-1 text-ink-500 hover:bg-paper-200 dark:hover:bg-ink-800 r-control"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="p-2 border-b border-paper-200 dark:border-ink-800">
@@ -3742,6 +4213,7 @@ export function FolioWorkspace() {
                   type="button"
                   disabled={aiLoading}
                   onClick={async () => {
+                    setChatAttachments([]);
                     await store.clearAiMessages();
                     showToast('Chat history cleared');
                   }}
@@ -3753,34 +4225,63 @@ export function FolioWorkspace() {
               </div>
             )}
 
-            <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-3 py-3.5 space-y-2.5 text-xs">
-              {store.aiMessages.length === 0 ? (
+            <div className="relative flex-1 min-h-0">
+              <div
+                ref={chatScrollRef}
+                onScroll={handleChatScroll}
+                className="h-full overflow-y-auto px-3 pt-3.5 pb-10 space-y-2.5 text-xs"
+              >
+                {store.aiMessages.length === 0 ? (
                 <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3.5 text-ink-500 space-y-2">
                   <p>Ask anything about your notes—summarize meetings, pull out decisions, or search across your workspace.</p>
                   <p className="text-[11px] text-ink-400 truncate">
                     {store.aiConfig.endpointUrl
                       ? `Model: ${
-                          store.aiConfig.modelDisplayName
-                            ? `${store.aiConfig.modelDisplayName}${
-                                store.aiConfig.model ? ` (${store.aiConfig.model})` : ''
+                          activeChatModelName
+                            ? `${activeChatModelName}${
+                                activeChatModelId ? ` (${activeChatModelId})` : ''
                               }`
-                            : store.aiConfig.model || 'Configured by admin'
+                            : activeChatModelId || 'Configured by admin'
                         }`
                       : 'AI has not been configured by the admin yet.'}
                   </p>
                 </div>
               ) : (
                 store.aiMessages.map((msg, idx) => (
-                  <div key={idx} className={msg.role === 'user' ? 'pl-6' : 'pr-3'}>
+                  <div key={idx} className={msg.role === 'user' ? 'flex justify-end pl-6' : 'pr-3'}>
                     <div
                       className={`px-3.5 py-3 leading-relaxed ${
                         msg.role === 'user'
-                          ? 'whitespace-pre-wrap rounded-xl bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
+                          ? 'w-fit max-w-full break-words whitespace-pre-wrap rounded-xl bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
                           : msg.error
                           ? 'whitespace-pre-wrap rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
                           : 'rounded-xl bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800'
                       }`}
                     >
+                      {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 && (
+                        <div className="mb-1.5 flex flex-wrap gap-1">
+                          {msg.attachments.map((att) => (
+                            <Tooltip
+                              key={att.id}
+                              label={`${att.filename} — ${formatBytes(att.sizeBytes)}${
+                                att.note ? ` (${att.note})` : ''
+                              }`}
+                              side="top"
+                            >
+                              <a
+                                href={att.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 r-tag bg-white/10 dark:bg-ink-900/40 border border-white/15 dark:border-ink-700 text-[10px] hover:underline"
+                              >
+                                <FileText className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span className="truncate max-w-[150px]">{att.filename}</span>
+                                <span className="opacity-70 shrink-0">{formatBytes(att.sizeBytes)}</span>
+                              </a>
+                            </Tooltip>
+                          ))}
+                        </div>
+                      )}
                       {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
                         <AgentToolSteps toolCalls={msg.toolCalls} />
                       )}
@@ -3799,14 +4300,15 @@ export function FolioWorkspace() {
                                     const citation = msg.citations?.find((c) => c.num === num);
                                     if (citation) {
                                       return (
-                                        <button
-                                          type="button"
-                                          onClick={() => setActiveCitation(citation)}
-                                          title={citation.title}
-                                          className="inline-flex items-center align-baseline px-1 mx-0.5 rounded bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 text-[10px] font-mono leading-none hover:bg-accent-100 dark:hover:bg-accent-900"
-                                        >
-                                          [{num}]
-                                        </button>
+                                        <Tooltip label={citation.title} side="top">
+                                          <button
+                                            type="button"
+                                            onClick={() => setActiveCitation(citation)}
+                                            className="inline-flex items-center align-baseline px-1 mx-0.5 rounded bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 text-[10px] font-mono leading-none hover:bg-accent-100 dark:hover:bg-accent-900"
+                                          >
+                                            [{num}]
+                                          </button>
+                                        </Tooltip>
                                       );
                                     }
                                     return <span>{children}</span>;
@@ -3843,14 +4345,14 @@ export function FolioWorkspace() {
                       {msg.citations && msg.citations.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1">
                           {msg.citations.map((c) => (
-                            <button
-                              key={c.num}
-                              onClick={() => setActiveCitation(c)}
-                              title={c.title}
-                              className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 max-w-[180px] truncate"
-                            >
-                              [{c.num}] {c.title}
-                            </button>
+                            <Tooltip key={c.num} label={c.title} side="top">
+                              <button
+                                onClick={() => setActiveCitation(c)}
+                                className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 max-w-[180px] truncate"
+                              >
+                                [{c.num}] {c.title}
+                              </button>
+                            </Tooltip>
                           ))}
                         </div>
                       )}
@@ -3871,6 +4373,25 @@ export function FolioWorkspace() {
                     </div>
                   </div>
                 ))
+              )}
+              </div>
+              <div
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-paper-50 via-paper-50/80 to-transparent dark:from-ink-900 dark:via-ink-900/80"
+                aria-hidden="true"
+              />
+              {showChatScrollDown && (
+                <div className="absolute left-1/2 -translate-x-1/2 bottom-2.5 z-10">
+                  <Tooltip label="Scroll to latest messages" side="top">
+                    <button
+                      type="button"
+                      onClick={scrollChatToBottom}
+                      aria-label="Scroll to latest messages"
+                      className="h-8 w-8 rounded-full bg-white dark:bg-ink-800 border border-paper-200 dark:border-ink-700 text-ink-600 dark:text-paper-200 shadow-lg hover:bg-paper-100 dark:hover:bg-ink-700 flex items-center justify-center transition-colors"
+                    >
+                      <ArrowDown className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                </div>
               )}
             </div>
 
@@ -3907,6 +4428,7 @@ export function FolioWorkspace() {
                 if (submitAiQuestion(aiInput)) {
                   setAiInput('');
                   dictationBaseRef.current = '';
+                  setChatAttachments([]);
                 }
               }}
               loading={aiLoading}
@@ -3915,6 +4437,7 @@ export function FolioWorkspace() {
                 recording: dictation.recording,
                 status: dictation.status,
                 supported: dictation.supported,
+                audioLevels: dictation.audioLevels,
                 toggle: () => {
                   if (!dictation.recording) {
                     dictationBaseRef.current = aiInput;
@@ -3924,17 +4447,17 @@ export function FolioWorkspace() {
               }}
               scope={store.aiScope}
               onScopeChange={(scope) => store.setAiScope(scope)}
-              model={store.aiConfig.model || ''}
-              modelDisplayName={store.aiConfig.modelDisplayName || ''}
+              model={activeChatModelId}
+              modelDisplayName={activeChatModelName}
+              modelLogo={activeChatModelLogo}
+              modelOptions={chatModelOptions}
+              onModelSelect={handleChatModelSelect}
               agentic={aiAgentic}
               onAgenticChange={setAiAgentic}
-              onNewChat={() => {
-                if (aiLoading) return;
-                void (async () => {
-                  await store.clearAiMessages();
-                  showToast('Chat history cleared');
-                })();
-              }}
+              attachments={chatAttachments}
+              uploadingAttachments={uploadingChatAttachments}
+              onUploadFiles={(files) => void uploadChatAttachmentFiles(files)}
+              onRemoveAttachment={removeChatAttachment}
               isAdmin={Boolean(store.user?.isAdmin)}
             />
           </div>
@@ -4376,7 +4899,7 @@ export function FolioWorkspace() {
             group: 'Action',
             label: focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode',
             hint: 'Distraction-free',
-            run: () => setFocusMode((v) => !v),
+            run: toggleFocusMode,
           },
           {
             id: 'cmd-theme',

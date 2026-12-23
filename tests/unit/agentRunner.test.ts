@@ -118,7 +118,8 @@ describe('buildAgentMessages', () => {
     expect(messages).toHaveLength(12);
     const historyMsgs = messages.slice(1, -1);
     expect(historyMsgs).toHaveLength(10);
-    expect(historyMsgs[0].content?.startsWith('turn-5-')).toBe(true);
+    expect(typeof historyMsgs[0].content).toBe('string');
+    expect((historyMsgs[0].content as string).startsWith('turn-5-')).toBe(true);
     expect(historyMsgs[0].content?.length).toBe(4000);
   });
 });

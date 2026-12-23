@@ -34,6 +34,12 @@ import { aiChatSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContent, noteTitle } from '@/lib/ai/noteContext';
 import { enforceRateLimit } from '@/lib/rateLimit';
+import { loadOwnedChatAttachments } from '@/lib/chatAttachmentStore';
+import { applyRequestedModel } from '@/lib/modelOptions';
+import {
+  buildChatAttachmentContext,
+} from '@/lib/ai/chatAttachmentContext';
+import type { ChatAttachmentMeta } from '@/lib/chatAttachments';
 
 export const dynamic = 'force-dynamic';
 
@@ -103,15 +109,16 @@ async function persistChatExchange(
   insertable: string | null,
   clientId?: string,
   toolCalls?: AgentToolCallInfo[],
-  thinking?: string
+  thinking?: string,
+  attachments?: ChatAttachmentMeta[]
 ): Promise<void> {
   try {
     await ensureDatabaseReady();
     const pool = getPool();
     await pool.query(
-      `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error)
-       VALUES ($1, 'user', $2, '[]'::jsonb, NULL, false)`,
-      [userId, userQuestion]
+      `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error, attachments)
+       VALUES ($1, 'user', $2, '[]'::jsonb, NULL, false, $3::jsonb)`,
+      [userId, userQuestion, JSON.stringify(attachments ?? [])]
     );
     const hasToolCalls = Boolean(toolCalls && toolCalls.length > 0);
     if (assistantText.trim() || hasToolCalls) {
@@ -154,6 +161,7 @@ export async function DELETE(req: Request) {
     const pool = getPool();
     await pool.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [user.id]);
     await pool.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [user.id]);
+    await pool.query(`DELETE FROM chat_attachments WHERE user_id = $1`, [user.id]);
     publishWorkspaceEvent(user.id, { resource: 'workspace', clientId });
     return NextResponse.json({ ok: true });
   } catch (err) {
@@ -171,10 +179,20 @@ export async function POST(req: Request) {
     const userId = user.id;
     const clientId = req.headers.get('x-folio-client-id') || undefined;
     const body = await readJson(req, aiChatSchema, MAX_CHAT_REQUEST_BYTES);
-    const question = body.question.trim();
+    const question = (body.question || '').trim();
     const scope = body.scope || 'note';
 
+    // Chat attachments uploaded through the composer (text context + vision images).
+    const loadedAttachments = await loadOwnedChatAttachments(userId, body.attachmentIds || []);
+    const attachmentMeta: ChatAttachmentMeta[] = loadedAttachments.map((a) => a.meta);
+    const attachmentCtx = buildChatAttachmentContext(loadedAttachments);
+
+    if (!question && loadedAttachments.length === 0) {
+      throw new ValidationError('Question is required.');
+    }
+
     const globalAiConfig = await getAiConfigFromDb();
+    const activeAiConfig = applyRequestedModel(globalAiConfig, body.model);
     const pool = getPool();
 
     // Resolve scope context from server-side data only (never trust client notes).
@@ -200,8 +218,8 @@ export async function POST(req: Request) {
     } else {
       const chunks = await retrieveRelevantChunks(
         userId,
-        question,
-        globalAiConfig,
+        question || attachmentCtx.text.slice(0, 500) || 'attachment',
+        activeAiConfig,
         8,
         scope === 'meetings'
       );
@@ -279,7 +297,7 @@ export async function POST(req: Request) {
       const recentTurns = activeHistory.slice(splitIdx);
 
       const newSummary = await compactChatHistory(
-        globalAiConfig,
+        activeAiConfig,
         conversationSummary,
         olderTurns
       );
@@ -317,11 +335,13 @@ export async function POST(req: Request) {
     if (body.agentic !== false) {
       const tools = getActiveToolDefinitions({ disabled: body.disabledTools });
       const agentMessages = buildAgentMessages({
-        config: globalAiConfig,
+        config: activeAiConfig,
         question,
         contextText,
         history: activeHistory,
         conversationSummary,
+        attachmentContext: attachmentCtx.text,
+        imageDataUrls: attachmentCtx.images,
       });
       const ctx: AgentToolContext = { userId, user };
 
@@ -337,7 +357,8 @@ export async function POST(req: Request) {
           insertable,
           clientId,
           result.toolCalls,
-          result.thinking
+          result.thinking,
+          attachmentMeta
         );
       };
 
@@ -350,7 +371,7 @@ export async function POST(req: Request) {
         else req.signal.addEventListener('abort', onReqAbort, { once: true });
 
         const iterator = runAgentChatEvents({
-          config: globalAiConfig,
+          config: activeAiConfig,
           messages: agentMessages,
           tools,
           ctx,
@@ -403,7 +424,8 @@ export async function POST(req: Request) {
             insertable,
             clientId,
             result.toolCalls,
-            result.thinking
+            result.thinking,
+            attachmentMeta
           );
           const encoder = new TextEncoder();
           const simpleStream = new ReadableStream({
@@ -507,7 +529,8 @@ export async function POST(req: Request) {
                     insertable,
                     clientId,
                     result.toolCalls,
-                    result.thinking
+                    result.thinking,
+                    attachmentMeta
                   );
                   safeEnqueue({
                     type: 'done',
@@ -556,7 +579,7 @@ export async function POST(req: Request) {
       // Non-streaming agentic JSON response.
       try {
         const result = await runAgentChat({
-          config: globalAiConfig,
+          config: activeAiConfig,
           messages: agentMessages,
           tools,
           ctx,
@@ -592,7 +615,8 @@ export async function POST(req: Request) {
           insertable,
           clientId,
           result.toolCalls,
-          result.thinking
+          result.thinking,
+          attachmentMeta
         );
         return NextResponse.json({
           text: result.text,
@@ -618,13 +642,17 @@ export async function POST(req: Request) {
     // Plain (non-agentic) path: preserved as-is for existing clients.
     if (body.stream) {
       const opened = await openOpenAICompatibleStream(
-        globalAiConfig,
+        activeAiConfig,
         question,
         contextText,
         undefined,
         activeHistory,
         conversationSummary,
-        { signal: req.signal }
+        {
+          signal: req.signal,
+          attachmentContext: attachmentCtx.text,
+          imageDataUrls: attachmentCtx.images,
+        }
       );
 
       if (!opened.ok || !opened.response) {
@@ -664,7 +692,17 @@ export async function POST(req: Request) {
         }
         const citations = extractCitations(fullText, sources);
         const insertable = `\n\n## AI Note\n${fullText}`;
-        await persistChatExchange(userId, question, fullText, citations, insertable, clientId);
+        await persistChatExchange(
+          userId,
+          question,
+          fullText,
+          citations,
+          insertable,
+          clientId,
+          undefined,
+          undefined,
+          attachmentMeta
+        );
 
         const encoder = new TextEncoder();
         const stream = new ReadableStream({
@@ -777,7 +815,10 @@ export async function POST(req: Request) {
                   fullText,
                   citations,
                   `\n\n## AI Note\n${fullText}`,
-                  clientId
+                  clientId,
+                  undefined,
+                  undefined,
+                  attachmentMeta
                 );
               }
               return;
@@ -785,7 +826,17 @@ export async function POST(req: Request) {
 
             const citations = extractCitations(fullText, sources);
             const insertable = fullText ? `\n\n## AI Note\n${fullText}` : null;
-            await persistChatExchange(userId, question, fullText, citations, insertable, clientId);
+            await persistChatExchange(
+              userId,
+              question,
+              fullText,
+              citations,
+              insertable,
+              clientId,
+              undefined,
+              undefined,
+              attachmentMeta
+            );
 
             safeEnqueue(
               `data: ${JSON.stringify({
@@ -830,13 +881,17 @@ export async function POST(req: Request) {
 
     // Standard non-streaming JSON response (plain path).
     const remote = await requestOpenAICompatible(
-      globalAiConfig,
+      activeAiConfig,
       question,
       contextText,
       undefined,
       activeHistory,
       conversationSummary,
-      { signal: req.signal }
+      {
+        signal: req.signal,
+        attachmentContext: attachmentCtx.text,
+        imageDataUrls: attachmentCtx.images,
+      }
     );
     if (!remote.ok || !remote.text) {
       return NextResponse.json(
@@ -847,7 +902,17 @@ export async function POST(req: Request) {
 
     const citations = extractCitations(remote.text, sources);
     const insertable = `\n\n## AI Note\n${remote.text}`;
-    await persistChatExchange(userId, question, remote.text, citations, insertable, clientId);
+    await persistChatExchange(
+      userId,
+      question,
+      remote.text,
+      citations,
+      insertable,
+      clientId,
+      undefined,
+      undefined,
+      attachmentMeta
+    );
 
     return NextResponse.json({
       text: remote.text,

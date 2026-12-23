@@ -17,6 +17,11 @@ export interface ContextMenuState {
   x: number;
   y: number;
   items: ContextMenuItem[];
+  /**
+   * Keep focus where it is while the menu is open (e.g. a textarea with a
+   * highlighted selection, so the selection highlight stays visible).
+   */
+  keepFocus?: boolean;
 }
 
 interface Props {
@@ -41,6 +46,7 @@ export function ContextMenu({ menu, onClose }: Props) {
   });
 
   const isOpen = Boolean(menu);
+  const keepFocus = Boolean(menu?.keepFocus);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -62,7 +68,9 @@ export function ContextMenu({ menu, onClose }: Props) {
       }
     };
 
-    const raf = requestAnimationFrame(focusFirst);
+    // When preserving an editor selection highlight, do not steal focus from
+    // the textarea on open; keyboard navigation still focuses items on demand.
+    const raf = keepFocus ? 0 : requestAnimationFrame(focusFirst);
 
     const moveFocus = (delta: number) => {
       const items = getEnabledMenuItems(ref.current);
@@ -111,7 +119,7 @@ export function ContextMenu({ menu, onClose }: Props) {
     window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onScroll);
     return () => {
-      cancelAnimationFrame(raf);
+      if (raf) cancelAnimationFrame(raf);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', onScroll, true);
@@ -131,7 +139,7 @@ export function ContextMenu({ menu, onClose }: Props) {
         }
       }
     };
-  }, [isOpen]);
+  }, [isOpen, keepFocus]);
 
   if (!menu) return null;
 
@@ -155,6 +163,10 @@ export function ContextMenu({ menu, onClose }: Props) {
       style={{ left, top }}
       className="fixed z-50 w-52 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-2xl py-1 text-xs animate-menu-in outline-none focus:outline-none"
       onContextMenu={(e) => e.preventDefault()}
+      onMouseDown={(e) => {
+        // Prevent buttons from taking focus away from an editor selection.
+        if (keepFocus) e.preventDefault();
+      }}
     >
       {menu.items.map((item) => (
         <div key={item.id} role="none">
@@ -170,7 +182,7 @@ export function ContextMenu({ menu, onClose }: Props) {
             tabIndex={-1}
             disabled={item.disabled}
             onMouseEnter={(e) => {
-              if (!item.disabled) e.currentTarget.focus();
+              if (!item.disabled && !keepFocus) e.currentTarget.focus();
             }}
             onClick={() => {
               onCloseRef.current();

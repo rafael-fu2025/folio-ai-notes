@@ -6,6 +6,7 @@ import {
   assertSameOrigin,
   parseUuidParam,
   requireContentLength,
+  PayloadTooLargeError,
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
@@ -14,8 +15,13 @@ import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_SNAPSHOT_REQUEST_BYTES = 8_500_000;
+
 const snapshotCreateSchema = z.object({
   reason: z.string().trim().max(300).optional(),
+  /** Optional client-side content override for guaranteeing the exact snapshot. */
+  title: z.string().max(500).optional(),
+  content: z.string().max(2_000_000).optional(),
 });
 
 interface SnapshotRow {
@@ -73,9 +79,14 @@ export async function POST(
     assertSameOrigin(req);
     const noteId = parseUuidParam(context.params.id, 'id');
 
-    requireContentLength(req, 16 * 1024);
+    requireContentLength(req, MAX_SNAPSHOT_REQUEST_BYTES);
     const rawText = await req.text();
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_SNAPSHOT_REQUEST_BYTES) {
+      throw new PayloadTooLargeError();
+    }
     let reason = 'Manual snapshot';
+    let snapshotTitle: string | undefined;
+    let snapshotContent: string | undefined;
     if (rawText.trim()) {
       let parsedRaw: unknown;
       try {
@@ -90,6 +101,8 @@ export async function POST(
       }
       const provided = result.data.reason?.trim();
       if (provided) reason = provided;
+      if (result.data.title !== undefined) snapshotTitle = result.data.title;
+      if (result.data.content !== undefined) snapshotContent = result.data.content;
     }
 
     await ensureDatabaseReady();
@@ -109,7 +122,14 @@ export async function POST(
       `INSERT INTO note_snapshots (user_id, note_id, reason, title, content_md, metadata)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
        RETURNING id, reason, title, content_md, created_at, metadata`,
-      [user.id, noteId, reason, note.title, note.content_md, JSON.stringify(metadata)]
+      [
+        user.id,
+        noteId,
+        reason,
+        snapshotTitle !== undefined ? snapshotTitle : note.title,
+        snapshotContent !== undefined ? snapshotContent : note.content_md,
+        JSON.stringify(metadata),
+      ]
     );
 
     const row = snapRes.rows[0];

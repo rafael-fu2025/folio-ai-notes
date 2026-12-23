@@ -94,7 +94,8 @@ describe('buildMessages', () => {
     const messages = buildMessages(LOCAL_CONFIG, 'q', '', undefined, history);
     const historyMessages = messages.slice(1, -1);
     expect(historyMessages).toHaveLength(10);
-    expect(historyMessages[0].content.startsWith('turn-5-')).toBe(true);
+    expect(typeof historyMessages[0].content).toBe('string');
+    expect((historyMessages[0].content as string).startsWith('turn-5-')).toBe(true);
     for (const m of historyMessages) expect(m.content.length).toBe(4000);
   });
 });

@@ -246,6 +246,8 @@ CREATE TABLE IF NOT EXISTS system_ai_settings (
   base_url          TEXT NOT NULL DEFAULT '',
   model             TEXT NOT NULL DEFAULT 'llama3.2',
   model_display_name TEXT NOT NULL DEFAULT '',
+  model_logo        TEXT NOT NULL DEFAULT '',
+  models            JSONB NOT NULL DEFAULT '[]'::jsonb,
   api_key_enc       TEXT,
   api_keys_enc      TEXT,
   temperature       REAL NOT NULL DEFAULT 0.3,
@@ -271,6 +273,8 @@ CREATE TABLE IF NOT EXISTS system_ai_profiles (
   base_url      TEXT NOT NULL DEFAULT '',
   model         TEXT NOT NULL DEFAULT '',
   model_display_name TEXT NOT NULL DEFAULT '',
+  model_logo    TEXT NOT NULL DEFAULT '',
+  models        JSONB NOT NULL DEFAULT '[]'::jsonb,
   api_key_enc   TEXT,
   api_keys_enc  TEXT,
   temperature   DOUBLE PRECISION NOT NULL DEFAULT 0.3,
@@ -289,20 +293,38 @@ CREATE TABLE IF NOT EXISTS ai_chat_sessions (
 );
 
 CREATE TABLE IF NOT EXISTS ai_chat_messages (
-  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id    UUID NOT NULL,
-  role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-  content    TEXT NOT NULL,
-  citations  JSONB NOT NULL DEFAULT '[]'::jsonb,
-  insertable TEXT,
-  is_error   BOOLEAN NOT NULL DEFAULT false,
-  tool_calls JSONB NOT NULL DEFAULT '[]'::jsonb,
-  thinking   TEXT NOT NULL DEFAULT '',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID NOT NULL,
+  role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+  content     TEXT NOT NULL,
+  citations   JSONB NOT NULL DEFAULT '[]'::jsonb,
+  insertable  TEXT,
+  is_error    BOOLEAN NOT NULL DEFAULT false,
+  tool_calls  JSONB NOT NULL DEFAULT '[]'::jsonb,
+  thinking    TEXT NOT NULL DEFAULT '',
+  attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT fk_ai_chat_messages_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user_created ON ai_chat_messages (user_id, created_at ASC);
+
+-- Chat composer attachments (files uploaded in the assistant chat).
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id        UUID NOT NULL,
+  filename       TEXT NOT NULL,
+  mime_type      TEXT NOT NULL,
+  size_bytes     INT NOT NULL,
+  kind           TEXT NOT NULL DEFAULT 'binary',
+  extracted_text TEXT NOT NULL DEFAULT '',
+  note           TEXT NOT NULL DEFAULT '',
+  data           BYTEA NOT NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT fk_chat_attachments_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_attachments_user_created ON chat_attachments (user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS flashcards (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -6,8 +6,12 @@ import { createPortal } from 'react-dom';
 export interface DropdownMenuItem {
   id: string;
   label: string;
+  /** Optional secondary line shown beneath the label. */
+  description?: string;
   icon?: ReactNode;
   shortcut?: string;
+  /** Marks this item as the currently selected option. */
+  selected?: boolean;
   danger?: boolean;
   dividerBefore?: boolean;
   disabled?: boolean;
@@ -20,6 +24,8 @@ interface Props {
   align?: 'left' | 'right';
   widthClass?: string;
   ariaLabel?: string;
+  /** Extra classes for the trigger wrapper (e.g. flex sizing for long labels). */
+  triggerClassName?: string;
 }
 
 function getEnabledItems(container: HTMLElement | null): HTMLButtonElement[] {
@@ -35,6 +41,7 @@ export function DropdownMenu({
   align = 'right',
   widthClass = 'w-56',
   ariaLabel = 'Menu',
+  triggerClassName = '',
 }: Props) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -224,28 +231,50 @@ export function DropdownMenu({
                     item.onClick();
                     requestAnimationFrame(focusTrigger);
                   }}
-                  className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors disabled:opacity-40 focus:outline-none focus:bg-paper-100 dark:focus:bg-ink-800 ${
+                  className={`w-full px-3 py-1.5 text-left flex ${
+                    item.description ? 'items-start' : 'items-center'
+                  } justify-between gap-2 transition-colors disabled:opacity-40 focus:outline-none focus:bg-paper-100 dark:focus:bg-ink-800 ${
                     item.danger
                       ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 focus:bg-red-50 dark:focus:bg-red-950/30'
                       : 'text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800'
                   }`}
                 >
-                  <span className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`flex gap-2 min-w-0 ${
+                      item.description ? 'items-start' : 'items-center'
+                    }`}
+                  >
                     {item.icon && (
                       <span
                         aria-hidden="true"
-                        className={item.danger ? 'text-red-500 shrink-0' : 'text-ink-400 shrink-0'}
+                        className={`${item.description ? 'mt-0.5' : ''} ${
+                          item.danger ? 'text-red-500' : 'text-ink-400'
+                        } shrink-0`}
                       >
                         {item.icon}
                       </span>
                     )}
-                    <span className="truncate font-medium">{item.label}</span>
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium">{item.label}</span>
+                      {item.description && (
+                        <span className="block text-[10px] leading-snug text-ink-500 dark:text-ink-400 mt-0.5">
+                          {item.description}
+                        </span>
+                      )}
+                    </span>
                   </span>
-                  {item.shortcut && (
+                  {item.shortcut ? (
                     <kbd className="text-[10px] font-mono text-ink-500 dark:text-ink-400 shrink-0">
                       {item.shortcut}
                     </kbd>
-                  )}
+                  ) : item.selected ? (
+                    <span
+                      aria-hidden="true"
+                      className="text-ink-500 dark:text-ink-300 shrink-0 text-xs leading-4"
+                    >
+                      ✓
+                    </span>
+                  ) : null}
                 </button>
               </div>
             ))}
@@ -255,7 +284,7 @@ export function DropdownMenu({
       : null;
 
   return (
-    <div ref={setTriggerNode} className="relative inline-block">
+    <div ref={setTriggerNode} className={`relative inline-block ${triggerClassName}`}>
       <div
         role="button"
         tabIndex={0}

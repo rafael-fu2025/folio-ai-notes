@@ -8,6 +8,11 @@ const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono' });
 export const metadata: Metadata = {
   title: 'Folio — AI Note Taker Workspace',
   description: 'Local-first editorial AI note taker with customizable and local AI endpoints.',
+  icons: {
+    icon: [{ url: '/favicon.ico', sizes: 'any' }],
+    shortcut: '/favicon.ico',
+    apple: '/apple-touch-icon.png',
+  },
 };
 
 const THEME_INIT_SCRIPT = `try{if(localStorage.getItem('folio-theme')==='dark'){document.documentElement.classList.add('dark')}}catch(e){}`;

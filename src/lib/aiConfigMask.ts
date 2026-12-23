@@ -1,4 +1,6 @@
 import { AiConfig, AiProviderProfile } from './types';
+import { isValidModelLogoDataUrl } from './modelLogo';
+import { sanitizeModelOptions } from './modelOptions';
 
 export function maskKeyHint(key: string | null | undefined): string | null {
   const trimmed = (key || '').trim();
@@ -27,6 +29,8 @@ export function maskAiConfig(config: AiConfig, opts: { includeEndpointUrl?: bool
     endpointUrl: opts.includeEndpointUrl ? config.endpointUrl : '',
     model: config.model,
     modelDisplayName: config.modelDisplayName || '',
+    modelLogo: config.modelLogo || '',
+    models: sanitizeModelOptions(config.models),
     apiKey: '',
     apiKeys: [],
     temperature: config.temperature,
@@ -48,6 +52,8 @@ export function maskAiProviderProfile(
   return {
     ...profile,
     modelDisplayName: profile.modelDisplayName || '',
+    modelLogo: profile.modelLogo || '',
+    models: sanitizeModelOptions(profile.models),
     endpointUrl: opts.includeEndpointUrl ? profile.endpointUrl : '',
     apiKey: '',
     apiKeys: [],
@@ -76,12 +82,28 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
     typeof input.endpointUrl === 'string' && input.endpointUrl.trim()
       ? input.endpointUrl.trim()
       : existing.endpointUrl;
-  const model =
+  let model =
     typeof input.model === 'string' && input.model.trim() ? input.model.trim() : existing.model;
-  const modelDisplayName =
+  let modelDisplayName =
     typeof input.modelDisplayName === 'string'
       ? input.modelDisplayName.trim().slice(0, 120)
       : existing.modelDisplayName || '';
+  let modelLogo = existing.modelLogo || '';
+  if (typeof input.modelLogo === 'string') {
+    const candidate = input.modelLogo.trim();
+    if (!candidate) modelLogo = '';
+    else if (isValidModelLogoDataUrl(candidate)) modelLogo = candidate;
+  }
+  const models =
+    input.models !== undefined
+      ? sanitizeModelOptions(input.models)
+      : sanitizeModelOptions(existing.models);
+  if (models.length > 0) {
+    const active = models.find((m) => m.id === model) || models[0];
+    model = active.id;
+    modelDisplayName = active.displayName || '';
+    modelLogo = active.logo || '';
+  }
 
   let apiKey = existing.apiKey || '';
   if (input.clearApiKey) {
@@ -118,6 +140,8 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
     endpointUrl,
     model,
     modelDisplayName,
+    modelLogo,
+    models,
     apiKey,
     apiKeys,
     temperature,

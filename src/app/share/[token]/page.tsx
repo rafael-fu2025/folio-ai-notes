@@ -55,6 +55,13 @@ export default async function SharedNotePage({ params }: { params: { token: stri
       <article className="max-w-3xl mx-auto r-panel bg-white border border-paper-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-paper-200 flex items-center justify-between bg-paper-50/70">
           <div className="flex items-center gap-2 text-xs text-ink-500">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo-light.png"
+              alt=""
+              aria-hidden="true"
+              className="w-5 h-5 object-contain"
+            />
             <span className="r-tag px-2 py-0.5 bg-paper-200 text-ink-700 font-medium">
               {note.note_type}
             </span>
