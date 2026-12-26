@@ -12,6 +12,7 @@ const nextConfig = {
     '192.168.1.12',
     '192.168.*.*',
     '10.*.*.*',
+    'qsbmns33-3000.asse.devtunnels.ms',
     ...extraOrigins,
   ],
 };

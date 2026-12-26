@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   LIVE_NOTE_SYSTEM_PROMPT,
+  appendRawTranscriptContent,
   buildLiveNotePrompt,
   composeLiveNoteContent,
   extractOpenAiText,
   finalizeLiveNoteContent,
+  formatRawTranscriptLine,
 } from '@/lib/ai/liveNote';
 import { aiLiveNoteSchema } from '@/lib/validation';
 
@@ -95,5 +97,36 @@ describe('aiLiveNoteSchema', () => {
     expect(
       aiLiveNoteSchema.safeParse({ noteId: id, content: 'x'.repeat(2_000_001) }).success
     ).toBe(false);
+  });
+});
+
+describe('raw transcript note helpers', () => {
+  it('formats timestamp on the left and omits default You: label', () => {
+    expect(formatRawTranscriptLine({ time: '01:05', speaker: 'You', text: 'Hello world' })).toBe(
+      '[01:05] Hello world'
+    );
+    expect(formatRawTranscriptLine({ startMs: 65_000, speaker: 'Alice', text: 'Testing' })).toBe(
+      '[01:05] Alice: Testing'
+    );
+    expect(formatRawTranscriptLine({ time: '00:00', text: '   ' })).toBe('');
+  });
+
+  it('appends raw transcript lines under a single ## Transcript heading', () => {
+    const first = appendRawTranscriptContent('', [
+      { time: '00:02', speaker: 'You', text: 'First turn.' },
+    ]);
+    expect(first).toBe('## Transcript\n\n[00:02] First turn.');
+
+    const second = appendRawTranscriptContent(first, [
+      { time: '00:09', speaker: 'You', text: 'Second turn.' },
+    ]);
+    expect(second).toBe(
+      '## Transcript\n\n[00:02] First turn.\n\n[00:09] Second turn.'
+    );
+
+    const withNotes = appendRawTranscriptContent('My manual notes', [
+      { time: '00:00', speaker: 'You', text: 'Spoken line.' },
+    ]);
+    expect(withNotes).toBe('My manual notes\n\n## Transcript\n\n[00:00] Spoken line.');
   });
 });

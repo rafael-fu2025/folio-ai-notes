@@ -421,7 +421,7 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
                     className={`px-2.5 py-1 r-control text-xs font-medium transition-colors ${
                       isActive
                         ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
-                        : 'bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300 hover:bg-paper-200 dark:hover:bg-ink-700'
+                        : 'bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-200 hover:bg-paper-200 dark:hover:bg-ink-700'
                     } ${canDelete ? 'rounded-r-none' : ''}`}
                   >
                     {b}

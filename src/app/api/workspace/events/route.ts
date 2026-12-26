@@ -35,6 +35,9 @@ export async function GET(req: Request) {
           }
         };
 
+        // Tell the browser to reconnect after 3s when the stream drops or rolls over.
+        send(`retry: 3000\n\n`);
+
         // Initial handshake event
         send(`event: connected\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
 

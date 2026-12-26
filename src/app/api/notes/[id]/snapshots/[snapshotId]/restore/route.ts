@@ -57,9 +57,17 @@ export async function POST(
         pinned: note.is_pinned,
         archived: note.is_archived,
       };
-      await client.query(
+      const safetyRes = await client.query<{
+        id: string;
+        reason: string;
+        title: string;
+        content_md: string;
+        created_at: Date | string;
+        metadata: Record<string, unknown> | null;
+      }>(
         `INSERT INTO note_snapshots (user_id, note_id, reason, title, content_md, metadata)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+         RETURNING id, reason, title, content_md, created_at, metadata`,
         [
           user.id,
           noteId,
@@ -69,6 +77,17 @@ export async function POST(
           JSON.stringify(currentMetadata),
         ]
       );
+      const safetyRow = safetyRes.rows[0];
+      const safetySnapshot = safetyRow
+        ? {
+            id: safetyRow.id,
+            reason: safetyRow.reason,
+            savedAt: new Date(safetyRow.created_at).getTime(),
+            title: safetyRow.title,
+            content: safetyRow.content_md,
+            metadata: safetyRow.metadata ?? undefined,
+          }
+        : undefined;
 
       const meta =
         snap.metadata && typeof snap.metadata === 'object' && !Array.isArray(snap.metadata)
@@ -140,12 +159,31 @@ export async function POST(
         throw new NotFoundError('Note not found.');
       }
 
+      let folder = 'Unfiled';
+      if (notebookId) {
+        const nb = await client.query<{ name: string }>(
+          `SELECT name FROM notebooks WHERE id = $1 AND user_id = $2`,
+          [notebookId, user.id]
+        );
+        if (nb.rows[0]?.name) {
+          folder = nb.rows[0].name;
+        }
+      }
+
       await syncNoteDerivedTables(client, noteId, snap.content_md, snap.title, user.id);
 
       return {
         title: snap.title,
         content: snap.content_md,
         updatedAt: new Date(upd.rows[0].updated_at).getTime(),
+        tags,
+        properties,
+        type: noteType,
+        notebookId,
+        folder,
+        pinned: isPinned,
+        archived: isArchived,
+        safetySnapshot,
       };
     });
 

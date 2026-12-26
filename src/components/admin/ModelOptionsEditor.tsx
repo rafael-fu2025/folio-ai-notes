@@ -145,7 +145,7 @@ export function ModelOptionsEditor({
             <button
               type="button"
               onClick={() => onManualInputChange(!manualInput)}
-              className="text-[10px] text-ink-600 dark:text-ink-300 hover:text-ink-900 dark:hover:text-paper-100 underline"
+              className="text-[10px] text-ink-600 dark:text-paper-200 hover:text-ink-900 dark:hover:text-paper-100 underline"
             >
               {manualInput ? 'Pick from list' : 'Type manually'}
             </button>

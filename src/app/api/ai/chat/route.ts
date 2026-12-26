@@ -206,7 +206,7 @@ export async function POST(req: Request) {
       }
       const noteCtx = await loadOwnedNoteForAi(userId, body.noteId, pool);
       const title = noteTitle(noteCtx);
-      contextText = `[1] ${title} (${noteCtx.note.note_type})\n${buildNoteContent(noteCtx)}`;
+      contextText = `[1] ${title} (${noteCtx.note.note_type}, noteId: ${noteCtx.note.id})\n${buildNoteContent(noteCtx)}`;
       sources = [
         {
           noteId: noteCtx.note.id,

@@ -16,6 +16,8 @@ interface RealtimeBus {
   listenersByUser: Map<string, Set<Listener>>;
   listenerClient?: Client | null;
   listenerConnecting?: Promise<void> | null;
+  listenerReconnectTimer?: ReturnType<typeof setTimeout> | null;
+  listenerReconnectAttempts?: number;
 }
 
 declare global {
@@ -48,6 +50,34 @@ function dispatchLocal(userId: string, event: WorkspaceSyncEvent): void {
   }
 }
 
+function hasActiveSubscribers(bus: RealtimeBus): boolean {
+  for (const listeners of Array.from(bus.listenersByUser.values())) {
+    if (listeners.size > 0) return true;
+  }
+  return false;
+}
+
+function clearListenerReconnectTimer(bus: RealtimeBus): void {
+  if (bus.listenerReconnectTimer) {
+    clearTimeout(bus.listenerReconnectTimer);
+    bus.listenerReconnectTimer = null;
+  }
+}
+
+/** Reconnect LISTEN with capped exponential backoff while subscribers remain. */
+function scheduleListenerReconnect(bus: RealtimeBus): void {
+  if (!hasActiveSubscribers(bus)) return;
+  if (bus.listenerReconnectTimer) return;
+  const attempt = bus.listenerReconnectAttempts ?? 0;
+  const delay = Math.min(30_000, 1_000 * 2 ** attempt);
+  bus.listenerReconnectAttempts = attempt + 1;
+  bus.listenerReconnectTimer = setTimeout(() => {
+    bus.listenerReconnectTimer = null;
+    if (!hasActiveSubscribers(bus)) return;
+    void ensureListenerClient();
+  }, delay);
+}
+
 async function ensureListenerClient(): Promise<void> {
   const bus = getBus();
   if (bus.listenerClient) return;
@@ -72,18 +102,24 @@ async function ensureListenerClient(): Promise<void> {
       }
     });
     client.on('error', () => {
-      // Connection lost: drop the client so a later subscribe reconnects.
-      bus.listenerClient = null;
+      // Connection lost: drop the client and retry while subscribers remain.
+      if (bus.listenerClient === client) {
+        bus.listenerClient = null;
+      }
+      scheduleListenerReconnect(bus);
     });
     await client.connect();
     await client.query(`LISTEN ${CHANNEL}`);
     bus.listenerClient = client;
+    clearListenerReconnectTimer(bus);
+    bus.listenerReconnectAttempts = 0;
   })().catch((err) => {
     console.warn(
       '[realtime] PostgreSQL LISTEN unavailable; multi-instance sync disabled:',
       err instanceof Error ? err.message : err
     );
     bus.listenerClient = null;
+    scheduleListenerReconnect(bus);
   }).finally(() => {
     bus.listenerConnecting = null;
   });

@@ -79,6 +79,17 @@
   }
 }
 
+@keyframes folio-click-ring {
+  0% {
+    opacity: 0.85;
+    transform: translate(-50%, -50%) scale(0.45);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.45);
+  }
+}
+
 .animate-backdrop-in {
   animation: folio-backdrop-in 150ms ease-out both;
 }
@@ -104,13 +115,18 @@
   animation: folio-panel-in 160ms ease-out both;
 }
 
+.animate-click-ring {
+  animation: folio-click-ring 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-backdrop-in,
   .animate-dialog-in,
   .animate-menu-in,
   .animate-tooltip-in,
   .animate-toast-in,
-  .animate-panel-in {
+  .animate-panel-in,
+  .animate-click-ring {
     animation: none;
   }
 }

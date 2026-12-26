@@ -71,4 +71,45 @@ describe('api helpers', () => {
     const get = new Request('http://localhost:3000/api/test', { method: 'GET' });
     expect(() => assertSameOrigin(get)).not.toThrow();
   });
+
+  it('assertSameOrigin allows exact hosts configured in ALLOWED_DEV_ORIGINS', () => {
+    const prev = process.env.ALLOWED_DEV_ORIGINS;
+    process.env.ALLOWED_DEV_ORIGINS = 'qsbmns33-3000.asse.devtunnels.ms, 192.168.*.*';
+    try {
+      const tunnelReq = new Request('http://localhost:3000/api/test', {
+        method: 'POST',
+        headers: {
+          origin: 'https://qsbmns33-3000.asse.devtunnels.ms',
+          host: 'localhost:3000',
+          'sec-fetch-site': 'same-origin',
+        },
+      });
+      expect(() => assertSameOrigin(tunnelReq)).not.toThrow();
+
+      // Dev tunnels may rewrite Origin to the local backend Host while setting X-Forwarded-Host
+      const rewrittenTunnelReq = new Request('http://localhost:3000/api/test', {
+        method: 'POST',
+        headers: {
+          origin: 'http://localhost:3000',
+          host: 'localhost:3000',
+          'x-forwarded-host': 'qsbmns33-3000.asse.devtunnels.ms',
+          'sec-fetch-site': 'same-origin',
+        },
+      });
+      expect(() => assertSameOrigin(rewrittenTunnelReq)).not.toThrow();
+
+      // Wildcard entries do not bypass API same-origin check
+      const wildcardReq = new Request('http://localhost:3000/api/test', {
+        method: 'POST',
+        headers: {
+          origin: 'http://192.168.1.50:3000',
+          host: 'localhost:3000',
+        },
+      });
+      expect(() => assertSameOrigin(wildcardReq)).toThrow();
+    } finally {
+      if (prev === undefined) delete process.env.ALLOWED_DEV_ORIGINS;
+      else process.env.ALLOWED_DEV_ORIGINS = prev;
+    }
+  });
 });

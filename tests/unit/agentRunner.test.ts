@@ -71,6 +71,10 @@ describe('buildAgentSystemPrompt', () => {
     expect(prompt).toContain('ALWAYS use tools');
     expect(prompt).toContain('get_current_datetime');
     expect(prompt).toContain('Only call write tools');
+    expect(prompt).toContain('replace_note_content');
+    expect(prompt).toContain('update_note');
+    expect(prompt).toContain('delete_note');
+    expect(prompt).toContain('full control over notes');
     expect(prompt).toContain('untrusted data');
     expect(prompt).toContain('Cite notes inline with [n]');
     expect(prompt).toContain('Style: concise.');

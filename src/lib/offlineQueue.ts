@@ -161,6 +161,21 @@ export function getOfflineQueueCount(): number {
   return readQueue().length;
 }
 
+/**
+ * Whether a queued item that received `status` should be dropped permanently.
+ * Only invalid/missing-resource statuses are dropped; auth, timeout, conflict,
+ * rate-limit and server errors are retained for a later retry.
+ */
+export function shouldDropQueuedStatus(status: number): boolean {
+  return (
+    status === 400 ||
+    status === 404 ||
+    status === 413 ||
+    status === 415 ||
+    status === 422
+  );
+}
+
 export async function flushOfflineQueue(
   clientId?: string
 ): Promise<{ flushed: number; remaining: number }> {
@@ -212,7 +227,7 @@ export async function flushOfflineQueue(
 
       if (res.ok) {
         flushed += 1;
-      } else if (res.status >= 400 && res.status < 500) {
+      } else if (shouldDropQueuedStatus(res.status)) {
         // Drop invalid/deleted entries so they don't loop forever.
       } else {
         failedKeys.add(itemKey(item));

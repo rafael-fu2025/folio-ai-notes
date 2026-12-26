@@ -83,7 +83,7 @@ export function EditorToolbar({
   onCreateFlashcard,
 }: Props) {
   const formatBtnClass =
-    'h-7 w-7 flex items-center justify-center r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 transition-colors disabled:opacity-35 disabled:hover:bg-transparent';
+    'h-7 w-7 flex items-center justify-center r-control text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 transition-colors disabled:opacity-35 disabled:hover:bg-transparent';
 
   const writingMenuItems: DropdownMenuItem[] = [
     {
