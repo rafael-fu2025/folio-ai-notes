@@ -1,9 +1,16 @@
 import { z } from 'zod';
+import type { PoolClient } from 'pg';
+import { HttpError } from '@/lib/api';
 import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } from '@/lib/db';
 import { getOwnedNote } from '@/lib/ownership';
 import { assertNoteCapacity } from '@/lib/tierGuards';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { getAiConfigFromDb, resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import {
+  getAiConfigFromDb,
+  resolveNotebookIdByName,
+  resyncWikiLinksForTitle,
+  syncNoteDerivedTables,
+} from '@/lib/workspaceRepo';
 import { retrieveRelevantChunks } from '@/lib/ai/rag';
 import { buildNoteContent, noteTitle } from '@/lib/ai/noteContext';
 import { NOTE_TYPES, noteTypeSchema } from '@/lib/validation';
@@ -14,13 +21,16 @@ import type {
   AgentToolExecution,
 } from '@/lib/ai/agentTypes';
 
-const MAX_NOTE_CONTENT_CHARS = 12_000;
+const MAX_NOTE_CONTENT_CHARS = 100_000;
 const MAX_SNIPPET_CHARS = 200;
 
 /** Tools that mutate the user's workspace. Shown with a distinct badge in the UI. */
 export const WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'create_note',
   'append_to_note',
+  'replace_note_content',
+  'update_note',
+  'delete_note',
   'create_calendar_event',
   'update_calendar_event',
   'delete_calendar_event',
@@ -33,6 +43,37 @@ function ok(payload: unknown, uiAction?: AgentToolExecution['uiAction']): AgentT
 
 function fail(error: string, extra?: Record<string, unknown>): AgentToolExecution {
   return { output: JSON.stringify({ error, ...(extra || {}) }), error: true };
+}
+
+/**
+ * Map a note-mutation failure to a tool error: privacy locks stay explicit,
+ * HttpErrors (404 missing note, 403 tier limits, ...) keep their status/message,
+ * and unexpected DB/sync failures are reported as such instead of "not found".
+ */
+export function failFromNoteMutationError(err: unknown, unexpectedMessage: string): AgentToolExecution {
+  if (err instanceof Error && err.message === 'PRIVATE') {
+    return fail('This note is privacy-locked and cannot be modified by the AI.');
+  }
+  if (err instanceof HttpError) {
+    return fail(err.message || 'Note not found.', {
+      error_code: err.status === 404 ? 'not_found' : 'http_error',
+      status: err.status,
+    });
+  }
+  console.error('[agentTools] note mutation failed:', err instanceof Error ? err.message : err);
+  return fail(unexpectedMessage, { error_code: 'internal_error' });
+}
+
+/** Literal find/replace that never interprets `$&`-style replacement patterns. */
+export function replaceNoteText(
+  content: string,
+  find: string,
+  replace: string,
+  replaceAll: boolean
+): string {
+  return replaceAll
+    ? content.split(find).join(replace)
+    : content.replace(find, () => replace);
 }
 
 function snippet(text: string, max = MAX_SNIPPET_CHARS): string {
@@ -242,6 +283,84 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'replace_note_content',
+      description:
+        'Replace the ENTIRE Markdown body of an existing non-private note. Use this only for short/medium notes or full rewrites; for targeted edits or large notes, prefer `update_note` find/replace because a full rewrite of a large note may be truncated by the response limit. Read the note with get_note first so nothing important is lost. A version snapshot is saved automatically before replacing.',
+      parameters: {
+        type: 'object',
+        properties: {
+          noteId: { type: 'string', description: 'Target note UUID.' },
+          content: {
+            type: 'string',
+            description: 'Complete new Markdown body for the note (replaces existing content).',
+          },
+        },
+        required: ['noteId', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_note',
+      description:
+        'Edit a note\'s metadata: title, tags, folder/notebook, type, pin/archive state, and/or perform a search-and-replace inside its content. Prefer find/replace here for targeted edits and large notes. ONLY call this when the user explicitly asks to rename, retag, move, or modify a note. Omitted fields keep their current values. A version snapshot is saved automatically before content changes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          noteId: { type: 'string', description: 'Target note UUID.' },
+          title: { type: 'string', description: 'New title.' },
+          tags: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'New tag list (replaces existing tags). Pass [] to clear all tags.',
+          },
+          folder: {
+            type: 'string',
+            description: 'New notebook/folder name. Pass "Unfiled" to move out of a notebook.',
+          },
+          type: {
+            type: 'string',
+            enum: [...NOTE_TYPES],
+            description: 'New note type.',
+          },
+          pinned: { type: 'boolean', description: 'Pin or unpin the note.' },
+          archived: { type: 'boolean', description: 'Archive or unarchive the note.' },
+          find: {
+            type: 'string',
+            description: 'Exact text to find in the note body for search-and-replace.',
+          },
+          replace: {
+            type: 'string',
+            description: 'Replacement text for `find`. Pass an empty string to remove it.',
+          },
+          replaceAll: {
+            type: 'boolean',
+            description: 'Replace every occurrence of `find` (default true).',
+          },
+        },
+        required: ['noteId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_note',
+      description:
+        'Permanently delete a note by id. ONLY call this when the user explicitly asks to delete or remove a note. This cannot be undone.',
+      parameters: {
+        type: 'object',
+        properties: {
+          noteId: { type: 'string', description: 'The note UUID to delete.' },
+        },
+        required: ['noteId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'create_calendar_event',
       description:
         'Create a calendar event. ONLY call this when the user explicitly asks to schedule/add a calendar event.',
@@ -410,8 +529,28 @@ const createNoteArgs = z.object({
 
 const appendNoteArgs = z.object({
   noteId: z.string(),
-  content: z.string().min(1).max(50_000),
+  content: z.string().min(1).max(200_000),
 });
+
+const replaceNoteArgs = z.object({
+  noteId: z.string(),
+  content: z.string().max(2_000_000),
+});
+
+const updateNoteArgs = z.object({
+  noteId: z.string(),
+  title: z.string().trim().min(1).max(500).optional(),
+  tags: z.array(z.string().trim().max(64)).max(100).optional(),
+  folder: z.string().trim().max(120).optional(),
+  type: noteTypeSchema.optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+  find: z.string().min(1).max(50_000).optional(),
+  replace: z.string().max(50_000).optional(),
+  replaceAll: z.boolean().optional(),
+});
+
+const deleteNoteArgs = z.object({ noteId: z.string() });
 
 const createEventArgs = z.object({
   title: z.string().trim().min(1).max(200),
@@ -530,6 +669,7 @@ async function handleGetNote(args: Record<string, unknown>, ctx: AgentToolContex
         ])
       : null;
     const content = `${note.content_md || ''}`.slice(0, MAX_NOTE_CONTENT_CHARS);
+    const transcriptText = transcript.slice(0, MAX_NOTE_CONTENT_CHARS);
     return ok({
       noteId: note.id,
       title: note.title || 'Untitled',
@@ -541,8 +681,8 @@ async function handleGetNote(args: Record<string, unknown>, ctx: AgentToolContex
       updatedAt: new Date(note.updated_at).toISOString(),
       content,
       contentTruncated: (note.content_md || '').length > content.length,
-      transcript: transcript || undefined,
-      transcriptTruncated: transcript.length > MAX_NOTE_CONTENT_CHARS,
+      transcript: transcriptText || undefined,
+      transcriptTruncated: transcript.length > transcriptText.length,
     });
   } catch {
     return fail('Note not found.', { error_code: 'not_found' });
@@ -815,6 +955,7 @@ async function handleAppendToNote(args: Record<string, unknown>, ctx: AgentToolC
       if (existing.is_private) {
         throw new Error('PRIVATE');
       }
+      await saveNoteSnapshot(client, ctx.userId, existing, 'Before AI append');
       const nextContent = `${(existing.content_md || '').trimEnd()}\n\n${content}`.trim();
       await client.query(`UPDATE notes SET content_md = $1, updated_at = now() WHERE id = $2 AND user_id = $3`, [
         nextContent,
@@ -833,10 +974,267 @@ async function handleAppendToNote(args: Record<string, unknown>, ctx: AgentToolC
       message: 'Content appended to the note.',
     });
   } catch (err) {
-    if (err instanceof Error && err.message === 'PRIVATE') {
-      return fail('This note is privacy-locked and cannot be modified by the AI.');
+    return failFromNoteMutationError(
+      err,
+      'Failed to append to the note due to an unexpected error. Please try again.'
+    );
+  }
+}
+
+interface SnapshotNoteRow {
+  id: string;
+  title: string;
+  content_md: string;
+  note_type: string;
+  notebook_id: string | null;
+  tags: string[];
+  properties: Record<string, unknown>;
+  is_pinned: boolean;
+  is_archived: boolean;
+}
+
+async function saveNoteSnapshot(
+  client: PoolClient,
+  userId: string,
+  note: SnapshotNoteRow,
+  reason: string
+): Promise<void> {
+  const metadata = {
+    type: note.note_type,
+    notebookId: note.notebook_id,
+    tags: note.tags || [],
+    properties: note.properties || {},
+    pinned: Boolean(note.is_pinned),
+    archived: Boolean(note.is_archived),
+  };
+  await client.query(
+    `INSERT INTO note_snapshots (user_id, note_id, title, content_md, reason, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [
+      userId,
+      note.id,
+      note.title || 'Untitled',
+      note.content_md || '',
+      reason,
+      JSON.stringify(metadata),
+    ]
+  );
+}
+
+async function handleReplaceNoteContent(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<AgentToolExecution> {
+  const parsed = parseArgs(replaceNoteArgs, args);
+  if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
+  if (!isUuidString(parsed.data.noteId)) {
+    return fail('noteId must be a valid UUID. Use search_notes or list_notes to find note ids.');
+  }
+  const { noteId, content } = parsed.data;
+  try {
+    const updated = await withTransaction(async (client) => {
+      const existing = await getOwnedNote(client, ctx.userId, noteId);
+      if (existing.is_private) throw new Error('PRIVATE');
+      await saveNoteSnapshot(client, ctx.userId, existing, 'Before AI rewrite');
+      await client.query(
+        `UPDATE notes SET content_md = $1, updated_at = now() WHERE id = $2 AND user_id = $3`,
+        [content, noteId, ctx.userId]
+      );
+      await syncNoteDerivedTables(client, noteId, content, existing.title, ctx.userId);
+      return { title: existing.title || 'Untitled' };
+    });
+    publishWorkspaceEvent(ctx.userId, { resource: 'note', id: noteId });
+    await audit(ctx, 'agent.replace_note_content', 'note', noteId, { chars: content.length });
+    return ok({
+      replaced: true,
+      noteId,
+      title: updated.title,
+      chars: content.length,
+      message: 'Note content replaced. The previous version was saved in Version History.',
+    });
+  } catch (err) {
+    return failFromNoteMutationError(
+      err,
+      'Failed to replace the note content due to an unexpected error. Please try again.'
+    );
+  }
+}
+
+async function handleUpdateNote(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<AgentToolExecution> {
+  const parsed = parseArgs(updateNoteArgs, args);
+  if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
+  if (!isUuidString(parsed.data.noteId)) {
+    return fail('noteId must be a valid UUID. Use search_notes or list_notes to find note ids.');
+  }
+  const {
+    noteId,
+    title,
+    tags,
+    folder,
+    type,
+    pinned,
+    archived,
+    find,
+    replace,
+    replaceAll = true,
+  } = parsed.data;
+  const hasMetaUpdate =
+    title !== undefined ||
+    tags !== undefined ||
+    folder !== undefined ||
+    type !== undefined ||
+    pinned !== undefined ||
+    archived !== undefined;
+  const hasReplace = find !== undefined && replace !== undefined;
+  if (find !== undefined && replace === undefined) {
+    return fail('Provide `replace` alongside `find` for search-and-replace.');
+  }
+  if (!hasMetaUpdate && !hasReplace) {
+    return fail(
+      'Provide at least one field to update: title, tags, folder, type, pinned, archived, or find + replace.'
+    );
+  }
+  try {
+    const updated = await withTransaction(async (client) => {
+      const existing = await getOwnedNote(client, ctx.userId, noteId);
+      if (existing.is_private) throw new Error('PRIVATE');
+
+      let nextContent = existing.content_md || '';
+      let contentChanged = false;
+      if (hasReplace && find !== undefined && replace !== undefined) {
+        if (!nextContent.includes(find)) {
+          throw new Error('NOT_FOUND_TEXT');
+        }
+        const replaced = replaceNoteText(nextContent, find, replace, replaceAll);
+        if (replaced !== nextContent) {
+          await saveNoteSnapshot(client, ctx.userId, existing, 'Before AI edit');
+          nextContent = replaced;
+          contentChanged = true;
+        }
+      }
+
+      const nextTitle = title !== undefined ? title : existing.title;
+      let nextNotebookId = existing.notebook_id;
+      if (folder !== undefined) {
+        nextNotebookId = await resolveNotebookIdByName(client, folder, ctx.userId);
+      }
+      const nextType = type !== undefined ? type : existing.note_type;
+      const nextTags = tags !== undefined ? tags : existing.tags || [];
+      const nextPinned = pinned !== undefined ? pinned : existing.is_pinned;
+      const nextArchived = archived !== undefined ? archived : existing.is_archived;
+      if (nextArchived === false && existing.is_archived === true) {
+        await assertNoteCapacity(client, ctx.user);
+      }
+      const titleChanged = title !== undefined && title !== existing.title;
+
+      if (contentChanged) {
+        await client.query(
+          `UPDATE notes
+           SET content_md = $1, title = $2, notebook_id = $3, note_type = $4, tags = $5::text[],
+               is_pinned = $6, is_archived = $7, updated_at = now()
+           WHERE id = $8 AND user_id = $9`,
+          [
+            nextContent,
+            nextTitle,
+            nextNotebookId,
+            nextType,
+            nextTags,
+            nextPinned,
+            nextArchived,
+            noteId,
+            ctx.userId,
+          ]
+        );
+        await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, ctx.userId);
+      } else {
+        await client.query(
+          `UPDATE notes
+           SET title = $1, notebook_id = $2, note_type = $3, tags = $4::text[],
+               is_pinned = $5, is_archived = $6, updated_at = now()
+           WHERE id = $7 AND user_id = $8`,
+          [nextTitle, nextNotebookId, nextType, nextTags, nextPinned, nextArchived, noteId, ctx.userId]
+        );
+        if (titleChanged) {
+          await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, ctx.userId);
+        }
+      }
+
+      if (titleChanged) {
+        const oldTitle = (existing.title || '').trim();
+        const newTitle = (nextTitle || '').trim();
+        if (oldTitle) await resyncWikiLinksForTitle(client, ctx.userId, oldTitle);
+        if (newTitle) await resyncWikiLinksForTitle(client, ctx.userId, newTitle);
+      }
+
+      return { title: nextTitle || 'Untitled', contentChanged, titleChanged };
+    });
+    publishWorkspaceEvent(ctx.userId, { resource: 'note', id: noteId });
+    await audit(ctx, 'agent.update_note', 'note', noteId, {
+      title: title ?? null,
+      tags: tags ?? null,
+      folder: folder ?? null,
+      type: type ?? null,
+      pinned: pinned ?? null,
+      archived: archived ?? null,
+      contentChanged: updated.contentChanged,
+    });
+    return ok({
+      updated: true,
+      noteId,
+      title: updated.title,
+      contentChanged: updated.contentChanged,
+      message: 'Note updated.',
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'NOT_FOUND_TEXT') {
+      return fail('The `find` text was not found in the note. Read the note with get_note and try again.');
     }
-    return fail('Note not found.', { error_code: 'not_found' });
+    return failFromNoteMutationError(
+      err,
+      'Failed to update the note due to an unexpected error. Please try again.'
+    );
+  }
+}
+
+async function handleDeleteNote(
+  args: Record<string, unknown>,
+  ctx: AgentToolContext
+): Promise<AgentToolExecution> {
+  const parsed = parseArgs(deleteNoteArgs, args);
+  if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
+  if (!isUuidString(parsed.data.noteId)) {
+    return fail('noteId must be a valid UUID. Use search_notes or list_notes to find note ids.');
+  }
+  const { noteId } = parsed.data;
+  try {
+    const deleted = await withTransaction(async (client) => {
+      const existing = await getOwnedNote(client, ctx.userId, noteId);
+      if (existing.is_private) throw new Error('PRIVATE');
+      // Snapshots cascade with the note, so the deletion cannot be restored from
+      // Version History; still record an audit trail of what was removed.
+      await client.query(`DELETE FROM attachments WHERE note_id = $1 AND user_id = $2`, [
+        noteId,
+        ctx.userId,
+      ]);
+      await client.query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [noteId, ctx.userId]);
+      return { title: existing.title || 'Untitled' };
+    });
+    publishWorkspaceEvent(ctx.userId, { resource: 'note', id: noteId });
+    await audit(ctx, 'agent.delete_note', 'note', noteId, { title: deleted.title });
+    return ok({
+      deleted: true,
+      noteId,
+      title: deleted.title,
+      message: 'Note deleted.',
+    });
+  } catch (err) {
+    return failFromNoteMutationError(
+      err,
+      'Failed to delete the note due to an unexpected error. Please try again.'
+    );
   }
 }
 
@@ -1096,6 +1494,12 @@ export async function executeAgentTool(
         return await handleCreateNote(args, ctx);
       case 'append_to_note':
         return await handleAppendToNote(args, ctx);
+      case 'replace_note_content':
+        return await handleReplaceNoteContent(args, ctx);
+      case 'update_note':
+        return await handleUpdateNote(args, ctx);
+      case 'delete_note':
+        return await handleDeleteNote(args, ctx);
       case 'create_calendar_event':
         return await handleCreateEvent(args, ctx);
       case 'get_calendar_event':

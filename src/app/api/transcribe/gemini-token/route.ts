@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, HttpError, ValidationError } from '@/lib/api';
@@ -8,10 +9,30 @@ import {
   GEMINI_AUTH_TOKENS_URL,
   isGeminiAuthFailoverError,
 } from '@/lib/geminiLive';
+import { orderItemsWithAvoidHint } from '@/lib/geminiReconnect';
 
 export const dynamic = 'force-dynamic';
 
 const TOKEN_TIMEOUT_MS = 10_000;
+const KEY_COOLDOWN_MS = 60_000;
+
+/** Short, non-secret identifier for a configured API key (never exposes the key). */
+function getKeyId(apiKey: string): string {
+  return createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+}
+
+// Short in-memory cooldown so a rate-limited/failing key isn't hammered first on every reconnect.
+const keyCooldowns = new Map<string, number>();
+
+function isKeyCooledDown(keyId: string, now: number): boolean {
+  const until = keyCooldowns.get(keyId);
+  if (!until) return false;
+  if (now >= until) {
+    keyCooldowns.delete(keyId);
+    return false;
+  }
+  return true;
+}
 
 type MintResult =
   | { ok: true; token: string }
@@ -79,7 +100,21 @@ export async function POST(req: Request) {
       throw new ValidationError('Gemini Live transcription is not configured. Ask an admin to add a Gemini API key in the Admin Console.');
     }
 
+    const reqBody = (await req.json().catch(() => ({}))) as { avoidKeyId?: unknown };
+    const avoidKeyId =
+      typeof reqBody.avoidKeyId === 'string' && reqBody.avoidKeyId.length <= 64
+        ? reqBody.avoidKeyId.trim()
+        : '';
+
+    const keyEntries = keys.map((key) => ({ key, keyId: getKeyId(key) }));
+    const rotated = orderItemsWithAvoidHint(keyEntries, avoidKeyId, (entry) => entry.keyId);
     const now = Date.now();
+    // Prefer keys not in cooldown, falling back to cooled keys if all are cooling down.
+    const orderedKeys = [
+      ...rotated.filter((e) => !isKeyCooledDown(e.keyId, now)),
+      ...rotated.filter((e) => isKeyCooledDown(e.keyId, now)),
+    ];
+
     const body = buildEphemeralTokenBody({
       uses: 1,
       expireTime: new Date(now + 30 * 60_000).toISOString(),
@@ -87,20 +122,24 @@ export async function POST(req: Request) {
       model: cfg.geminiModel,
     });
 
-    for (let i = 0; i < keys.length; i++) {
-      const result = await mintEphemeralToken(keys[i], body);
+    for (let i = 0; i < orderedKeys.length; i++) {
+      const { key, keyId } = orderedKeys[i];
+      const result = await mintEphemeralToken(key, body);
       if (result.ok) {
+        keyCooldowns.delete(keyId);
         return NextResponse.json({
           token: result.token,
+          keyId,
+          keyCount: keys.length,
           model: cfg.geminiModel,
           vocabulary: cfg.vocabulary,
         });
       }
 
-      const hasMoreKeys = i < keys.length - 1;
+      const hasMoreKeys = i < orderedKeys.length - 1;
 
       if (result.kind === 'timeout') {
-        console.error(`[api/transcribe/gemini-token] key attempt ${i + 1}/${keys.length} timed out`);
+        console.error(`[api/transcribe/gemini-token] key attempt ${i + 1}/${orderedKeys.length} timed out`);
         if (hasMoreKeys) continue;
         throw new HttpError(504, 'Gemini Live token request timed out.');
       }
@@ -112,8 +151,12 @@ export async function POST(req: Request) {
 
       const { status, upstreamMsg } = result;
       console.error(
-        `[api/transcribe/gemini-token] key attempt ${i + 1}/${keys.length} failed: HTTP ${status} ${upstreamMsg.slice(0, 200)}`
+        `[api/transcribe/gemini-token] key attempt ${i + 1}/${orderedKeys.length} failed: HTTP ${status} ${upstreamMsg.slice(0, 200)}`
       );
+
+      if (status === 429 || status === 401 || status === 403) {
+        keyCooldowns.set(keyId, Date.now() + KEY_COOLDOWN_MS);
+      }
 
       const failover = isGeminiAuthFailoverError(status, upstreamMsg);
       if (failover && hasMoreKeys) continue;
@@ -121,15 +164,27 @@ export async function POST(req: Request) {
       if (status === 404) {
         throw new HttpError(502, 'The configured Gemini transcription model is not available for this API key.');
       }
+      if (status === 429) {
+        return NextResponse.json(
+          {
+            error:
+              keys.length > 1
+                ? `All ${keys.length} configured Gemini API keys are rate-limited. Retrying shortly.`
+                : 'Gemini API rate limit reached. Retrying shortly.',
+          },
+          { status: 429, headers: { 'Retry-After': '10' } }
+        );
+      }
+      if (status >= 500) {
+        throw new HttpError(503, 'Gemini Live service is temporarily unavailable. Retrying shortly.');
+      }
       if (
         status === 401 ||
         status === 403 ||
-        status === 429 ||
-        status >= 500 ||
         (status === 400 && /api key/i.test(upstreamMsg))
       ) {
         throw new HttpError(
-          502,
+          403,
           keys.length > 1
             ? `All ${keys.length} configured Gemini API keys failed. Check them in the Admin Console.`
             : 'Gemini rejected the configured API key. Check the keys in the Admin Console.'
@@ -137,7 +192,7 @@ export async function POST(req: Request) {
       }
       if (failover) {
         throw new HttpError(
-          502,
+          403,
           keys.length > 1
             ? `All ${keys.length} configured Gemini API keys failed. Check them in the Admin Console.`
             : 'Gemini rejected the configured API key. Check the keys in the Admin Console.'

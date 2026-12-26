@@ -3,6 +3,7 @@ import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } fr
 import { getCurrentUserId, requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { getOwnedNote } from '@/lib/ownership';
+import { assertNoteCapacity } from '@/lib/tierGuards';
 import { resyncWikiLinksForTitle, resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import {
   apiError,
@@ -202,6 +203,9 @@ export async function PATCH(
         params.push(body.pinned);
       }
       if (body.archived !== undefined) {
+        if (body.archived === false && existing.is_archived === true) {
+          await assertNoteCapacity(client, user);
+        }
         sets.push(`is_archived = $${idx++}`);
         params.push(body.archived);
       }

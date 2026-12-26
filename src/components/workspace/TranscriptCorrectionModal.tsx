@@ -375,7 +375,7 @@ export function TranscriptCorrectionModal({
                         <div className="text-[9px] font-semibold uppercase tracking-wider text-red-700 dark:text-red-300 mb-1">
                           Original
                         </div>
-                        <p className="text-[11px] leading-relaxed text-ink-600 dark:text-ink-300 line-through decoration-red-400/60 whitespace-pre-wrap break-words">
+                        <p className="text-[11px] leading-relaxed text-ink-600 dark:text-paper-300 line-through decoration-red-400/60 whitespace-pre-wrap break-words">
                           {c.original}
                         </p>
                       </div>

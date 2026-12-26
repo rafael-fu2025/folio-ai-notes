@@ -1325,7 +1325,7 @@ export function AdminConsole() {
           <div className="pt-3 border-t border-paper-200 dark:border-ink-800 flex justify-between items-center text-xs">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 text-ink-600 dark:text-ink-300 hover:text-ink-950 dark:hover:text-paper-50"
+              className="inline-flex items-center gap-1.5 text-ink-600 dark:text-paper-200 hover:text-ink-950 dark:hover:text-paper-50"
             >
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Back to Workspace</span>
@@ -1413,7 +1413,7 @@ export function AdminConsole() {
               className={`px-3 py-2 r-control text-left text-xs font-medium inline-flex items-center gap-2.5 whitespace-nowrap transition-colors ${
                 section === key
                   ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 shadow-sm'
-                  : 'text-ink-600 dark:text-ink-300 hover:bg-paper-200/70 dark:hover:bg-ink-800/70'
+                  : 'text-ink-600 dark:text-paper-200 hover:bg-paper-200/70 dark:hover:bg-ink-800/70'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1532,7 +1532,7 @@ export function AdminConsole() {
                       {savedAi.endpointUrl ? 'Active for All Users' : 'Setup Needed'}
                     </span>
                   </div>
-                  <p className="text-xs text-ink-600 dark:text-ink-300 leading-relaxed">
+                  <p className="text-xs text-ink-600 dark:text-paper-200 leading-relaxed">
                     Every workspace account automatically uses the AI provider configured here. Individual accounts cannot view your API key or modify endpoint settings.
                   </p>
                   <div className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-[11px] font-mono space-y-1">
@@ -1619,7 +1619,7 @@ export function AdminConsole() {
                       ['Audio Recordings', stats.totalAudioRecordings],
                     ].map(([label, val]) => (
                       <div key={String(label)} className="py-2.5 flex items-center justify-between">
-                        <span className="text-ink-600 dark:text-ink-300">{label}</span>
+                        <span className="text-ink-600 dark:text-paper-200">{label}</span>
                         <span className="font-semibold tabular-nums">{val}</span>
                       </div>
                     ))}

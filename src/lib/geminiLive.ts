@@ -5,6 +5,8 @@
  * Kept free of browser/DOM dependencies so they can be unit tested.
  */
 
+import { parseGoAwayTimeLeftMs } from './geminiReconnect';
+
 export const MAX_VOCABULARY_TERMS = 1000;
 
 /** Parse the comma/newline separated custom vocabulary into a deduped list. */
@@ -154,6 +156,8 @@ export interface ParsedGeminiMessage {
     | 'other';
   text?: string;
   error?: string;
+  /** Remaining session time reported by `goAway.timeLeft`, in milliseconds. */
+  timeLeftMs?: number;
   /**
    * For `final_transcript` frames that also carried end-of-turn markers
    * (Gemini sends `inputTranscription` and `generationComplete` as separate
@@ -185,7 +189,11 @@ export function parseGeminiServerMessage(raw: unknown): ParsedGeminiMessage {
   if (!msg) return { kind: 'other' };
 
   if (msg.setupComplete) return { kind: 'setup_complete' };
-  if (msg.goAway) return { kind: 'go_away' };
+  if (msg.goAway) {
+    const goAwayObj = msg.goAway as { timeLeft?: unknown };
+    const timeLeftMs = parseGoAwayTimeLeftMs(goAwayObj.timeLeft);
+    return timeLeftMs !== undefined ? { kind: 'go_away', timeLeftMs } : { kind: 'go_away' };
+  }
 
   const interim = msg.serverContent?.interimInputTranscription?.text;
   if (typeof interim === 'string' && interim.length > 0) {

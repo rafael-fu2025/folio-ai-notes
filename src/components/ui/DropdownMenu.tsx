@@ -270,7 +270,7 @@ export function DropdownMenu({
                   ) : item.selected ? (
                     <span
                       aria-hidden="true"
-                      className="text-ink-500 dark:text-ink-300 shrink-0 text-xs leading-4"
+                      className="text-ink-500 dark:text-paper-200 shrink-0 text-xs leading-4"
                     >
                       ✓
                     </span>

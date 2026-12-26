@@ -31,10 +31,18 @@ interface LiveSession {
   snapshotted: boolean;
   metaSuggested: boolean;
   failed: boolean;
+  consecutiveFailures: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const BUILD_DEBOUNCE_MS = 1_200;
 const STOP_GRACE_MS = 6_000;
+const MAX_CONSECUTIVE_FAILURES = 3;
+const RETRY_BACKOFF_MS = [2_000, 4_000, 8_000];
+
+function retryBackoffMs(failures: number): number {
+  return RETRY_BACKOFF_MS[Math.min(Math.max(failures, 1) - 1, RETRY_BACKOFF_MS.length - 1)];
+}
 
 /**
  * While live transcription is recording, incrementally build the note in the
@@ -82,6 +90,8 @@ export function useLiveNoteBuilder({
     snapshotted: false,
     metaSuggested: false,
     failed: false,
+    consecutiveFailures: 0,
+    retryTimer: null,
   });
   const writingRef = useRef(false);
   const pendingRef = useRef(false);
@@ -142,6 +152,7 @@ export function useLiveNoteBuilder({
 
     writingRef.current = true;
     pendingRef.current = false;
+    const prevProcessedCount = session.processedCount;
     session.processedCount = currentCount;
     setWriting(true);
 
@@ -150,6 +161,16 @@ export function useLiveNoteBuilder({
     const existingContent = note.content;
     let lastWritten = existingContent;
     let accumulated = '';
+    let retryScheduled = false;
+
+    const markBuildSuccess = () => {
+      session.consecutiveFailures = 0;
+      session.failed = false;
+      if (session.retryTimer) {
+        clearTimeout(session.retryTimer);
+        session.retryTimer = null;
+      }
+    };
 
     try {
       if (!session.snapshotted) {
@@ -177,6 +198,7 @@ export function useLiveNoteBuilder({
         if (finalizeInto(noteId, existingContent, accumulated, lastWritten)) {
           markFirstBuildComplete(noteId);
         }
+        markBuildSuccess();
         return;
       }
 
@@ -247,16 +269,36 @@ export function useLiveNoteBuilder({
           markFirstBuildComplete(noteId);
         }
       }
+      markBuildSuccess();
     } catch (err) {
       const aborted = (err as { name?: string })?.name === 'AbortError';
-      if (!aborted && mountedRef.current && !session.failed) {
+      if (aborted) return;
+      if (!mountedRef.current) return;
+      // Roll back so the segments for this failed attempt are retried, not skipped.
+      session.processedCount = prevProcessedCount;
+      session.consecutiveFailures += 1;
+      const message = err instanceof Error && err.message ? err.message : '';
+      if (session.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
         session.failed = true;
-        const message = err instanceof Error && err.message ? err.message : '';
+        if (session.retryTimer) {
+          clearTimeout(session.retryTimer);
+          session.retryTimer = null;
+        }
         callbacksRef.current.onToast(
           message.startsWith('Live AI notes')
             ? message
             : `Live AI notes: ${message || 'could not generate live notes.'}`
         );
+      } else {
+        if (session.consecutiveFailures === 1) {
+          callbacksRef.current.onToast(
+            'Live AI notes hit a brief error — retrying automatically...'
+          );
+        }
+        if (session.retryTimer) clearTimeout(session.retryTimer);
+        scheduleBuildRef.current(retryBackoffMs(session.consecutiveFailures));
+        session.retryTimer = timerRef.current;
+        retryScheduled = true;
       }
     } finally {
       abortRef.current = null;
@@ -275,6 +317,7 @@ export function useLiveNoteBuilder({
         latestSession.active &&
         latestSession.noteId === noteId &&
         !latestSession.failed &&
+        !retryScheduled &&
         hasMore
       ) {
         scheduleBuildRef.current(600);
@@ -310,6 +353,7 @@ export function useLiveNoteBuilder({
       }
       if (justStarted) {
         const note = useWorkspaceStore.getState().notes.find((n) => n.id === recordingNoteId);
+        if (session.retryTimer) clearTimeout(session.retryTimer);
         sessionRef.current = {
           noteId: recordingNoteId,
           processedCount: note?.transcript.length ?? 0,
@@ -318,6 +362,8 @@ export function useLiveNoteBuilder({
           snapshotted: false,
           metaSuggested: false,
           failed: false,
+          consecutiveFailures: 0,
+          retryTimer: null,
         };
       } else {
         session.active = true;
@@ -332,6 +378,10 @@ export function useLiveNoteBuilder({
           const current = sessionRef.current;
           current.active = false;
           current.stopTimer = null;
+          if (current.retryTimer) {
+            clearTimeout(current.retryTimer);
+            current.retryTimer = null;
+          }
           if (current.noteId) callbacksRef.current.onSessionEnd?.(current.noteId);
         }, STOP_GRACE_MS);
       }
@@ -363,6 +413,10 @@ export function useLiveNoteBuilder({
       mountedRef.current = false;
       clearTimer();
       abortRef.current?.abort();
+      if (sessionRef.current.retryTimer) {
+        clearTimeout(sessionRef.current.retryTimer);
+        sessionRef.current.retryTimer = null;
+      }
       if (sessionRef.current.stopTimer) {
         clearTimeout(sessionRef.current.stopTimer);
         sessionRef.current.stopTimer = null;

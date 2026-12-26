@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { HttpError } from '@/lib/api';
 import {
   TOOL_DEFINITIONS,
   executeAgentTool,
+  failFromNoteMutationError,
   getActiveToolDefinitions,
   isKnownTool,
+  replaceNoteText,
   WRITE_TOOL_NAMES,
 } from '@/lib/ai/agentTools';
 import type { AgentToolContext } from '@/lib/ai/agentTypes';
@@ -121,6 +124,44 @@ describe('executeAgentTool validation paths (no DB required)', () => {
     expect(JSON.parse(missingContent.output).error).toMatch(/content/);
   });
 
+  it('exposes full note-editing tools and marks them as writes', () => {
+    for (const name of ['replace_note_content', 'update_note', 'delete_note']) {
+      expect(isKnownTool(name)).toBe(true);
+      expect(WRITE_TOOL_NAMES.has(name)).toBe(true);
+    }
+  });
+
+  it('replace_note_content rejects invalid UUIDs before any DB access', async () => {
+    const res = await executeAgentTool(
+      'replace_note_content',
+      { noteId: 'nope', content: 'new body' },
+      CTX
+    );
+    expect(res.error).toBe(true);
+    expect(JSON.parse(res.output).error).toMatch(/noteId must be a valid UUID/);
+  });
+
+  it('update_note validates UUID, requires a change, and requires replace with find', async () => {
+    const badId = await executeAgentTool('update_note', { noteId: 'nope', title: 'X' }, CTX);
+    expect(badId.error).toBe(true);
+    expect(JSON.parse(badId.output).error).toMatch(/noteId must be a valid UUID/);
+
+    const noteId = '00000000-0000-0000-0000-000000000002';
+    const noFields = await executeAgentTool('update_note', { noteId }, CTX);
+    expect(noFields.error).toBe(true);
+    expect(JSON.parse(noFields.output).error).toMatch(/at least one field/);
+
+    const findOnly = await executeAgentTool('update_note', { noteId, find: 'old' }, CTX);
+    expect(findOnly.error).toBe(true);
+    expect(JSON.parse(findOnly.output).error).toMatch(/replace/);
+  });
+
+  it('delete_note rejects invalid UUIDs before any DB access', async () => {
+    const res = await executeAgentTool('delete_note', { noteId: 'nope' }, CTX);
+    expect(res.error).toBe(true);
+    expect(JSON.parse(res.output).error).toMatch(/noteId must be a valid UUID/);
+  });
+
   it('add_flashcards rejects invalid UUIDs, malformed cards and empty card lists', async () => {
     const badId = await executeAgentTool(
       'add_flashcards',
@@ -226,5 +267,58 @@ describe('executeAgentTool validation paths (no DB required)', () => {
     );
     expect(badStart.error).toBe(true);
     expect(JSON.parse(badStart.output).error).toMatch(/startTime/);
+  });
+});
+
+describe('replaceNoteText', () => {
+  it('treats $-patterns literally when replaceAll is false', () => {
+    expect(replaceNoteText('price: X, next: X', 'X', '$& $$ $1', false)).toBe(
+      'price: $& $$ $1, next: X'
+    );
+  });
+
+  it('replaces all occurrences literally when replaceAll is true', () => {
+    expect(replaceNoteText('a X b X c', 'X', '$&', true)).toBe('a $& b $& c');
+  });
+});
+
+describe('failFromNoteMutationError', () => {
+  it('preserves privacy lock message', () => {
+    const res = failFromNoteMutationError(new Error('PRIVATE'), 'unexpected');
+    expect(res.error).toBe(true);
+    expect(JSON.parse(res.output).error).toMatch(/privacy-locked/);
+  });
+
+  it('preserves HttpError status and message', () => {
+    const notFound = failFromNoteMutationError(new HttpError(404, 'Note not found.'), 'unexpected');
+    expect(JSON.parse(notFound.output)).toMatchObject({
+      error: 'Note not found.',
+      error_code: 'not_found',
+      status: 404,
+    });
+
+    const forbidden = failFromNoteMutationError(
+      new HttpError(403, 'Notebook limit reached.'),
+      'unexpected'
+    );
+    expect(JSON.parse(forbidden.output)).toMatchObject({
+      error: 'Notebook limit reached.',
+      error_code: 'http_error',
+      status: 403,
+    });
+  });
+
+  it('reports unexpected errors as internal_error instead of not_found', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = failFromNoteMutationError(new Error('connection reset'), 'Update failed.');
+      expect(res.error).toBe(true);
+      expect(JSON.parse(res.output)).toMatchObject({
+        error: 'Update failed.',
+        error_code: 'internal_error',
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

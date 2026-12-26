@@ -180,6 +180,22 @@ export function getRequestIp(req: Request): string {
   return req.headers.get('x-real-ip')?.trim() || 'unknown';
 }
 
+function getExtraAllowedOriginHosts(): Set<string> {
+  const raw = `${process.env.ALLOWED_DEV_ORIGINS || ''},${process.env.ALLOWED_ORIGINS || ''}`;
+  const hosts = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().toLowerCase();
+    if (!trimmed || trimmed.includes('*')) continue;
+    try {
+      const host = trimmed.includes('://') ? new URL(trimmed).host : trimmed.replace(/\/+$/, '');
+      if (host) hosts.add(host);
+    } catch {
+      // ignore malformed entries
+    }
+  }
+  return hosts;
+}
+
 /**
  * Basic CSRF defense for cookie-authenticated mutating requests.
  * Browsers send Origin on cross-site POST/PATCH/PUT/DELETE; reject mismatches.
@@ -205,9 +221,17 @@ export function assertSameOrigin(req: Request): void {
     throw new AuthError(403, 'Cross-origin request rejected.');
   }
 
-  const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
-  const host = (forwardedHost || req.headers.get('host') || new URL(req.url).host).toLowerCase();
-  if (originHost !== host) {
+  const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim().toLowerCase();
+  const rawHost = (req.headers.get('host') || new URL(req.url).host).toLowerCase();
+  const host = forwardedHost || rawHost;
+  const extraHosts = getExtraAllowedOriginHosts();
+
+  // Some dev tunnels (e.g. VS Code Dev Tunnels) rewrite Origin to the local
+  // backend Host while putting the public tunnel hostname in X-Forwarded-Host.
+  const tunnelRewroteOrigin =
+    Boolean(forwardedHost) && extraHosts.has(forwardedHost!) && originHost === rawHost;
+
+  if (originHost !== host && !extraHosts.has(originHost) && !tunnelRewroteOrigin) {
     throw new AuthError(403, 'Cross-origin request rejected.');
   }
 }

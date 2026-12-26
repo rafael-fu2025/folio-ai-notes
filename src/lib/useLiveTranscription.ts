@@ -25,12 +25,28 @@ import {
   shouldSkipDuplicateTranscript,
   TRANSCRIPT_DUPLICATE_WINDOW_MS,
 } from '@/lib/transcriptDedupe';
+import {
+  classifyGeminiClose,
+  computeReconnectDelay,
+  ERROR_ESCALATION_ATTEMPTS,
+  GEMINI_SETUP_TIMEOUT_MS,
+  HEALTHY_UPTIME_RESET_MS,
+  isRetryableTokenStatus,
+  nextGoAwayDelayMs,
+  parseRetryAfterMs,
+  PcmRingBuffer,
+} from '@/lib/geminiReconnect';
 
 export type AudioSourceMode = 'mic' | 'meeting';
-export type GeminiSessionStatus = 'idle' | 'connecting' | 'ready' | 'error';
+export type GeminiSessionStatus = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'error';
 
 const TARGET_SAMPLE_RATE = 16000;
-const MAX_PENDING_SECONDS = 5;
+
+function micAudioConstraints(noiseCleanup: boolean): MediaTrackConstraints {
+  return noiseCleanup
+    ? { noiseSuppression: true, echoCancellation: true, autoGainControl: true }
+    : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+}
 
 function cleanFillerWords(input: string): string {
   const cleaned = input
@@ -81,6 +97,8 @@ interface Options {
   geminiModel?: string;
   /** Custom vocabulary (comma/newline separated) for Gemini Live transcription. */
   geminiVocabulary?: string;
+  /** Whether the active note is privacy-locked (blocks starting live transcription). */
+  isPrivate?: boolean;
   onSegmentsSaved: (noteId: string, segments: TranscriptSegment[]) => void;
   onToast: (msg: string) => void;
 }
@@ -97,16 +115,19 @@ export function useLiveTranscription({
   geminiConfigured = false,
   geminiModel = 'gemini-transcribe-live-1',
   geminiVocabulary = '',
+  isPrivate = false,
   onSegmentsSaved,
   onToast,
 }: Options) {
   const [geminiStatus, setGeminiStatus] = useState<GeminiSessionStatus>('idle');
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [lastError, setLastError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordingNoteId, setRecordingNoteId] = useState<string | null>(null);
   const [mode, setMode] = useState<'speech' | 'audio' | null>(null);
   const [audioSource, setAudioSource] = useState<AudioSourceMode>('mic');
   const [stripFillers, setStripFillers] = useState<boolean>(true);
-  const [noiseCleanup, setNoiseCleanup] = useState<boolean>(true);
+  const [noiseCleanup, setNoiseCleanupState] = useState<boolean>(true);
   const [interimText, setInterimText] = useState('');
   const interimTextRef = useRef('');
   useEffect(() => {
@@ -155,14 +176,26 @@ export function useLiveTranscription({
   const geminiTurnStartRef = useRef(0);
   /** Text already committed to the note for the current Gemini turn. */
   const geminiCommittedRef = useRef('');
-  const geminiPendingChunksRef = useRef<Float32Array[]>([]);
-  const geminiPendingSamplesRef = useRef(0);
+  const geminiPendingBufferRef = useRef<PcmRingBuffer>(new PcmRingBuffer());
   const geminiReconnectAttemptsRef = useRef(0);
   const geminiReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const geminiSetupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const geminiHealthyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const geminiGoAwayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const geminiErrorWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectionEpochRef = useRef(0);
+  const lastKeyIdRef = useRef<string | null>(null);
+  const avoidKeyIdRef = useRef<string | null>(null);
+  const disconnectedToastShownRef = useRef(false);
+  const connectSocketRef = useRef<
+    ((opts: { isReconnect: boolean; avoidKeyId?: string | null }) => void) | null
+  >(null);
   const geminiConfiguredRef = useRef(geminiConfigured);
   const geminiModelRef = useRef(geminiModel);
   const geminiVocabularyRef = useRef(geminiVocabulary);
+  const isPrivateRef = useRef(Boolean(isPrivate));
   const streamsRef = useRef<MediaStream[]>([]);
+  const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const startedAtRef = useRef<number>(0);
@@ -185,6 +218,10 @@ export function useLiveTranscription({
     geminiModelRef.current = geminiModel;
     geminiVocabularyRef.current = geminiVocabulary;
   }, [geminiConfigured, geminiModel, geminiVocabulary]);
+
+  useEffect(() => {
+    isPrivateRef.current = Boolean(isPrivate);
+  }, [isPrivate]);
 
   useEffect(() => {
     speakerRef.current = speakerLabel || 'You';
@@ -251,7 +288,7 @@ export function useLiveTranscription({
           body: JSON.stringify({ segments: [segment] }),
         });
         if (!res.ok) {
-          if (res.status >= 500) {
+          if (res.status === 408 || res.status === 429 || res.status >= 500) {
             queueOffline();
           } else {
             console.warn(
@@ -288,17 +325,39 @@ export function useLiveTranscription({
       s.getTracks().forEach((t) => t.stop());
     }
     streamsRef.current = [];
+    micStreamRef.current = null;
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
   }, []);
 
-  const cleanupGemini = useCallback(() => {
+  const clearGeminiTimers = useCallback(() => {
     if (geminiReconnectTimerRef.current) {
       clearTimeout(geminiReconnectTimerRef.current);
       geminiReconnectTimerRef.current = null;
     }
+    if (geminiSetupTimerRef.current) {
+      clearTimeout(geminiSetupTimerRef.current);
+      geminiSetupTimerRef.current = null;
+    }
+    if (geminiHealthyTimerRef.current) {
+      clearTimeout(geminiHealthyTimerRef.current);
+      geminiHealthyTimerRef.current = null;
+    }
+    if (geminiGoAwayTimerRef.current) {
+      clearTimeout(geminiGoAwayTimerRef.current);
+      geminiGoAwayTimerRef.current = null;
+    }
+    if (geminiErrorWatchdogRef.current) {
+      clearTimeout(geminiErrorWatchdogRef.current);
+      geminiErrorWatchdogRef.current = null;
+    }
+  }, []);
+
+  const cleanupGemini = useCallback(() => {
+    connectionEpochRef.current += 1;
+    clearGeminiTimers();
     const ws = geminiSocketRef.current;
     geminiSocketRef.current = null;
     geminiReadyRef.current = false;
@@ -315,14 +374,19 @@ export function useLiveTranscription({
         // ignore close errors
       }
     }
-    geminiPendingChunksRef.current = [];
-    geminiPendingSamplesRef.current = 0;
+    geminiPendingBufferRef.current.clear();
     geminiTurnTextRef.current = '';
     geminiTurnStartRef.current = 0;
     geminiInterimActiveRef.current = false;
     geminiCommittedRef.current = '';
+    geminiReconnectAttemptsRef.current = 0;
+    lastKeyIdRef.current = null;
+    avoidKeyIdRef.current = null;
+    disconnectedToastShownRef.current = false;
+    setReconnectAttempt(0);
+    setLastError(null);
     setGeminiStatus('idle');
-  }, []);
+  }, [clearGeminiTimers]);
 
   const stop = useCallback(() => {
     const targetNoteId = recordingNoteIdRef.current ?? activeNoteIdRef.current;
@@ -354,14 +418,18 @@ export function useLiveTranscription({
   }, [cleanupGemini, cleanupStreams, persistSegment, resetAudioActivity, stopTimer]);
 
   const start = useCallback(
-    async (sourceOverride?: AudioSourceMode) => {
+    async (sourceOverride?: AudioSourceMode, opts?: { forceStart?: boolean }) => {
       const targetNoteId = activeNoteIdRef.current;
       if (!targetNoteId) {
         onToast('Open or create a note before starting live transcription.');
         return;
       }
-      if (recording) {
+      if (recording && !opts?.forceStart) {
         stop();
+        return;
+      }
+      if (isPrivateRef.current) {
+        onToast('Unlock this note before starting live transcription.');
         return;
       }
 
@@ -390,28 +458,9 @@ export function useLiveTranscription({
       }
 
       try {
-        setGeminiStatus('connecting');
-        const tokenRes = await fetch('/api/transcribe/gemini-token', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
-          body: '{}',
-        });
-        const tokenData = (await tokenRes.json().catch(() => ({}))) as {
-          token?: string;
-          model?: string;
-          vocabulary?: string;
-          error?: string;
-        };
-        if (!tokenRes.ok || !tokenData.token) {
-          setGeminiStatus('error');
-          shouldKeepRecordingRef.current = false;
-          onToast(tokenData.error || 'Could not start Gemini Live transcription.');
-          return;
-        }
-
+        // Acquire AudioContext and (for tab/system audio) display media immediately
+        // inside the user gesture before awaiting the token request.
         const audioCtx = new AudioContext();
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
         audioCtxRef.current = audioCtx;
         const mixer = audioCtx.createGain();
         mixer.gain.value = 1;
@@ -426,10 +475,10 @@ export function useLiveTranscription({
               echoCancellation: false,
               noiseSuppression: false,
               autoGainControl: false,
-              suppressLocalAudioPlayback: false,
-            } as MediaTrackConstraints,
+            },
             systemAudio: 'include',
             selfBrowserSurface: 'exclude',
+            suppressLocalAudioPlayback: false,
           } as DisplayMediaStreamOptions);
           streamsRef.current.push(displayStream);
           const tabAudioTracks = displayStream.getAudioTracks();
@@ -438,21 +487,20 @@ export function useLiveTranscription({
             cleanupStreams();
             cleanupGemini();
             onToast(
-              'No tab audio was shared. Pick a Browser Tab and turn ON "Also share tab audio" (or Share System Audio).'
+              'No audio was shared. Pick a Browser Tab and enable "Also share tab audio", or share a screen with "Share system audio".'
             );
             return;
           }
           audioCtx.createMediaStreamSource(new MediaStream(tabAudioTracks)).connect(mixer);
           try {
             const micStream = await navigator.mediaDevices.getUserMedia({
-              audio: noiseCleanup
-                ? { noiseSuppression: true, echoCancellation: true, autoGainControl: true }
-                : true,
+              audio: micAudioConstraints(true),
             });
+            micStreamRef.current = micStream;
             streamsRef.current.push(micStream);
             audioCtx.createMediaStreamSource(micStream).connect(mixer);
           } catch {
-            // Mic optional when capturing tab audio
+            // Mic optional when capturing tab/system audio
           }
           const handleTrackEnded = () => {
             if (shouldKeepRecordingRef.current) stop();
@@ -461,38 +509,65 @@ export function useLiveTranscription({
           tabAudioTracks[0]?.addEventListener('ended', handleTrackEnded);
         } else {
           const micStream = await navigator.mediaDevices.getUserMedia({
-            audio: noiseCleanup
-              ? { noiseSuppression: true, echoCancellation: true, autoGainControl: true }
-              : true,
+            audio: micAudioConstraints(noiseCleanup),
           });
+          micStreamRef.current = micStream;
           streamsRef.current.push(micStream);
           audioCtx.createMediaStreamSource(micStream).connect(mixer);
         }
 
-        const model = tokenData.model || geminiModelRef.current;
-        const vocabulary = parseVocabulary(tokenData.vocabulary ?? geminiVocabularyRef.current);
-        const wsUrl = buildGeminiLiveWsUrl(tokenData.token);
+        if (!shouldKeepRecordingRef.current) {
+          cleanupStreams();
+          return;
+        }
 
-        const socket = new WebSocket(wsUrl);
-        // Gemini Live sends JSON in binary frames as well as text frames; decode
-        // binary frames as ArrayBuffer so onmessage can read the JSON payload.
-        socket.binaryType = 'arraybuffer';
-        geminiSocketRef.current = socket;
+        setGeminiStatus('connecting');
+        setLastError(null);
+        setReconnectAttempt(0);
+        const tokenRes = await fetch('/api/transcribe/gemini-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: '{}',
+        });
+        const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+          token?: string;
+          keyId?: string;
+          model?: string;
+          vocabulary?: string;
+          error?: string;
+        };
+        if (!tokenRes.ok || !tokenData.token) {
+          setGeminiStatus('error');
+          setLastError(tokenData.error || 'Could not start Gemini Live transcription.');
+          shouldKeepRecordingRef.current = false;
+          cleanupStreams();
+          onToast(tokenData.error || 'Could not start Gemini Live transcription.');
+          return;
+        }
+        lastKeyIdRef.current = tokenData.keyId ?? null;
+        if (audioCtx.state === 'suspended') await audioCtx.resume();
+
+        const initialModel = tokenData.model || geminiModelRef.current;
+        const initialVocabulary = parseVocabulary(tokenData.vocabulary ?? geminiVocabularyRef.current);
+
         geminiReadyRef.current = false;
         geminiTurnTextRef.current = '';
         geminiTurnStartRef.current = Math.max(0, Date.now() - startedAtRef.current);
         geminiCommittedRef.current = '';
-        geminiPendingChunksRef.current = [];
-        geminiPendingSamplesRef.current = 0;
+        geminiPendingBufferRef.current.clear();
         geminiReconnectAttemptsRef.current = 0;
+        disconnectedToastShownRef.current = false;
+        avoidKeyIdRef.current = null;
 
-        const sendAudioFrame = (pcm16k: Float32Array) => {
+        const sendAudioFrame = (pcm16k: Float32Array): boolean => {
           const activeSocket = geminiSocketRef.current;
-          if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
+          if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) return false;
           try {
             activeSocket.send(JSON.stringify(buildGeminiAudioMessage(pcm16k)));
+            return true;
           } catch {
-            // ignore send failures; connection state handles reconnect
+            return false;
           }
         };
 
@@ -507,7 +582,7 @@ export function useLiveTranscription({
         };
 
         const flushGeminiTurn = (final: boolean) => {
-          const text = geminiTurnTextRef.current.trim();
+          const text = (geminiTurnTextRef.current || (final ? interimTextRef.current : '')).trim();
           if (!text) return;
           if (final) {
             geminiTurnTextRef.current = '';
@@ -554,31 +629,132 @@ export function useLiveTranscription({
           }
         };
 
-        // Gemini Live sends JSON in binary frames as well as text frames, so
-        // decode both before parsing. onmessage is async but the browser
-        // delivers messages in order, so awaited handlers stay sequential.
-        //
-        // Protocol observed on gemini-transcribe-live-1:
-        //   interimInputTranscription.text  -> live partial hypothesis
-        //   inputTranscription.text         -> finalized segment text
-        //   generationComplete (or turnComplete) -> end of turn
-        //   voiceActivity ACTIVITY_START/END -> pause boundaries
-        const handleGeminiEvent = (parsed: ReturnType<typeof parseGeminiServerMessage>) => {
+        const scheduleReconnect = (params: {
+          reason?: string;
+          rotateKey?: boolean;
+          immediate?: boolean;
+          isGoAway?: boolean;
+          errorMsg?: string | null;
+          retryAfterMs?: number | null;
+        }) => {
+          if (!shouldKeepRecordingRef.current) return;
+          if (geminiReconnectTimerRef.current) {
+            clearTimeout(geminiReconnectTimerRef.current);
+            geminiReconnectTimerRef.current = null;
+          }
+          if (params.rotateKey && lastKeyIdRef.current) {
+            avoidKeyIdRef.current = lastKeyIdRef.current;
+          }
+          if (params.isGoAway) {
+            // Planned server session rotation — reconnect seamlessly without counting as an error.
+            setGeminiStatus('reconnecting');
+            geminiReconnectTimerRef.current = setTimeout(() => {
+              if (!shouldKeepRecordingRef.current) return;
+              connectSocket({ isReconnect: true, avoidKeyId: null });
+            }, 0);
+            return;
+          }
+
+          geminiReconnectAttemptsRef.current += 1;
+          const attempt = geminiReconnectAttemptsRef.current;
+          setReconnectAttempt(attempt);
+          if (params.errorMsg) {
+            setLastError(params.errorMsg);
+          }
+
+          if (attempt >= ERROR_ESCALATION_ATTEMPTS) {
+            setGeminiStatus('error');
+            setLastError(
+              params.errorMsg || 'Connection lost — continuing to retry automatically.'
+            );
+            if (attempt === ERROR_ESCALATION_ATTEMPTS) {
+              onToast('Connection interrupted — still retrying in the background (audio buffered).');
+            }
+          } else {
+            setGeminiStatus('reconnecting');
+            if (!disconnectedToastShownRef.current) {
+              disconnectedToastShownRef.current = true;
+              onToast('Connection interrupted — reconnecting automatically…');
+            }
+          }
+
+          const delay =
+            typeof params.retryAfterMs === 'number'
+              ? params.retryAfterMs
+              : params.immediate
+              ? 0
+              : computeReconnectDelay(attempt - 1);
+          geminiReconnectTimerRef.current = setTimeout(() => {
+            if (!shouldKeepRecordingRef.current) return;
+            connectSocket({ isReconnect: true, avoidKeyId: avoidKeyIdRef.current });
+          }, delay);
+        };
+
+        const handleDisconnect = (
+          epoch: number,
+          info: { code?: number; reason?: string; errorMsg?: string | null }
+        ) => {
+          if (epoch !== connectionEpochRef.current) return;
+          if (!shouldKeepRecordingRef.current) return;
+          clearGeminiTimers();
+          geminiReadyRef.current = false;
+          flushGeminiTurn(true);
+
+          const decision = classifyGeminiClose({
+            code: info.code,
+            reason: info.reason,
+            intentional: false,
+          });
+          if (!decision.retry) return;
+          scheduleReconnect({
+            reason: info.reason,
+            rotateKey: decision.rotateKey,
+            isGoAway: decision.category === 'goaway',
+            errorMsg: info.errorMsg ?? null,
+          });
+        };
+
+        const handleGeminiEvent = (
+          epoch: number,
+          parsed: ReturnType<typeof parseGeminiServerMessage>
+        ) => {
+          if (epoch !== connectionEpochRef.current) return;
           if (parsed.kind === 'setup_complete') {
+            if (geminiSetupTimerRef.current) {
+              clearTimeout(geminiSetupTimerRef.current);
+              geminiSetupTimerRef.current = null;
+            }
+            if (geminiErrorWatchdogRef.current) {
+              clearTimeout(geminiErrorWatchdogRef.current);
+              geminiErrorWatchdogRef.current = null;
+            }
             geminiReadyRef.current = true;
-            geminiReconnectAttemptsRef.current = 0;
             setGeminiStatus('ready');
-            // Flush audio captured while connecting.
-            const pending = geminiPendingChunksRef.current;
-            geminiPendingChunksRef.current = [];
-            geminiPendingSamplesRef.current = 0;
-            for (const chunk of pending) sendAudioFrame(chunk);
+            setLastError(null);
+            // Reset retry counter only after sustained healthy uptime (not on flaky flaps).
+            if (geminiHealthyTimerRef.current) clearTimeout(geminiHealthyTimerRef.current);
+            geminiHealthyTimerRef.current = setTimeout(() => {
+              if (epoch !== connectionEpochRef.current || !geminiReadyRef.current) return;
+              geminiReconnectAttemptsRef.current = 0;
+              setReconnectAttempt(0);
+              avoidKeyIdRef.current = null;
+            }, HEALTHY_UPTIME_RESET_MS);
+            if (disconnectedToastShownRef.current) {
+              disconnectedToastShownRef.current = false;
+              onToast('Reconnected — live transcription resumed.');
+            }
+            // Flush audio captured while connecting/reconnecting.
+            const pending = geminiPendingBufferRef.current.drain();
+            for (const chunk of pending) {
+              if (!sendAudioFrame(chunk)) {
+                geminiPendingBufferRef.current.push(chunk);
+              }
+            }
             return;
           }
           if (parsed.kind === 'interim_transcript' && parsed.text) {
             const shown = deriveGeminiInterimDisplay(geminiCommittedRef.current, parsed.text);
             if (shown.duplicate || !shown.display) {
-              // Already committed (trailing hypothesis after a final) — ignore.
               geminiTurnTextRef.current = '';
               setInterimText('');
               return;
@@ -605,9 +781,6 @@ export function useLiveTranscription({
             return;
           }
           if (parsed.kind === 'turn_complete' || parsed.kind === 'activity_end') {
-            // Some models signal end-of-turn (or end-of-speech) without a
-            // preceding final transcript; commit the last hypothesis so a
-            // pause never clears words that were already shown.
             if (geminiInterimActiveRef.current || geminiTurnTextRef.current) {
               flushGeminiTurn(true);
             }
@@ -616,92 +789,174 @@ export function useLiveTranscription({
             return;
           }
           if (parsed.kind === 'go_away') {
-            // Server is shutting the session down; close and reconnect if still recording.
-            try {
-              const activeSocket = geminiSocketRef.current;
-              activeSocket?.close(1000, 'goaway');
-            } catch {
-              // ignore
-            }
+            // Proactively reconnect just before the server closes the session.
+            const delayMs = nextGoAwayDelayMs(parsed.timeLeftMs);
+            flushGeminiTurn(true);
+            if (geminiGoAwayTimerRef.current) clearTimeout(geminiGoAwayTimerRef.current);
+            geminiGoAwayTimerRef.current = setTimeout(() => {
+              if (epoch !== connectionEpochRef.current || !shouldKeepRecordingRef.current) return;
+              try {
+                geminiSocketRef.current?.close(1000, 'goaway');
+              } catch {
+                // ignore
+              }
+              scheduleReconnect({ reason: 'goaway', isGoAway: true });
+            }, delayMs);
             return;
           }
           if (parsed.kind === 'error') {
             console.error('[gemini-live] server error:', parsed.error);
-          }
-        };
-
-        socket.onopen = () => {
-          sendSetup(socket, model, vocabulary);
-        };
-
-        socket.onmessage = async (ev) => {
-          const text = await decodeGeminiWsPayload(ev.data);
-          if (!text) return;
-          handleGeminiEvent(parseGeminiServerMessage(text));
-        };
-
-        socket.onerror = () => {
-          setGeminiStatus('error');
-        };
-
-        socket.onclose = () => {
-          geminiReadyRef.current = false;
-          if (!shouldKeepRecordingRef.current) return;
-          // Unexpected close (inactivity timeout, network drop, token expiry):
-          // flush any partial text and reconnect with a fresh ephemeral token.
-          flushGeminiTurn(true);
-          geminiReconnectAttemptsRef.current += 1;
-          if (geminiReconnectAttemptsRef.current > 3) {
-            setGeminiStatus('error');
-            shouldKeepRecordingRef.current = false;
-            stop();
-            onToast('Gemini Live transcription disconnected. Try starting again.');
-            return;
-          }
-          setGeminiStatus('connecting');
-          if (geminiReconnectTimerRef.current) clearTimeout(geminiReconnectTimerRef.current);
-          geminiReconnectTimerRef.current = setTimeout(() => {
-            if (!shouldKeepRecordingRef.current) return;
-            void (async () => {
-              try {
-                const res = await fetch('/api/transcribe/gemini-token', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  credentials: 'same-origin',
-                  body: '{}',
-                });
-                const data = (await res.json().catch(() => ({}))) as {
-                  token?: string;
-                  model?: string;
-                  vocabulary?: string;
-                  error?: string;
-                };
-                if (!res.ok || !data.token || !shouldKeepRecordingRef.current) {
-                  setGeminiStatus('error');
-                  return;
+            if (parsed.error && /429|quota|resource_exhausted|rate/i.test(parsed.error)) {
+              const activeSocket = geminiSocketRef.current;
+              if (activeSocket) {
+                activeSocket.onclose = null;
+                try {
+                  activeSocket.close(4001, 'quota_error');
+                } catch {
+                  // ignore
                 }
-                const next = new WebSocket(buildGeminiLiveWsUrl(data.token));
-                next.binaryType = 'arraybuffer';
-                geminiSocketRef.current = next;
-                geminiReadyRef.current = false;
-                const nextModel = data.model || model;
-                const nextVocabulary = parseVocabulary(
-                  data.vocabulary ?? geminiVocabularyRef.current
-                );
-                next.onopen = () => sendSetup(next, nextModel, nextVocabulary);
-                next.onmessage = async (msgEv) => {
-                  const text = await decodeGeminiWsPayload(msgEv.data);
-                  if (!text) return;
-                  handleGeminiEvent(parseGeminiServerMessage(text));
-                };
-                next.onerror = () => setGeminiStatus('error');
-                next.onclose = socket.onclose;
-              } catch {
-                setGeminiStatus('error');
               }
-            })();
-          }, 400);
+              handleDisconnect(epoch, {
+                code: 4001,
+                reason: parsed.error,
+                errorMsg: parsed.error,
+              });
+            }
+          }
         };
+
+        const openSocketWithToken = (params: {
+          token: string;
+          modelId: string;
+          vocab: string[];
+        }) => {
+          if (!shouldKeepRecordingRef.current) return;
+          connectionEpochRef.current += 1;
+          const epoch = connectionEpochRef.current;
+          clearGeminiTimers();
+
+          const prev = geminiSocketRef.current;
+          if (prev) {
+            try {
+              prev.onopen = null;
+              prev.onmessage = null;
+              prev.onerror = null;
+              prev.onclose = null;
+              if (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING) {
+                prev.close(1000, 'replaced');
+              }
+            } catch {
+              // ignore
+            }
+          }
+
+          const socket = new WebSocket(buildGeminiLiveWsUrl(params.token));
+          socket.binaryType = 'arraybuffer';
+          geminiSocketRef.current = socket;
+          geminiReadyRef.current = false;
+
+          socket.onopen = () => {
+            if (epoch !== connectionEpochRef.current) return;
+            sendSetup(socket, params.modelId, params.vocab);
+            geminiSetupTimerRef.current = setTimeout(() => {
+              if (epoch !== connectionEpochRef.current || geminiReadyRef.current) return;
+              socket.onclose = null;
+              try {
+                socket.close(4000, 'setup_timeout');
+              } catch {
+                // ignore
+              }
+              handleDisconnect(epoch, {
+                code: 4000,
+                reason: 'setup_timeout',
+                errorMsg: 'Connection setup timed out — retrying…',
+              });
+            }, GEMINI_SETUP_TIMEOUT_MS);
+          };
+
+          socket.onmessage = async (ev) => {
+            const text = await decodeGeminiWsPayload(ev.data);
+            if (!text || epoch !== connectionEpochRef.current) return;
+            handleGeminiEvent(epoch, parseGeminiServerMessage(text));
+          };
+
+          socket.onerror = () => {
+            if (epoch !== connectionEpochRef.current || !shouldKeepRecordingRef.current) return;
+            // Don't flash terminal error before onclose fires; guard with a watchdog
+            // in case a half-open socket emits error without closing.
+            setGeminiStatus('reconnecting');
+            if (geminiErrorWatchdogRef.current) clearTimeout(geminiErrorWatchdogRef.current);
+            geminiErrorWatchdogRef.current = setTimeout(() => {
+              if (epoch !== connectionEpochRef.current || !shouldKeepRecordingRef.current) return;
+              if (geminiReadyRef.current) return;
+              handleDisconnect(epoch, {
+                code: 1006,
+                reason: 'ws_error_watchdog',
+                errorMsg: 'Network error — reconnecting…',
+              });
+            }, 2000);
+          };
+
+          socket.onclose = (ev) => {
+            handleDisconnect(epoch, { code: ev.code, reason: ev.reason });
+          };
+        };
+
+        const connectSocket = (opts: { isReconnect: boolean; avoidKeyId?: string | null }) => {
+          if (!shouldKeepRecordingRef.current) return;
+          setGeminiStatus(opts.isReconnect ? 'reconnecting' : 'connecting');
+          void (async () => {
+            try {
+              const res = await fetch('/api/transcribe/gemini-token', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify(
+                  opts.avoidKeyId ? { avoidKeyId: opts.avoidKeyId } : {}
+                ),
+              });
+              const data = (await res.json().catch(() => ({}))) as {
+                token?: string;
+                keyId?: string;
+                model?: string;
+                vocabulary?: string;
+                error?: string;
+              };
+              if (!shouldKeepRecordingRef.current) return;
+              if (!res.ok || !data.token) {
+                const msg = data.error || `Token request failed (HTTP ${res.status})`;
+                if (isRetryableTokenStatus(res.status)) {
+                  scheduleReconnect({
+                    rotateKey: res.status === 429,
+                    retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+                    errorMsg: msg,
+                  });
+                } else {
+                  setGeminiStatus('error');
+                  setLastError(msg);
+                  onToast(msg);
+                }
+                return;
+              }
+              lastKeyIdRef.current = data.keyId ?? null;
+              openSocketWithToken({
+                token: data.token,
+                modelId: data.model || initialModel,
+                vocab: parseVocabulary(data.vocabulary ?? geminiVocabularyRef.current),
+              });
+            } catch {
+              if (!shouldKeepRecordingRef.current) return;
+              scheduleReconnect({ errorMsg: 'Network unavailable — retrying automatically.' });
+            }
+          })();
+        };
+
+        connectSocketRef.current = connectSocket;
+        openSocketWithToken({
+          token: tokenData.token,
+          modelId: initialModel,
+          vocab: initialVocabulary,
+        });
 
         // Continuous PCM capture -> 16 kHz -> Gemini realtimeInput frames
         const processor = audioCtx.createScriptProcessor(4096, 1, 1);
@@ -724,20 +979,11 @@ export function useLiveTranscription({
           }
 
           const pcm16k = resampleTo16k(input, nativeRate);
-          if (geminiReadyRef.current) {
-            sendAudioFrame(pcm16k);
-          } else {
-            // Buffer up to ~5 seconds of audio while the socket/setup completes.
-            geminiPendingChunksRef.current.push(pcm16k);
-            geminiPendingSamplesRef.current += pcm16k.length;
-            while (
-              geminiPendingSamplesRef.current > TARGET_SAMPLE_RATE * MAX_PENDING_SECONDS &&
-              geminiPendingChunksRef.current.length > 0
-            ) {
-              const dropped = geminiPendingChunksRef.current.shift();
-              geminiPendingSamplesRef.current -= dropped?.length ?? 0;
-            }
+          if (geminiReadyRef.current && sendAudioFrame(pcm16k)) {
+            return;
           }
+          // Buffer up to ~20 seconds of audio while connecting or reconnecting.
+          geminiPendingBufferRef.current.push(pcm16k);
         };
 
         mixer.connect(processor);
@@ -773,6 +1019,7 @@ export function useLiveTranscription({
     },
     [
       audioSource,
+      clearGeminiTimers,
       cleanupGemini,
       cleanupStreams,
       noiseCleanup,
@@ -785,14 +1032,66 @@ export function useLiveTranscription({
     ]
   );
 
+  const retryNow = useCallback(() => {
+    if (shouldKeepRecordingRef.current && connectSocketRef.current) {
+      if (geminiReconnectTimerRef.current) {
+        clearTimeout(geminiReconnectTimerRef.current);
+        geminiReconnectTimerRef.current = null;
+      }
+      geminiReconnectAttemptsRef.current = 0;
+      setReconnectAttempt(0);
+      setLastError(null);
+      connectSocketRef.current({ isReconnect: true, avoidKeyId: lastKeyIdRef.current });
+      return;
+    }
+    void start();
+  }, [start]);
+
+  // Immediately kick off a reconnect when the browser comes back online.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      if (!shouldKeepRecordingRef.current || geminiReadyRef.current) return;
+      if (!connectSocketRef.current) return;
+      if (geminiReconnectTimerRef.current) {
+        clearTimeout(geminiReconnectTimerRef.current);
+        geminiReconnectTimerRef.current = null;
+      }
+      connectSocketRef.current({ isReconnect: true, avoidKeyId: avoidKeyIdRef.current });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
   useEffect(() => {
     return () => {
       shouldKeepRecordingRef.current = false;
+      connectSocketRef.current = null;
       stopTimer();
       cleanupGemini();
       cleanupStreams();
     };
   }, [cleanupGemini, cleanupStreams, stopTimer]);
+
+  const setNoiseCleanup = useCallback((next: boolean) => {
+    setNoiseCleanupState(next);
+    if (audioSource === 'mic' && micStreamRef.current) {
+      const constraints = micAudioConstraints(next);
+      for (const track of micStreamRef.current.getAudioTracks()) {
+        void track.applyConstraints(constraints).catch(() => {});
+      }
+    }
+  }, [audioSource]);
+
+  const switchAudioSource = useCallback((nextSource: AudioSourceMode) => {
+    setAudioSource(nextSource);
+    if (shouldKeepRecordingRef.current && nextSource !== audioSource) {
+      stop();
+      void start(nextSource, { forceStart: true });
+    }
+  }, [audioSource, start, stop]);
 
   const elapsedFormatted = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(
     elapsedSec % 60
@@ -806,8 +1105,12 @@ export function useLiveTranscription({
     mode,
     audioSource,
     setAudioSource,
+    switchAudioSource,
     geminiConfigured,
     geminiStatus,
+    reconnectAttempt,
+    lastError,
+    retryNow,
     stripFillers,
     setStripFillers,
     noiseCleanup,

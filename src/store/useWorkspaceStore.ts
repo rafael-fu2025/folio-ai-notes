@@ -12,6 +12,7 @@ import {
   EnhanceBlock,
   Note,
   Notebook,
+  NoteSnapshot,
   NoteType,
   TranscriptSegment,
   WorkspaceView,
@@ -25,6 +26,7 @@ import {
 
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlightSaves = new Set<string>();
+const inFlightByNote = new Map<string, Promise<void>>();
 const DEFERRED_DELETE_MS = 6000;
 
 interface PendingNoteDelete {
@@ -143,6 +145,8 @@ interface WorkspaceState {
     reason: string,
     snapshot?: { title?: string; content?: string }
   ) => Promise<boolean>;
+  renameSnapshot: (noteId: string, snapshotId: string, reason: string) => Promise<boolean>;
+  deleteSnapshot: (noteId: string, snapshotId: string) => Promise<boolean>;
   restoreSnapshot: (noteId: string, snapshotId: string) => Promise<boolean>;
   addTranscriptSegments: (noteId: string, segments: TranscriptSegment[]) => void;
   updateTranscriptSegment: (
@@ -267,6 +271,27 @@ async function patchNoteOnServer(id: string, patch: Partial<Note>): Promise<bool
     body: JSON.stringify(notePatchPayload(patch)),
   });
   return res.ok;
+}
+
+/**
+ * Run a note save while exposing its promise so callers can await in-flight
+ * saves. Saves for the same note are serialized: a new save waits for the
+ * previous one to settle so PATCHes can never race out of order.
+ */
+function trackInFlightSave(id: string, work: () => Promise<void>): Promise<void> {
+  inFlightSaves.add(id);
+  const previous = inFlightByNote.get(id);
+  const promise = (previous ? previous.catch(() => undefined) : Promise.resolve())
+    .then(work)
+    .finally(() => {
+      if (inFlightByNote.get(id) === promise) {
+        inFlightByNote.delete(id);
+        inFlightSaves.delete(id);
+      }
+      useWorkspaceStore.setState({ saving: savingActive() });
+    });
+  inFlightByNote.set(id, promise);
+  return promise;
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -754,26 +779,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         set({ saving: savingActive() });
         return;
       }
-      inFlightSaves.add(id);
       set({ saving: true });
-      try {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await trackInFlightSave(id, async () => {
+        try {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            const count = enqueueNotePatch(id, current);
+            set({ isOffline: true, offlineQueueCount: count });
+            return;
+          }
+          const ok = await patchNoteOnServer(id, current);
+          if (!ok) {
+            const count = enqueueNotePatch(id, current);
+            set({ offlineQueueCount: count });
+          }
+        } catch {
           const count = enqueueNotePatch(id, current);
           set({ isOffline: true, offlineQueueCount: count });
-          return;
         }
-        const ok = await patchNoteOnServer(id, current);
-        if (!ok) {
-          const count = enqueueNotePatch(id, current);
-          set({ offlineQueueCount: count });
-        }
-      } catch {
-        const count = enqueueNotePatch(id, current);
-        set({ isOffline: true, offlineQueueCount: count });
-      } finally {
-        inFlightSaves.delete(id);
-        set({ saving: savingActive() });
-      }
+      });
     };
 
     if (immediate) {
@@ -822,19 +845,96 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  renameSnapshot: async (noteId, snapshotId, reason) => {
+    try {
+      const res = await fetch(`/api/notes/${noteId}/snapshots/${snapshotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { id: string; reason: string };
+      set((s) => ({
+        notes: s.notes.map((n) =>
+          n.id === noteId
+            ? {
+                ...n,
+                snapshots: (n.snapshots || []).map((snap) =>
+                  snap.id === snapshotId ? { ...snap, reason: data.reason } : snap
+                ),
+              }
+            : n
+        ),
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  deleteSnapshot: async (noteId, snapshotId) => {
+    try {
+      const res = await fetch(`/api/notes/${noteId}/snapshots/${snapshotId}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return false;
+      set((s) => ({
+        notes: s.notes.map((n) =>
+          n.id === noteId
+            ? {
+                ...n,
+                snapshots: (n.snapshots || []).filter((snap) => snap.id !== snapshotId),
+              }
+            : n
+        ),
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
   restoreSnapshot: async (noteId, snapshotId) => {
     try {
+      await flushPendingSaves();
       const res = await fetch(`/api/notes/${noteId}/snapshots/${snapshotId}/restore`, {
         method: 'POST',
       });
       if (!res.ok) return false;
-      const restored = (await res.json()) as { title: string; content: string; updatedAt: number };
+      const restored = (await res.json()) as {
+        title: string;
+        content: string;
+        updatedAt: number;
+        tags?: string[];
+        properties?: Record<string, string>;
+        type?: NoteType;
+        notebookId?: string | null;
+        folder?: string;
+        pinned?: boolean;
+        archived?: boolean;
+        safetySnapshot?: NoteSnapshot;
+      };
       set((s) => ({
-        notes: s.notes.map((n) =>
-          n.id === noteId
-            ? { ...n, title: restored.title, content: restored.content, updatedAt: restored.updatedAt }
-            : n
-        ),
+        notes: s.notes.map((n) => {
+          if (n.id !== noteId) return n;
+          const updatedSnapshots = restored.safetySnapshot
+            ? [restored.safetySnapshot, ...(n.snapshots || [])]
+            : n.snapshots;
+          return {
+            ...n,
+            title: restored.title,
+            content: restored.content,
+            updatedAt: restored.updatedAt,
+            ...(restored.tags !== undefined ? { tags: restored.tags } : {}),
+            ...(restored.properties !== undefined ? { properties: restored.properties } : {}),
+            ...(restored.type !== undefined ? { type: restored.type } : {}),
+            ...(restored.notebookId !== undefined ? { notebookId: restored.notebookId } : {}),
+            ...(restored.folder !== undefined ? { folder: restored.folder } : {}),
+            ...(restored.pinned !== undefined ? { pinned: restored.pinned } : {}),
+            ...(restored.archived !== undefined ? { archived: restored.archived } : {}),
+            snapshots: updatedSnapshots,
+          };
+        }),
       }));
       return true;
     } catch {
@@ -1300,6 +1400,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       for (const pending of Array.from(pendingNotebookDeletes.values())) clearTimeout(pending.timer);
       pendingNotebookDeletes.clear();
       inFlightSaves.clear();
+      inFlightByNote.clear();
       set({
         notebooks: [],
         notes: [],
@@ -1324,6 +1425,46 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 }));
+
+/**
+ * Flush debounced note saves and wait for them to reach the server. Called
+ * before AI requests so the model reads and edits the latest note content.
+ */
+export async function flushPendingSaves(): Promise<void> {
+  const state = useWorkspaceStore.getState();
+  const ids = Array.from(pendingTimers.keys());
+  for (const id of ids) {
+    const timer = pendingTimers.get(id);
+    if (timer) clearTimeout(timer);
+    pendingTimers.delete(id);
+  }
+
+  const flushes = ids.map(async (id) => {
+    const note = state.notes.find((n) => n.id === id);
+    if (!note) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const count = enqueueNotePatch(id, note);
+      useWorkspaceStore.setState({ offlineQueueCount: count, isOffline: true });
+      return;
+    }
+    await trackInFlightSave(id, async () => {
+      try {
+        const ok = await patchNoteOnServer(id, note);
+        if (!ok) {
+          const count = enqueueNotePatch(id, note);
+          useWorkspaceStore.setState({ offlineQueueCount: count });
+        }
+      } catch {
+        const count = enqueueNotePatch(id, note);
+        useWorkspaceStore.setState({ isOffline: true, offlineQueueCount: count });
+      }
+    });
+  });
+
+  // Also wait for saves that were already in flight before this flush started.
+  await Promise.all([...flushes, ...Array.from(inFlightByNote.values())]);
+  useWorkspaceStore.setState({ saving: savingActive() });
+}
 
 /**
  * Best-effort synchronous flush of debounced note saves for page teardown.

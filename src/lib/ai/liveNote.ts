@@ -124,6 +124,47 @@ export function finalizeLiveNoteContent(existing: string, fragment: string): str
   return base ? `${base}\n\n## Live Notes\n\n${body}\n` : `## Live Notes\n\n${body}\n`;
 }
 
+export interface RawTranscriptSegmentInput {
+  time?: string;
+  startMs?: number;
+  speaker?: string;
+  text: string;
+}
+
+/** Format a transcript segment with the timestamp on the left: `[00:12] text` (omits default `You:`). */
+export function formatRawTranscriptLine(seg: RawTranscriptSegmentInput): string {
+  const text = (seg.text || '').trim();
+  if (!text) return '';
+  let time = (seg.time || '').trim();
+  if (!time) {
+    const ms =
+      typeof seg.startMs === 'number' && Number.isFinite(seg.startMs)
+        ? Math.max(0, seg.startMs)
+        : 0;
+    const totalSec = Math.floor(ms / 1000);
+    time = `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
+  }
+  const speaker = (seg.speaker || '').trim();
+  return speaker && speaker.toLowerCase() !== 'you'
+    ? `[${time}] ${speaker}: ${text}`
+    : `[${time}] ${text}`;
+}
+
+/** Append raw timestamped transcript turns into a note under a single `## Transcript` heading. */
+export function appendRawTranscriptContent(
+  existing: string,
+  segments: RawTranscriptSegmentInput[]
+): string {
+  const lines = segments.map(formatRawTranscriptLine).filter(Boolean);
+  if (lines.length === 0) return existing;
+  const block = lines.join('\n\n');
+  const base = (existing || '').trimEnd();
+  if (/^##\s+Transcript\s*$/im.test(base)) {
+    return `${base}\n\n${block}`;
+  }
+  return base ? `${base}\n\n## Transcript\n\n${block}` : `## Transcript\n\n${block}`;
+}
+
 /** Extract text from OpenAI-compatible message content (string or parts array). */
 export function extractOpenAiText(content: unknown): string {
   if (typeof content === 'string') return content;

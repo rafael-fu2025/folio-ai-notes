@@ -853,7 +853,7 @@ export function CalendarView({
               <>
                 <div>
                   <h3 className="text-sm font-semibold">{detailEvent.title}</h3>
-                  <div className="mt-1 space-y-1 text-[11px] text-ink-600 dark:text-ink-300">
+                  <div className="mt-1 space-y-1 text-[11px] text-ink-600 dark:text-paper-200">
                     <div className="inline-flex items-center gap-1.5">
                       <Clock className="w-3 h-3 text-ink-400" />
                       <span>

@@ -190,7 +190,7 @@ export function ConfirmDialog({
 
         <div
           id={descriptionId}
-          className="px-4 py-3.5 text-xs text-ink-600 dark:text-ink-300 leading-relaxed"
+          className="px-4 py-3.5 text-xs text-ink-600 dark:text-paper-200 leading-relaxed"
         >
           {description}
         </div>

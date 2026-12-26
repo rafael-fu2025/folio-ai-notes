@@ -7,7 +7,12 @@ import { AgentToolCall } from '@/lib/types';
 const WRITE_TOOL_NAMES = new Set([
   'create_note',
   'append_to_note',
+  'replace_note_content',
+  'update_note',
+  'delete_note',
   'create_calendar_event',
+  'update_calendar_event',
+  'delete_calendar_event',
   'add_flashcards',
 ]);
 
@@ -126,7 +131,7 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
                   <div className="px-2 pb-2 space-y-1.5 text-[10px]">
                     <div>
                       <div className="text-ink-400 font-medium mb-0.5">Input</div>
-                      <pre className="max-h-40 overflow-auto r-tag bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-1.5 font-mono text-ink-600 dark:text-ink-300 whitespace-pre-wrap break-words">
+                      <pre className="max-h-40 overflow-auto r-tag bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-1.5 font-mono text-ink-600 dark:text-paper-200 whitespace-pre-wrap break-words">
                         {JSON.stringify(call.arguments ?? {}, null, 2)}
                       </pre>
                     </div>
@@ -137,7 +142,7 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
                           className={`max-h-40 overflow-auto r-tag border p-1.5 font-mono whitespace-pre-wrap break-words ${
                             isError
                               ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
-                              : 'bg-white dark:bg-ink-950 border-paper-200 dark:border-ink-800 text-ink-600 dark:text-ink-300'
+                              : 'bg-white dark:bg-ink-950 border-paper-200 dark:border-ink-800 text-ink-600 dark:text-paper-200'
                           }`}
                         >
                           {call.output}

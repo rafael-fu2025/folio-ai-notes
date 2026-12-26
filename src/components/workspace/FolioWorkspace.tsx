@@ -30,6 +30,8 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FileDown,
   FileText,
@@ -46,8 +48,6 @@ import {
   History,
   Loader2,
   Lock,
-  LogIn,
-  UserPlus,
   Mail,
   Maximize2,
   Menu,
@@ -78,7 +78,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { FOLIO_CLIENT_ID, flushPendingSavesSync, useWorkspaceStore } from '@/store/useWorkspaceStore';
+import { FOLIO_CLIENT_ID, flushPendingSaves, flushPendingSavesSync, useWorkspaceStore } from '@/store/useWorkspaceStore';
 import {
   extractHeadings,
   extractTasks,
@@ -100,6 +100,7 @@ import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspa
 import { useLiveTranscription } from '@/lib/useLiveTranscription';
 import { useChatDictation } from '@/lib/useChatDictation';
 import { useLiveNoteBuilder } from '@/lib/useLiveNoteBuilder';
+import { appendRawTranscriptContent } from '@/lib/ai/liveNote';
 import {
   buildNoteMetaPatch,
   sanitizeSuggestedTags,
@@ -121,6 +122,8 @@ import { WhiteboardView } from '@/components/workspace/WhiteboardView';
 import { StudyView } from '@/components/workspace/StudyView';
 import { AccountModal, ImportExportModal, WebClipModal } from '@/components/workspace/WorkspaceModals';
 import { TranscriptCorrectionModal } from '@/components/workspace/TranscriptCorrectionModal';
+import { OnboardingDemoStage } from '@/components/workspace/OnboardingDemoStage';
+import { VersionHistoryModal } from '@/components/workspace/VersionHistoryModal';
 
 function appendDictation(prev: string, text: string): string {
   const addition = text.trim();
@@ -196,16 +199,19 @@ const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
 ];
 
 interface AuthScreenProps {
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
   onLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onToast: (msg: string) => void;
 }
 
-function AuthScreen({ onLogin, onRegister, onToast }: AuthScreenProps) {
+function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -231,143 +237,184 @@ function AuthScreen({ onLogin, onRegister, onToast }: AuthScreenProps) {
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto flex items-center justify-center p-4 sm:p-6 bg-paper-50 dark:bg-ink-950">
-      <div className="w-full max-w-sm r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl p-6 space-y-5">
-        <div className="space-y-1.5 text-center">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/logo-light.png"
-            alt="Folio logo"
-            className="inline-block w-12 h-12 object-contain dark:hidden"
-          />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/logo-dark.png"
-            alt=""
-            aria-hidden="true"
-            className="hidden dark:inline-block w-12 h-12 object-contain"
-          />
-          <h1 className="text-lg font-semibold tracking-tight">Folio</h1>
-          <p className="text-xs text-ink-500 dark:text-ink-400">
-            Sign in to open your private AI note workspace.
-          </p>
-        </div>
+    <div className="relative h-full w-full overflow-y-auto bg-paper-50 dark:bg-ink-950 text-ink-900 dark:text-paper-100 grid grid-cols-1 lg:grid-cols-[3fr_2fr]">
+      {/* Theme toggle */}
+      <button
+        type="button"
+        onClick={onToggleDarkMode}
+        aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+        title={darkMode ? 'Light mode' : 'Dark mode'}
+        className="fixed top-5 right-5 z-20 h-9 w-9 r-control border border-paper-300 dark:border-ink-700 bg-white/85 dark:bg-ink-900/85 backdrop-blur-sm text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 flex items-center justify-center transition-colors shadow-sm"
+      >
+        {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+      </button>
 
-        <div
-          role="tablist"
-          aria-label="Authentication mode"
-          className="flex bg-paper-100 dark:bg-ink-800 p-0.5 r-control text-xs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'login'}
-            onClick={() => {
-              setMode('login');
-              setErr(null);
-            }}
-            className={`flex-1 py-1.5 r-tag ${
-              mode === 'login' ? 'bg-white dark:bg-ink-900 font-medium shadow-sm' : 'text-ink-500'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'register'}
-            onClick={() => {
-              setMode('register');
-              setErr(null);
-            }}
-            className={`flex-1 py-1.5 r-tag ${
-              mode === 'register' ? 'bg-white dark:bg-ink-900 font-medium shadow-sm' : 'text-ink-500'
-            }`}
-          >
-            Create Account
-          </button>
-        </div>
+      {/* Left 60%: Scripted cursor onboarding demo with zoom & pan */}
+      <OnboardingDemoStage />
 
-        <form onSubmit={handleSubmit} className="space-y-3">
-          {mode === 'register' && (
-            <div className="space-y-1">
-              <label htmlFor="folio-auth-name" className="block text-[11px] font-medium text-ink-600 dark:text-ink-300">
-                Name
-              </label>
-              <input
-                id="folio-auth-name"
-                type="text"
-                required
-                autoComplete="name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Your name"
-                className="w-full h-9 px-3 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
+      {/* Right 40%: Full-height auth form */}
+      <div className="min-h-full bg-white dark:bg-ink-900 p-6 sm:p-10 lg:p-12 xl:p-16 flex flex-col justify-center">
+        <div className="w-full max-w-sm mx-auto space-y-6 animate-dialog-in">
+            {/* Mobile brand header */}
+            <div className="flex flex-col items-center text-center space-y-2 lg:hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo-light.png"
+                alt="Folio logo"
+                className="w-11 h-11 object-contain dark:hidden"
               />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo-dark.png"
+                alt=""
+                aria-hidden="true"
+                className="hidden dark:block w-11 h-11 object-contain"
+              />
+              <span className="text-base font-semibold tracking-tight">Folio</span>
             </div>
-          )}
-          <div className="space-y-1">
-            <label htmlFor="folio-auth-email" className="block text-[11px] font-medium text-ink-600 dark:text-ink-300">
-              Email
-            </label>
-            <input
-              id="folio-auth-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full h-9 px-3 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="folio-auth-password" className="block text-[11px] font-medium text-ink-600 dark:text-ink-300">
-              Password
-            </label>
-            <input
-              id="folio-auth-password"
-              type="password"
-              required
-              minLength={6}
-              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 6 characters"
-              className="w-full h-9 px-3 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
-            />
-          </div>
-          {err && (
-            <div
-              role="alert"
-              className="p-2 r-control text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900"
-            >
-              {err}
-            </div>
-          )}
-          <button
-            type="submit"
-            disabled={busy}
-            aria-busy={busy}
-            className="w-full h-9 px-3 r-control text-xs bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
-          >
-            {busy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : mode === 'register' ? (
-              <UserPlus className="w-3.5 h-3.5" />
-            ) : (
-              <LogIn className="w-3.5 h-3.5" />
-            )}
-            <span>{mode === 'register' ? 'Create Account' : 'Sign In'}</span>
-          </button>
-        </form>
 
-        <p className="text-[11px] leading-relaxed text-ink-500 dark:text-ink-400 border-t border-paper-200 dark:border-ink-800 pt-3">
-          Deploying locally? Set <code className="px-1 py-0.5 r-tag bg-paper-100 dark:bg-ink-800 font-mono">FOLIO_LOCAL_MODE=true</code> in{' '}
-          <code className="px-1 py-0.5 r-tag bg-paper-100 dark:bg-ink-800 font-mono">.env.local</code> and open the app via{' '}
-          <code className="px-1 py-0.5 r-tag bg-paper-100 dark:bg-ink-800 font-mono">http://localhost:3000</code> to use the local workspace without an account.
-        </p>
-      </div>
+            <div className="space-y-1 text-center lg:text-left">
+              <h1 className="text-xl font-semibold tracking-tight text-ink-950 dark:text-paper-50">
+                {mode === 'login' ? 'Welcome back' : 'Create your account'}
+              </h1>
+              <p className="text-xs text-ink-600 dark:text-ink-400">
+                {mode === 'login'
+                  ? 'Sign in to continue to your workspace.'
+                  : 'Set up your personal note workspace in seconds.'}
+              </p>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Authentication mode"
+              className="grid grid-cols-2 bg-paper-100 dark:bg-ink-800/80 p-1 r-control text-xs border border-paper-200/70 dark:border-ink-800"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'login'}
+                onClick={() => {
+                  setMode('login');
+                  setErr(null);
+                }}
+                className={`py-1.5 r-tag transition-all ${
+                  mode === 'login'
+                    ? 'bg-white dark:bg-ink-900 font-medium text-ink-950 dark:text-paper-50 shadow-sm'
+                    : 'text-ink-600 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-200'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'register'}
+                onClick={() => {
+                  setMode('register');
+                  setErr(null);
+                }}
+                className={`py-1.5 r-tag transition-all ${
+                  mode === 'register'
+                    ? 'bg-white dark:bg-ink-900 font-medium text-ink-950 dark:text-paper-50 shadow-sm'
+                    : 'text-ink-600 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-200'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {mode === 'register' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="folio-auth-name" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+                    Name
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="folio-auth-name"
+                      type="text"
+                      required
+                      autoComplete="name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Your name"
+                      className="w-full h-10 px-3 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label htmlFor="folio-auth-email" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+                  Email
+                </label>
+                <div className="relative">
+                  <input
+                    id="folio-auth-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full h-10 px-3 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="folio-auth-password" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="folio-auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full h-10 pl-3 pr-9 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-ink-500 hover:text-ink-800 dark:text-ink-400 dark:hover:text-paper-200 transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              {err && (
+                <div
+                  role="alert"
+                  className="p-2.5 r-control text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{err}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                aria-busy={busy}
+                className="relative overflow-hidden w-full h-10 px-4 r-control text-xs font-medium text-white inline-flex items-center justify-center gap-2 border border-white/25 dark:border-emerald-300/20 bg-gradient-to-b from-[#3a7363] via-accent-600 to-accent-700 hover:from-[#407e6d] hover:via-[#2a5448] hover:to-[#1e3f35] shadow-[0_8px_20px_-6px_rgba(47,93,80,0.55),0_1px_0_rgba(255,255,255,0.38)_inset,0_-1px_0_rgba(0,0,0,0.22)_inset] active:scale-[0.99] disabled:opacity-60 transition-all"
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/25 via-white/5 to-transparent"
+                />
+                {busy && <Loader2 className="relative z-10 w-3.5 h-3.5 animate-spin" />}
+                <span className="relative z-10">{mode === 'register' ? 'Create Account' : 'Sign In'}</span>
+              </button>
+            </form>
+          </div>
+        </div>
     </div>
   );
 }
@@ -432,7 +479,6 @@ export function FolioWorkspace() {
   const [transcriptUploading, setTranscriptUploading] = useState(false);
   const [creatingNote, setCreatingNote] = useState(false);
   const [savingNotebook, setSavingNotebook] = useState(false);
-  const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [notePage, setNotePage] = useState(1);
   const NOTES_PER_PAGE = 12;
 
@@ -441,7 +487,13 @@ export function FolioWorkspace() {
   const [focusedCalendarEventId, setFocusedCalendarEventId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcriptCorrectOpen, setTranscriptCorrectOpen] = useState(false);
-  const [liveNotesEnabled, setLiveNotesEnabled] = useState(true);
+  const [rawTranscriptInNote, setRawTranscriptInNote] = useState(true);
+  const [liveNotesEnabled, setLiveNotesEnabled] = useState(false);
+  const rawTranscriptInNoteRef = useRef(rawTranscriptInNote);
+  rawTranscriptInNoteRef.current = rawTranscriptInNote;
+  const liveNotesEnabledRef = useRef(liveNotesEnabled);
+  liveNotesEnabledRef.current = liveNotesEnabled;
+  const rawTranscriptUndoNoteRef = useRef<string | null>(null);
   const [manualSpeaker, setManualSpeaker] = useState('');
   const [manualTime, setManualTime] = useState('00:00');
   const [manualLine, setManualLine] = useState('');
@@ -470,6 +522,8 @@ export function FolioWorkspace() {
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const chatAtBottomRef = useRef(true);
+  const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
+  const transcriptStickToBottomRef = useRef(true);
   const [showChatScrollDown, setShowChatScrollDown] = useState(false);
   const createFlashcardRef = useRef<() => void>(() => {});
 
@@ -594,12 +648,39 @@ export function FolioWorkspace() {
     geminiConfigured: store.transcription?.geminiConfigured ?? false,
     geminiModel: store.transcription?.geminiModel ?? 'gemini-transcribe-live-1',
     geminiVocabulary: store.transcription?.vocabulary ?? '',
+    isPrivate: Boolean(store.notes.find((n) => n.id === store.activeNoteId)?.isPrivate),
     onSegmentsSaved: (noteId, segments) => {
+      transcriptStickToBottomRef.current = true;
       store.addTranscriptSegments(noteId, segments);
       setTranscriptOpen(true);
+      if (rawTranscriptInNoteRef.current && !liveNotesEnabledRef.current) {
+        const latest = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
+        if (latest && !latest.isPrivate) {
+          const nextContent = appendRawTranscriptContent(latest.content, segments);
+          if (nextContent !== latest.content) {
+            if (rawTranscriptUndoNoteRef.current !== noteId) {
+              rawTranscriptUndoNoteRef.current = noteId;
+              pushUndoCheckpoint(latest.id, latest.title, latest.content);
+            }
+            store.updateNote(noteId, { content: nextContent }, false);
+            if (useWorkspaceStore.getState().activeNoteId === noteId) {
+              requestAnimationFrame(() => {
+                const el = editorRef.current;
+                if (el) el.scrollTop = el.scrollHeight;
+              });
+            }
+          }
+        }
+      }
     },
     onToast: showToast,
   });
+
+  useEffect(() => {
+    if (!transcription.isRecording) {
+      rawTranscriptUndoNoteRef.current = null;
+    }
+  }, [transcription.isRecording]);
 
   // While live transcription runs, have AI append new notes into the note
   // editor as each transcript segment is finalized (streamed live typing).
@@ -846,9 +927,22 @@ export function FolioWorkspace() {
     };
 
     const es = new EventSource('/api/workspace/events');
+    let sseNeedsResync = false;
+    const resyncAfterReconnect = () => {
+      if (!sseNeedsResync) return;
+      sseNeedsResync = false;
+      scheduleSync();
+    };
     es.addEventListener('connected', () => {
+      resyncAfterReconnect();
       scheduleSync();
     });
+    es.onopen = () => {
+      resyncAfterReconnect();
+    };
+    es.onerror = () => {
+      sseNeedsResync = true;
+    };
     es.addEventListener('sync', (ev) => {
       let payload: { resource?: string; id?: string; clientId?: string | null } = {};
       try {
@@ -975,6 +1069,34 @@ export function FolioWorkspace() {
   const enhanceDraftReplaces = Boolean(
     store.enhanceDraft?.some((b) => b.kind === 'ai' && b.applyMode === 'replace')
   );
+
+  // Keep the newest transcript turn/interim text in view while transcribing,
+  // unless the user has scrolled up or is searching the transcript.
+  const transcriptTurns = activeNote?.transcript ?? [];
+  const lastTranscriptTurn = transcriptTurns[transcriptTurns.length - 1];
+  const lastTranscriptTurnText = lastTranscriptTurn
+    ? `${lastTranscriptTurn.id ?? ''}:${lastTranscriptTurn.text}`
+    : '';
+  useEffect(() => {
+    transcriptStickToBottomRef.current = true;
+    const el = transcriptScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [store.activeNoteId, transcriptOpen]);
+  useEffect(() => {
+    if (!transcriptOpen || transcriptSearch.trim()) return;
+    if (!transcriptStickToBottomRef.current) return;
+    const el = transcriptScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [
+    transcriptOpen,
+    transcriptSearch,
+    store.activeNoteId,
+    transcriptTurns.length,
+    lastTranscriptTurnText,
+    transcription.interimText,
+  ]);
 
   const tasksByNote = useMemo(() => {
     const map = new Map<string, ReturnType<typeof extractTasks>>();
@@ -1647,6 +1769,9 @@ export function FolioWorkspace() {
 
     void (async () => {
       try {
+        // Make sure the server has the user's latest edits before the AI reads
+        // or modifies the note.
+        await flushPendingSaves();
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
           headers: {
@@ -2114,6 +2239,12 @@ export function FolioWorkspace() {
     }
   };
 
+  const handleTranscriptScroll = () => {
+    const el = transcriptScrollRef.current;
+    if (!el) return;
+    transcriptStickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+  };
+
   const handleAddManualTranscript = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeNote || !manualLine.trim()) return;
@@ -2135,6 +2266,7 @@ export function FolioWorkspace() {
       if (!res.ok || !data.segments) {
         showToast(data.error || 'Failed to save transcript turn');
       } else {
+        transcriptStickToBottomRef.current = true;
         store.addTranscriptSegments(activeNote.id, data.segments);
         setManualLine('');
       }
@@ -2150,6 +2282,8 @@ export function FolioWorkspace() {
   if (store.authRequired) {
     return (
       <AuthScreen
+        darkMode={store.darkMode}
+        onToggleDarkMode={store.toggleDarkMode}
         onLogin={store.authLogin}
         onRegister={store.authRegister}
         onToast={showToast}
@@ -2748,7 +2882,7 @@ export function FolioWorkspace() {
                   <div className="mt-2 flex items-center justify-between text-[10px] text-ink-400">
                     <span className="tabular-nums">{formatRelativeTime(note.updatedAt)} · {note.type}</span>
                     {openCount > 0 && (
-                      <span className="r-tag px-1.5 py-0.5 bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
+                      <span className="r-tag px-1.5 py-0.5 bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-200">
                         {openCount} tasks
                       </span>
                     )}
@@ -2807,7 +2941,7 @@ export function FolioWorkspace() {
                     setSidebarOpen((v) => !v);
                   }
                 }}
-                className="p-1.5 r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800"
+                className="p-1.5 r-control text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800"
                 aria-label="Toggle sidebar"
               >
                 <PanelLeft className="w-4 h-4" />
@@ -2816,7 +2950,7 @@ export function FolioWorkspace() {
             <button
               type="button"
               onClick={() => setMobileListOpen((v) => !v)}
-              className="md:hidden p-1.5 r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800"
+              className="md:hidden p-1.5 r-control text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800"
               aria-label="Open note list"
               aria-expanded={mobileListOpen}
             >
@@ -2878,13 +3012,25 @@ export function FolioWorkspace() {
                   ))}
                 </div>
 
-                <Tooltip label={transcription.isRecording ? 'Stop transcription' : 'Live voice transcription'}>
+                <Tooltip
+                  label={
+                    transcription.isRecording
+                      ? 'Stop transcription'
+                      : activeNote?.isPrivate
+                      ? 'Unlock this note before starting live transcription'
+                      : 'Live voice transcription'
+                  }
+                >
                   <button
+                    disabled={Boolean(activeNote?.isPrivate) && !transcription.isRecording}
                     onClick={() => {
-                      if (!transcription.isRecording) setTranscriptOpen(true);
+                      if (!transcription.isRecording) {
+                        transcriptStickToBottomRef.current = true;
+                        setTranscriptOpen(true);
+                      }
                       transcription.toggle();
                     }}
-                    className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                    className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                       transcription.isRecording
                         ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
                         : 'bg-white dark:bg-ink-900 border-paper-200 dark:border-ink-800 text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800'
@@ -3068,7 +3214,7 @@ export function FolioWorkspace() {
                     setAssistantOpen((v) => !v);
                   }
                 }}
-                className="p-1.5 r-control text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800"
+                className="p-1.5 r-control text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800"
                 aria-label={showDesktopAssistant ? 'Hide Assistant' : 'Show Assistant'}
                 aria-expanded={showDesktopAssistant}
               >
@@ -3110,29 +3256,100 @@ export function FolioWorkspace() {
 
         {/* LIVE RECORDING INTERIM BAR */}
         {transcription.isRecording && (
-          <div className="px-4 py-2 bg-red-50/80 dark:bg-red-950/30 border-b border-red-200 dark:border-red-900 flex items-center justify-between gap-3 text-xs shrink-0 animate-panel-in">
+          <div
+            className={`px-4 py-2 border-b flex items-center justify-between gap-3 text-xs shrink-0 animate-panel-in ${
+              transcription.geminiStatus === 'reconnecting'
+                ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900'
+                : transcription.geminiStatus === 'error'
+                ? 'bg-red-100/90 dark:bg-red-950/50 border-red-300 dark:border-red-800'
+                : 'bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-900'
+            }`}
+          >
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-red-600 shrink-0" />
-              <span className="font-medium text-red-800 dark:text-red-200 shrink-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  transcription.geminiStatus === 'reconnecting'
+                    ? 'bg-amber-500 animate-pulse'
+                    : 'bg-red-600'
+                }`}
+              />
+              <span
+                className={`font-medium shrink-0 ${
+                  transcription.geminiStatus === 'reconnecting'
+                    ? 'text-amber-800 dark:text-amber-200'
+                    : 'text-red-800 dark:text-red-200'
+                }`}
+              >
                 {transcription.mode === 'speech' ? 'Transcribing' : 'Capturing meeting audio'} ({transcription.elapsedFormatted})
               </span>
-              {transcription.interimText && (
-                <span className="text-ink-600 dark:text-ink-300 truncate">
+              {transcription.geminiStatus === 'reconnecting' && (
+                <span className="text-amber-700 dark:text-amber-300 truncate">
+                  Reconnecting…{transcription.reconnectAttempt > 0 ? ` (attempt ${transcription.reconnectAttempt})` : ''} — audio buffered
+                </span>
+              )}
+              {transcription.geminiStatus === 'error' && (
+                <span className="text-red-700 dark:text-red-300 truncate">
+                  {transcription.lastError || 'Connection error — retrying automatically'}
+                </span>
+              )}
+              {transcription.geminiStatus !== 'reconnecting' &&
+                transcription.geminiStatus !== 'error' &&
+                transcription.interimText && (
+                <span className="text-ink-600 dark:text-paper-200 truncate">
                   &ldquo;{transcription.interimText}&rdquo;
                 </span>
               )}
-              {!transcription.interimText && (
+              {transcription.geminiStatus !== 'reconnecting' &&
+                transcription.geminiStatus !== 'error' &&
+                !transcription.interimText && (
                 <span className="text-ink-500 dark:text-ink-400 truncate">
                   {transcription.speaking ? 'Hearing you…' : 'Listening… speak to transcribe'}
                 </span>
               )}
             </div>
-            <button
-              onClick={transcription.stop}
-              className="h-6 px-2.5 r-control bg-red-600 text-white text-[11px] font-medium shrink-0"
-            >
-              Stop
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  transcription.switchAudioSource(
+                    transcription.audioSource === 'mic' ? 'meeting' : 'mic'
+                  )
+                }
+                title={
+                  transcription.audioSource === 'mic'
+                    ? 'Switch to Tab / Device Audio (captures YouTube, Zoom, Meet, or system audio)'
+                    : 'Switch back to Microphone only'
+                }
+                className="h-6 px-2 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 text-[11px] font-medium shrink-0 inline-flex items-center gap-1 hover:bg-paper-100 dark:hover:bg-ink-800"
+              >
+                {transcription.audioSource === 'mic' ? (
+                  <>
+                    <Monitor className="w-3 h-3" />
+                    <span className="hidden sm:inline">Capture Tab / Device Audio</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3 h-3" />
+                    <span className="hidden sm:inline">Use Mic Only</span>
+                  </>
+                )}
+              </button>
+              {(transcription.geminiStatus === 'error' ||
+                transcription.geminiStatus === 'reconnecting') && (
+                <button
+                  onClick={transcription.retryNow}
+                  className="h-6 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 text-ink-800 dark:text-paper-100 text-[11px] font-medium shrink-0 hover:bg-paper-100 dark:hover:bg-ink-800"
+                >
+                  Retry now
+                </button>
+              )}
+              <button
+                onClick={transcription.stop}
+                className="h-6 px-2.5 r-control bg-red-600 text-white text-[11px] font-medium shrink-0"
+              >
+                Stop
+              </button>
+            </div>
           </div>
         )}
 
@@ -3415,7 +3632,7 @@ export function FolioWorkspace() {
                       className={
                         b.kind === 'user'
                           ? 'font-medium text-ink-950 dark:text-paper-50 whitespace-pre-wrap'
-                          : 'p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-ink-600 dark:text-ink-300 whitespace-pre-wrap'
+                          : 'p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-ink-600 dark:text-paper-200 whitespace-pre-wrap'
                       }
                     >
                       {b.text}
@@ -3744,7 +3961,8 @@ export function FolioWorkspace() {
                     <div className="inline-flex items-center bg-paper-200/70 dark:bg-ink-800 p-0.5 r-control text-[10px]">
                       <button
                         type="button"
-                        onClick={() => transcription.setAudioSource('mic')}
+                        onClick={() => transcription.switchAudioSource('mic')}
+                        title="Record from microphone"
                         className={`px-1.5 py-0.5 r-tag inline-flex items-center gap-1 ${
                           transcription.audioSource === 'mic'
                             ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
@@ -3756,7 +3974,8 @@ export function FolioWorkspace() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => transcription.setAudioSource('meeting')}
+                        onClick={() => transcription.switchAudioSource('meeting')}
+                        title="Capture browser tab or system/device audio (YouTube, Zoom, Meet)"
                         className={`px-1.5 py-0.5 r-tag inline-flex items-center gap-1 ${
                           transcription.audioSource === 'meeting'
                             ? 'bg-white dark:bg-ink-900 font-semibold shadow-sm'
@@ -3764,7 +3983,7 @@ export function FolioWorkspace() {
                         }`}
                       >
                         <Monitor className="w-2.5 h-2.5" />
-                        Meeting Tab
+                        Tab / Device Audio
                       </button>
                     </div>
                     <input
@@ -3810,6 +4029,7 @@ export function FolioWorkspace() {
                     <button
                       type="button"
                       onClick={() => transcription.setNoiseCleanup(!transcription.noiseCleanup)}
+                      title="ON: cancels speaker echo & background noise for voice. OFF: captures raw room/speaker audio on mic. For YouTube/videos, Tab / Device Audio works best."
                       className={`h-6 px-2 r-tag border transition-colors ${
                         transcription.noiseCleanup
                           ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/30 font-medium'
@@ -3820,15 +4040,48 @@ export function FolioWorkspace() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setLiveNotesEnabled((v) => !v)}
+                      onClick={() => {
+                        setRawTranscriptInNote((v) => {
+                          const next = !v;
+                          if (next) setLiveNotesEnabled(false);
+                          return next;
+                        });
+                      }}
+                      disabled={activeNote.isPrivate}
+                      aria-pressed={rawTranscriptInNote}
+                      title={
+                        activeNote.isPrivate
+                          ? 'Unlock this note to write transcript lines into the note.'
+                          : rawTranscriptInNote
+                          ? 'Appends raw timestamped transcript lines into the note while transcribing (no auto-summarizing)'
+                          : 'Raw transcript writing to note is off'
+                      }
+                      className={`h-6 px-2 r-tag border transition-colors inline-flex items-center gap-1 disabled:opacity-40 ${
+                        rawTranscriptInNote
+                          ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/30 font-medium'
+                          : 'bg-white dark:bg-ink-950 text-ink-500 border-paper-300 dark:border-ink-700'
+                      }`}
+                    >
+                      <FileText className="w-3 h-3" />
+                      <span>Raw transcript</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLiveNotesEnabled((v) => {
+                          const next = !v;
+                          if (next) setRawTranscriptInNote(false);
+                          return next;
+                        });
+                      }}
                       disabled={activeNote.isPrivate}
                       aria-pressed={liveNotesEnabled}
                       title={
                         activeNote.isPrivate
                           ? 'Unlock this note to use live AI notes.'
                           : liveNotesEnabled
-                          ? 'AI writes new notes into this note while transcribing'
-                          : 'Live AI note writing is off'
+                          ? 'AI writes summarized notes into this note while transcribing'
+                          : 'Auto-summarizing live AI notes is off (use Summarize when finished)'
                       }
                       className={`h-6 px-2 r-tag border transition-colors inline-flex items-center gap-1 disabled:opacity-40 ${
                         liveNotesEnabled
@@ -3902,22 +4155,49 @@ export function FolioWorkspace() {
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 flex-1 max-w-[180px]">
+                    <div className="flex items-center gap-2 flex-1 max-w-[240px]">
                       <div className="flex-1 h-1.5 rounded-full bg-paper-200 dark:bg-ink-800 overflow-hidden">
                         <div
-                          className="h-full bg-accent-600 dark:bg-emerald-400 transition-[width] duration-100"
+                          className={`h-full transition-[width] duration-100 ${
+                            transcription.geminiStatus === 'reconnecting'
+                              ? 'bg-amber-500'
+                              : transcription.geminiStatus === 'error'
+                              ? 'bg-red-500'
+                              : 'bg-accent-600 dark:bg-emerald-400'
+                          }`}
                           style={{ width: `${Math.max(4, transcription.audioLevel)}%` }}
                         />
                       </div>
-                      <span className="text-[10px] text-ink-500 tabular-nums shrink-0">
+                      <span
+                        className={`text-[10px] tabular-nums shrink-0 ${
+                          transcription.geminiStatus === 'reconnecting'
+                            ? 'text-amber-700 dark:text-amber-300 font-medium'
+                            : transcription.geminiStatus === 'error'
+                            ? 'text-red-600 dark:text-red-300 font-medium'
+                            : 'text-ink-500'
+                        }`}
+                        title={transcription.lastError || undefined}
+                      >
                         {transcription.geminiStatus === 'connecting'
                           ? 'Connecting…'
+                          : transcription.geminiStatus === 'reconnecting'
+                          ? `Reconnecting… (${transcription.reconnectAttempt})`
                           : transcription.geminiStatus === 'error'
-                          ? 'Connection error'
+                          ? 'Retrying…'
                           : transcription.speaking
                           ? 'Hearing you'
                           : 'Listening'}
                       </span>
+                      {(transcription.geminiStatus === 'error' ||
+                        transcription.geminiStatus === 'reconnecting') && (
+                        <button
+                          type="button"
+                          onClick={transcription.retryNow}
+                          className="h-5 px-1.5 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 text-[10px] text-ink-700 dark:text-paper-200 shrink-0 hover:bg-paper-100 dark:hover:bg-ink-800"
+                        >
+                          Retry
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -3931,7 +4211,11 @@ export function FolioWorkspace() {
                     />
                   </div>
                 )}
-                <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+                <div
+                  ref={transcriptScrollRef}
+                  onScroll={handleTranscriptScroll}
+                  className="flex-1 overflow-y-auto p-3 space-y-2 text-xs"
+                >
                   {activeNote.transcript.length === 0 && !transcription.interimText ? (
                     <div className="text-ink-400">No transcript yet. Click Transcribe to record mic or meeting tab audio, upload a file, or type a line below.</div>
                   ) : (
@@ -3947,6 +4231,21 @@ export function FolioWorkspace() {
                       .map((seg, i) => (
                       <div key={seg.id || i} className="p-2 r-control bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
                         <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (audioPlayerRef.current && typeof seg.startMs === 'number') {
+                                audioPlayerRef.current.currentTime = seg.startMs / 1000;
+                                void audioPlayerRef.current.play().catch(() => {});
+                              }
+                            }}
+                            title={activeNote.hasAudio ? 'Jump audio to timestamp' : undefined}
+                            className={`font-mono text-[10px] shrink-0 ${
+                              activeNote.hasAudio ? 'text-accent-600 dark:text-emerald-300 hover:underline' : 'text-ink-400'
+                            }`}
+                          >
+                            [{seg.time}]
+                          </button>
                           {seg.id && editingSpeakerId === seg.id ? (
                             <form
                               onSubmit={async (e) => {
@@ -3982,21 +4281,6 @@ export function FolioWorkspace() {
                               {seg.speaker}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (audioPlayerRef.current && typeof seg.startMs === 'number') {
-                                audioPlayerRef.current.currentTime = seg.startMs / 1000;
-                                void audioPlayerRef.current.play().catch(() => {});
-                              }
-                            }}
-                            title={activeNote.hasAudio ? 'Jump audio to timestamp' : undefined}
-                            className={`font-mono text-[10px] ${
-                              activeNote.hasAudio ? 'text-accent-600 dark:text-emerald-300 hover:underline' : 'text-ink-400'
-                            }`}
-                          >
-                            {seg.time}
-                          </button>
                         </div>
                         <p
                           onClick={() => {
@@ -4005,7 +4289,7 @@ export function FolioWorkspace() {
                               void audioPlayerRef.current.play().catch(() => {});
                             }
                           }}
-                          className={`text-ink-600 dark:text-ink-300 mt-0.5 ${
+                          className={`text-ink-600 dark:text-paper-200 mt-0.5 ${
                             activeNote.hasAudio && typeof seg.startMs === 'number'
                               ? 'cursor-pointer hover:text-ink-950 dark:hover:text-paper-50'
                               : ''
@@ -4019,13 +4303,13 @@ export function FolioWorkspace() {
                   {transcription.interimText && (
                     <div className="p-2 r-control bg-white dark:bg-ink-950 border border-accent-600/40">
                       <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] text-ink-400">[now]</span>
                         <span className="font-semibold text-ink-900 dark:text-paper-50">
                           {liveSpeaker || 'You'}
                         </span>
-                        <span className="font-mono text-[10px] text-ink-400">now</span>
                         <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
                       </div>
-                      <p className="text-ink-600 dark:text-ink-300 mt-0.5">{transcription.interimText}</p>
+                      <p className="text-ink-600 dark:text-paper-200 mt-0.5">{transcription.interimText}</p>
                     </div>
                   )}
                 </div>
@@ -4507,7 +4791,7 @@ export function FolioWorkspace() {
                 <p className="text-ink-400">Click Generate to summarize the active note.</p>
               ) : (
                 briefBullets.map((pt, i) => (
-                  <p key={i} className="text-ink-600 dark:text-ink-300">• {pt}</p>
+                  <p key={i} className="text-ink-600 dark:text-paper-200">• {pt}</p>
                 ))
               )}
             </div>
@@ -4603,14 +4887,14 @@ export function FolioWorkspace() {
                           navigator.clipboard?.writeText(`*${p.title}*\n${p.payload}`);
                           showToast('Formatted & copied for Slack/Chat');
                         }}
-                        className="h-6 px-2 r-control border border-paper-200 dark:border-ink-800 text-[10px] text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
+                        className="h-6 px-2 r-control border border-paper-200 dark:border-ink-800 text-[10px] text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
                       >
                         <Send className="w-2.5 h-2.5" />
                         <span>Slack</span>
                       </button>
                       <a
                         href={`mailto:?subject=${encodeURIComponent(p.title)}&body=${encodeURIComponent(p.payload)}`}
-                        className="h-6 px-2 r-control border border-paper-200 dark:border-ink-800 text-[10px] text-ink-600 dark:text-ink-300 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
+                        className="h-6 px-2 r-control border border-paper-200 dark:border-ink-800 text-[10px] text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
                       >
                         <Mail className="w-2.5 h-2.5" />
                         <span>Email</span>
@@ -4758,74 +5042,66 @@ export function FolioWorkspace() {
 
       {/* Version History Modal */}
       {historyOpen && activeNote && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/45 animate-backdrop-in"
-          onClick={() => setHistoryOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="version-history-title"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 p-4 space-y-3 text-xs animate-dialog-in"
-          >
-            <div className="flex justify-between items-center">
-              <span id="version-history-title" className="font-semibold text-sm">Version History</span>
-              <button onClick={() => setHistoryOpen(false)} aria-label="Close version history"><X className="w-4 h-4" /></button>
-            </div>
-            <button
-              disabled={savingSnapshot}
-              aria-busy={savingSnapshot}
-              onClick={async () => {
-                if (savingSnapshot) return;
-                setSavingSnapshot(true);
-                const ok = await store.saveSnapshot(activeNote.id, 'Manual snapshot');
-                setSavingSnapshot(false);
-                showToast(ok ? 'Version saved' : 'Could not save version');
-              }}
-              className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {savingSnapshot && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>Save Current Version</span>
-            </button>
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              {activeNote.snapshots.length === 0 ? (
-                <div className="text-ink-400 py-4 text-center">No snapshots saved yet.</div>
-              ) : (
-                activeNote.snapshots.map((snap) => (
-                  <div key={snap.id} className="p-2.5 r-control border border-paper-200 dark:border-ink-800 flex justify-between items-center">
-                    <div>
-                      <div className="font-semibold">{snap.reason}</div>
-                      <div className="text-[11px] text-ink-400">{formatRelativeTime(snap.savedAt)}</div>
-                    </div>
-                    <button
-                      onClick={() => {
-                        setConfirmState({
-                          title: 'Restore Snapshot?',
-                          description: `Replace "${activeNote.title || 'Untitled note'}" with "${snap.reason}"? A safety snapshot of your current version will be saved automatically.`,
-                          confirmLabel: 'Restore Version',
-                          onConfirm: async () => {
-                            setConfirmState(null);
-                            pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
-                            await store.saveSnapshot(activeNote.id, 'Safety snapshot before restore');
-                            const ok = await store.restoreSnapshot(activeNote.id, snap.id);
-                            if (ok) {
-                              setHistoryOpen(false);
-                              showToast('Restored snapshot', () => handleUndo());
-                            }
-                          },
-                        });
-                      }}
-                      className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 font-medium"
-                    >
-                      Restore
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
+        <VersionHistoryModal
+          note={activeNote}
+          isOpen={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          onRestore={(snap) => {
+            setConfirmState({
+              title: 'Restore Snapshot?',
+              description: `Replace "${activeNote.title || 'Untitled note'}" with "${snap.reason}"? A safety snapshot of your current version will be saved automatically.`,
+              confirmLabel: 'Restore Version',
+              onConfirm: async () => {
+                setConfirmState(null);
+                pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
+                const ok = await store.restoreSnapshot(activeNote.id, snap.id);
+                if (ok) {
+                  setHistoryOpen(false);
+                  showToast('Restored snapshot', () => handleUndo());
+                } else {
+                  showToast('Could not restore snapshot');
+                }
+              },
+            });
+          }}
+          onCreateCopy={async (snap) => {
+            const copyTitle = snap.title
+              ? `${snap.title} (from ${snap.reason})`
+              : `Note (from ${snap.reason})`;
+            const newNote = await store.createNote({
+              title: copyTitle,
+              content: snap.content,
+              folder: activeNote.folder,
+              type: (snap.metadata?.type as NoteType) || activeNote.type,
+              tags: Array.isArray(snap.metadata?.tags)
+                ? (snap.metadata.tags as string[])
+                : activeNote.tags,
+            });
+            if (newNote) {
+              setHistoryOpen(false);
+              showToast(`Created new note: "${newNote.title}"`);
+            } else {
+              showToast('Could not branch new note');
+            }
+          }}
+          onDeleteSnapshot={(snap) => {
+            setConfirmState({
+              title: 'Delete Snapshot?',
+              description: `Are you sure you want to delete snapshot "${snap.reason}"? This action cannot be undone.`,
+              confirmLabel: 'Delete Snapshot',
+              onConfirm: async () => {
+                setConfirmState(null);
+                const ok = await store.deleteSnapshot(activeNote.id, snap.id);
+                if (ok) {
+                  showToast('Snapshot deleted');
+                } else {
+                  showToast('Could not delete snapshot');
+                }
+              },
+            });
+          }}
+          onToast={showToast}
+        />
       )}
 
       {/* Actionable Command & Note Palette */}
