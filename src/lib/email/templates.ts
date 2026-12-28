@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EmailAttachment } from './transport';
+import { normalizeEmailLogoUrl } from './config';
 
 /**
  * Folio email templates.
@@ -78,10 +79,12 @@ function loadLogoAttachment(): EmailAttachment | null {
 }
 
 function logoAttachments(): EmailAttachment[] {
+  // A hosted logo URL (e.g. Cloudinary) is loaded remotely by the email client,
+  // so the logo is not sent or shown as an attachment.
+  if (normalizeEmailLogoUrl(process.env.EMAIL_LOGO_URL)) return [];
   const logo = loadLogoAttachment();
   return logo ? [logo] : [];
 }
-
 interface LayoutInput {
   /** Hidden inbox preview text. */
   preheader: string;
@@ -101,7 +104,41 @@ interface LayoutInput {
 function renderLayout(input: LayoutInput): string {
   const safeAppUrl = sanitizeUrl(input.appUrl);
   const safeActionUrl = input.action ? sanitizeUrl(input.action.url) : '';
-  const logoUrl = safeAppUrl ? `${safeAppUrl}/logo-light.png` : '';
+  const hostedLogoUrl = normalizeEmailLogoUrl(process.env.EMAIL_LOGO_URL);
+  const hostedDarkLogoUrl = normalizeEmailLogoUrl(process.env.EMAIL_LOGO_DARK_URL);
+  const lightLogoSrc = hostedLogoUrl || (safeAppUrl ? `cid:${EMAIL_LOGO_CID}` : '');
+  const darkLogoSrc = hostedDarkLogoUrl;
+  const supportsDark = Boolean(darkLogoSrc);
+  const colorScheme = supportsDark ? 'light dark' : 'light';
+  const darkModeStyle = supportsDark
+    ? `
+  <style>
+    @media (prefers-color-scheme: dark) {
+      body.folio-body, table.folio-page { background-color:#111110 !important; }
+      td.folio-card { background-color:#1C1C1A !important; border-color:#33322E !important; }
+      td.folio-heading { color:#FAF9F7 !important; }
+      td.folio-brand { color:#FAF9F7 !important; }
+      td.folio-content { color:#D6D1C7 !important; }
+      td.folio-content .folio-strong { color:#FAF9F7 !important; }
+      td.folio-content .folio-muted { color:#9A978E !important; }
+      td.folio-info-box { background-color:#262522 !important; border-color:#33322E !important; color:#D6D1C7 !important; }
+      .folio-info-label { color:#9A978E !important; }
+      .folio-info-value { color:#FAF9F7 !important; }
+      td.folio-quote { border-left-color:#4A4842 !important; color:#D6D1C7 !important; }
+      td.folio-footer { color:#9A978E !important; }
+      td.folio-footer a { color:#B5B1A7 !important; }
+      .folio-logo-light { display:none !important; mso-hide:all; }
+      .folio-logo-dark { display:block !important; }
+    }
+  </style>`
+    : '';
+  const logoImgStyle =
+    'display:block;width:28px;height:28px;border:0;outline:none;text-decoration:none;';
+  const logoHtml = lightLogoSrc
+    ? darkLogoSrc
+      ? `<img class="folio-logo-light" src="${escapeHtml(lightLogoSrc)}" width="28" height="28" alt="Folio" style="${logoImgStyle}" /><img class="folio-logo-dark" src="${escapeHtml(darkLogoSrc)}" width="28" height="28" alt="Folio" style="display:none;mso-hide:all;width:28px;height:28px;border:0;outline:none;text-decoration:none;" />`
+      : `<img class="folio-logo-light" src="${escapeHtml(lightLogoSrc)}" width="28" height="28" alt="Folio" style="${logoImgStyle}" />`
+    : `<span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;background-color:${COLORS.accent600};color:#FAF9F7;font-family:${FONT_STACK};font-size:14px;font-weight:700;">F</span>`;
 
   const actionHtml =
     input.action && safeActionUrl
@@ -123,7 +160,7 @@ function renderLayout(input: LayoutInput): string {
               ${
                 input.actionNote
                   ? `<tr>
-                <td style="padding:8px 0 0 0;font-family:${FONT_STACK};font-size:12px;line-height:18px;color:${COLORS.ink500};">
+                <td class="folio-muted" style="padding:8px 0 0 0;font-family:${FONT_STACK};font-size:12px;line-height:18px;color:${COLORS.ink500};">
                   ${escapeHtml(input.actionNote)}
                 </td>
               </tr>`
@@ -136,15 +173,15 @@ function renderLayout(input: LayoutInput): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light" />
-  <meta name="supported-color-schemes" content="light" />
-  <title>${escapeHtml(input.heading)}</title>
+  <meta name="color-scheme" content="${colorScheme}" />
+  <meta name="supported-color-schemes" content="${colorScheme}" />
+  <title>${escapeHtml(input.heading)}</title>${darkModeStyle}
 </head>
-<body style="margin:0;padding:0;background-color:${COLORS.page};color:${COLORS.ink600};-webkit-text-size-adjust:100%;">
+<body class="folio-body" style="margin:0;padding:0;background-color:${COLORS.page};color:${COLORS.ink600};-webkit-text-size-adjust:100%;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;font-size:1px;line-height:1px;color:${COLORS.page};">
     ${escapeHtml(input.preheader)}
   </div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${COLORS.page};">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="folio-page" style="background-color:${COLORS.page};">
     <tr>
       <td align="center" style="padding:32px 16px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;">
@@ -153,13 +190,9 @@ function renderLayout(input: LayoutInput): string {
               <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                 <tr>
                   <td style="vertical-align:middle;padding-right:8px;">
-                    ${
-                      logoUrl
-                        ? `<img src="cid:${EMAIL_LOGO_CID}" width="28" height="28" alt="Folio" style="display:block;width:28px;height:28px;border:0;outline:none;text-decoration:none;" />`
-                        : `<span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:6px;background-color:${COLORS.accent600};color:#FAF9F7;font-family:${FONT_STACK};font-size:14px;font-weight:700;">F</span>`
-                    }
+                    ${logoHtml}
                   </td>
-                  <td style="vertical-align:middle;font-family:${FONT_STACK};font-size:15px;font-weight:600;letter-spacing:-0.01em;color:${COLORS.ink950};">
+                  <td class="folio-brand" style="vertical-align:middle;font-family:${FONT_STACK};font-size:15px;font-weight:600;letter-spacing:-0.01em;color:${COLORS.ink950};">
                     Folio
                   </td>
                 </tr>
@@ -167,15 +200,15 @@ function renderLayout(input: LayoutInput): string {
             </td>
           </tr>
           <tr>
-            <td style="background-color:${COLORS.surface};border:1px solid ${COLORS.paper200};border-radius:10px;padding:0;">
+            <td class="folio-card" style="background-color:${COLORS.surface};border:1px solid ${COLORS.paper200};border-radius:10px;padding:0;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
-                  <td style="padding:28px 32px 4px 32px;font-family:${FONT_STACK};font-size:20px;line-height:28px;font-weight:600;letter-spacing:-0.01em;color:${COLORS.ink950};">
+                  <td class="folio-heading" style="padding:28px 32px 4px 32px;font-family:${FONT_STACK};font-size:20px;line-height:28px;font-weight:600;letter-spacing:-0.01em;color:${COLORS.ink950};">
                     ${escapeHtml(input.heading)}
                   </td>
                 </tr>
                 <tr>
-                  <td style="padding:12px 32px 32px 32px;font-family:${FONT_STACK};font-size:14px;line-height:22px;color:${COLORS.ink600};">
+                  <td class="folio-content" style="padding:12px 32px 32px 32px;font-family:${FONT_STACK};font-size:14px;line-height:22px;color:${COLORS.ink600};">
                     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
                       ${input.bodyHtml}
                       ${actionHtml}
@@ -186,7 +219,7 @@ function renderLayout(input: LayoutInput): string {
             </td>
           </tr>
           <tr>
-            <td style="padding:16px 8px 0 8px;font-family:${FONT_STACK};font-size:11px;line-height:17px;color:${COLORS.ink400};">
+            <td class="folio-footer" style="padding:16px 8px 0 8px;font-family:${FONT_STACK};font-size:11px;line-height:17px;color:${COLORS.ink400};">
               ${escapeHtml(input.footerReason)}
               ${
                 safeAppUrl
@@ -211,13 +244,13 @@ function infoBox(rows: Array<[string, string]>): string {
   const lines = rows
     .map(
       ([label, value]) =>
-        `<div style="margin:0 0 4px 0;"><span style="color:${COLORS.ink500};">${escapeHtml(label)}</span> <span style="color:${COLORS.ink950};font-weight:500;">${escapeHtml(value)}</span></div>`
+        `<div style="margin:0 0 4px 0;"><span class="folio-info-label" style="color:${COLORS.ink500};">${escapeHtml(label)}</span> <span class="folio-info-value" style="color:${COLORS.ink950};font-weight:500;">${escapeHtml(value)}</span></div>`
     )
     .join('');
   // Emitted as a <tr> so it is a valid child of the body content table.
   return `<tr><td style="padding:4px 0 16px 0;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-      <tr><td style="background-color:${COLORS.paper100};border:1px solid ${COLORS.paper200};border-radius:6px;padding:12px 14px;font-family:${FONT_STACK};font-size:13px;line-height:20px;color:${COLORS.ink600};">
+      <tr><td class="folio-info-box" style="background-color:${COLORS.paper100};border:1px solid ${COLORS.paper200};border-radius:6px;padding:12px 14px;font-family:${FONT_STACK};font-size:13px;line-height:20px;color:${COLORS.ink600};">
         ${lines}
       </td></tr>
     </table>
@@ -228,7 +261,7 @@ function quoteBox(text: string): string {
   // Emitted as a <tr> so it is a valid child of the body content table.
   return `<tr><td style="padding:4px 0 16px 0;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-      <tr><td style="border-left:2px solid ${COLORS.paper300};padding:4px 0 4px 14px;font-family:${FONT_STACK};font-size:14px;line-height:22px;color:${COLORS.ink600};font-style:italic;white-space:pre-wrap;">
+      <tr><td class="folio-quote" style="border-left:2px solid ${COLORS.paper300};padding:4px 0 4px 14px;font-family:${FONT_STACK};font-size:14px;line-height:22px;color:${COLORS.ink600};font-style:italic;white-space:pre-wrap;">
         ${escapeHtml(text)}
       </td></tr>
     </table>
@@ -440,13 +473,13 @@ export function shareNoteEmail({
 
   const bodyHtml = [
     toName && toName.trim() ? paragraph(greeting(toName)) : paragraph('Hi,'),
-    paragraph(`<span style="color:${COLORS.ink950};font-weight:600;">${escapeHtml(sender)}</span> shared a note with you on Folio:`),
+    paragraph(`<span class="folio-strong" style="color:${COLORS.ink950};font-weight:600;">${escapeHtml(sender)}</span> shared a note with you on Folio:`),
     infoBox([['Note', title]]),
     message && message.trim() ? quoteBox(message.trim()) : '',
     cleanExcerpt
-      ? `<tr><td style="padding:0 0 14px 0;color:${COLORS.ink500};font-size:13px;line-height:20px;">${escapeHtml(cleanExcerpt)}${String(excerpt || '').trim().length > 400 ? '…' : ''}</td></tr>`
+      ? `<tr><td class="folio-muted" style="padding:0 0 14px 0;color:${COLORS.ink500};font-size:13px;line-height:20px;">${escapeHtml(cleanExcerpt)}${String(excerpt || '').trim().length > 400 ? '…' : ''}</td></tr>`
       : '',
-    expiryLine ? paragraph(`<span style="color:${COLORS.ink500};font-size:12px;">${escapeHtml(expiryLine)}</span>`, '0 0 14px 0') : '',
+    expiryLine ? paragraph(`<span class="folio-muted" style="color:${COLORS.ink500};font-size:12px;">${escapeHtml(expiryLine)}</span>`, '0 0 14px 0') : '',
     paragraph('You do not need a Folio account to read it.', '4px 0 0 0'),
   ].join('');
 

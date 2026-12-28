@@ -948,7 +948,9 @@ async function handleListNotes(args: Record<string, unknown>, ctx: AgentToolCont
     // Inside a notebook chat, list that notebook only unless asked otherwise.
     const scope = notebookFilterSql(ctxNotebookFilter(ctx, allNotebooks), idx);
     if (scope.sql) {
-      cond.push(scope.sql);
+      // notebookFilterSql returns a leading "AND ..." fragment for use after an
+      // existing WHERE clause; cond[] entries are joined with AND, so strip it.
+      cond.push(scope.sql.replace(/^\s*AND\s+/i, ''));
       params.push(...scope.params);
       idx += scope.params.length;
       listedNotebooks = coveredNotebooks(ctx, ctxNotebookFilter(ctx, allNotebooks));

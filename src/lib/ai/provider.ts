@@ -7,6 +7,7 @@ import {
 } from '@/lib/safeFetch';
 import { buildUserContentWithImages, isVisionUnsupportedStatus, type ChatContentPart } from '@/lib/ai/contentParts';
 import { wrapAttachmentContextBlock } from '@/lib/ai/chatAttachmentContext';
+import { FOLIO_IDENTITY_INSTRUCTION } from '@/lib/ai/identity';
 
 export interface CompletionResult {
   ok: boolean;
@@ -85,7 +86,7 @@ export function buildMessages(
     config.systemPrompt?.trim() ||
     'You are Folio, a grounded note-taking assistant.';
   const tone = config.tone || 'concise';
-  const systemContent = `${baseSystem}\nStyle: ${tone}. Cite sources inline with [1], [2] when numbered context is provided.\n${SAFE_UNTRUSTED_INSTRUCTION}`;
+  const systemContent = `${baseSystem}\nStyle: ${tone}. Cite sources inline with [1], [2] when numbered context is provided.\n${SAFE_UNTRUSTED_INSTRUCTION}\n${FOLIO_IDENTITY_INSTRUCTION}`;
 
   const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string | ChatContentPart[] }> = [
     { role: 'system', content: systemContent },

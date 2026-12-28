@@ -205,6 +205,7 @@ export function ChatComposer({
       ? modelOptions.map((opt, idx) => ({
           id: `model-option-${opt.id}`,
           label: modelOptionLabel(opt, idx),
+          keywords: `${opt.displayName || ''} ${opt.id}`,
           icon: opt.logo ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -427,7 +428,10 @@ export function ChatComposer({
               <DropdownMenu
                 ariaLabel="AI model"
                 align="left"
-                widthClass="w-56"
+                widthClass="w-64"
+                searchable
+                searchPlaceholder="Search models..."
+                emptyLabel="No matching models."
                 triggerClassName="min-w-0 flex-1"
                 trigger={
                   <Tooltip

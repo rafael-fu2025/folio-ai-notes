@@ -1,8 +1,8 @@
 'use client';
 
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, Search } from 'lucide-react';
 import SubmenuPanel, { getMenuLevelItems, SubmenuItem } from '@/components/ui/SubmenuPanel';
 
 interface DropdownMenuItemBase {
@@ -10,6 +10,8 @@ interface DropdownMenuItemBase {
   label: string;
   /** Optional secondary line shown beneath the label. */
   description?: string;
+  /** Extra text used only by menu search (never displayed). */
+  keywords?: string;
   icon?: ReactNode;
   shortcut?: string;
   /** Marks this item as the currently selected option. */
@@ -34,6 +36,11 @@ interface Props {
   ariaLabel?: string;
   /** Extra classes for the trigger wrapper (e.g. flex sizing for long labels). */
   triggerClassName?: string;
+  /** Show a search input at the top of the menu to filter items by label/description/keywords. */
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  /** Message shown when a search has no matches. */
+  emptyLabel?: string;
 }
 
 export function DropdownMenu({
@@ -43,15 +50,20 @@ export function DropdownMenu({
   widthClass = 'w-56',
   ariaLabel = 'Menu',
   triggerClassName = '',
+  searchable = false,
+  searchPlaceholder = 'Search...',
+  emptyLabel = 'No matches.',
 }: Props) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [query, setQuery] = useState('');
   const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
     null
   );
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerButtonRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const openFocusLastRef = useRef(false);
   const onTriggerRef = useRef(triggerRef);
   onTriggerRef.current = triggerRef;
@@ -88,10 +100,24 @@ export function DropdownMenu({
   useEffect(() => {
     if (!open) {
       setOpenSub(null);
+      setQuery('');
       focusSubOnOpenRef.current = null;
       cancelSubClose();
     }
   }, [open, cancelSubClose]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleItems = useMemo(() => {
+    if (!searchable || !normalizedQuery) return items;
+    const matched = items.filter((item) => {
+      const haystack = `${item.label} ${item.description || ''} ${item.keywords || ''}`.toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
+    // Never render a leading separator after filtering.
+    return matched.map((item, idx) =>
+      idx === 0 && item.dividerBefore ? { ...item, dividerBefore: false } : item
+    );
+  }, [items, searchable, normalizedQuery]);
 
   // A flyout opened from the keyboard focuses its first item once mounted.
   useEffect(() => {
@@ -160,13 +186,21 @@ export function DropdownMenu({
     };
   }, [open, updatePosition]);
 
-  // Focus the first enabled menu item when the menu opens. When opened with
-  // ArrowUp, focus the last enabled item instead.
+  // Focus the search box (or the first enabled menu item) when the menu opens.
+  // When opened with ArrowUp, focus the last enabled item instead.
   useEffect(() => {
     if (!open || !mounted) return;
     const focusLast = openFocusLastRef.current;
     openFocusLastRef.current = false;
     const raf = requestAnimationFrame(() => {
+      if (searchable && !focusLast) {
+        try {
+          searchRef.current?.focus();
+        } catch {
+          // ignore
+        }
+        return;
+      }
       const enabled = getMenuLevelItems(menuRef.current);
       const target = focusLast ? enabled[enabled.length - 1] : enabled[0];
       try {
@@ -176,7 +210,7 @@ export function DropdownMenu({
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [open, mounted]);
+  }, [open, mounted, searchable]);
 
   useEffect(() => {
     if (!open) return;
@@ -236,6 +270,8 @@ export function DropdownMenu({
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
         return;
       }
+      // Let Home/End move the caret while typing in the search box.
+      if (active === searchRef.current && (e.key === 'Home' || e.key === 'End')) return;
       e.preventDefault();
       const enabled = getMenuLevelItems(inSubmenu ? sub : menu);
       if (enabled.length === 0) return;
@@ -276,10 +312,49 @@ export function DropdownMenu({
               maxHeight: coords ? `${coords.maxHeight}px` : undefined,
               zIndex: 130,
             }}
-            className={`${widthClass} overflow-y-auto r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in outline-none`}
+            className={`${widthClass} ${
+              searchable ? 'flex flex-col overflow-hidden' : 'overflow-y-auto py-1'
+            } r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl text-xs animate-menu-in outline-none`}
             onMouseLeave={scheduleSubClose}
           >
-            {items.map((item) => {
+            {searchable && (
+              <div className="shrink-0 p-1.5 border-b border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900">
+                <div className="relative">
+                  <Search
+                    className="w-3 h-3 text-ink-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    ref={searchRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        getMenuLevelItems(menuRef.current)[0]?.click();
+                      }
+                    }}
+                    className="w-full h-7 pl-7 pr-2 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-xs focus:outline-none focus:border-accent-600"
+                  />
+                </div>
+              </div>
+            )}
+            <div
+              className={
+                searchable ? 'overflow-y-auto overscroll-contain min-h-0 flex-1 py-1' : 'contents'
+              }
+            >
+            {visibleItems.length === 0 && searchable && normalizedQuery ? (
+              <div className="px-3 py-2 text-[11px] text-ink-500 dark:text-ink-400">
+                {emptyLabel}
+              </div>
+            ) : null}
+            {visibleItems.map((item) => {
               const subOpen = Boolean(item.submenu && openSub?.id === item.id);
               return (
               <div key={item.id} role="none" className="relative">
@@ -392,6 +467,7 @@ export function DropdownMenu({
               </div>
               );
             })}
+            </div>
           </div>,
           document.body
         )
