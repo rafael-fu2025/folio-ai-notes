@@ -32,6 +32,7 @@ import {
 } from '@/lib/offlineQueue';
 import { mergeServerNotes as mergeServerNotesPure, resolveActiveNoteId } from '@/lib/workspaceSync';
 import { isNoteInStructuralView, resolveViewActiveNoteId } from '@/lib/noteViews';
+import { pathnameForView } from '@/lib/workspaceRoutes';
 import {
   aiThreadKeyForView,
   defaultScopeForThread,
@@ -44,6 +45,19 @@ import {
 } from '@/lib/aiThreads';
 
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Keep the browser URL slug in sync with the active workspace screen. */
+function syncViewUrl(view: WorkspaceView): void {
+  if (typeof window === 'undefined') return;
+  const nextPath = pathnameForView(view);
+  if (window.location.pathname !== nextPath) {
+    try {
+      window.history.pushState({ view }, '', nextPath);
+    } catch {
+      // ignore history failures (e.g. sandboxed iframe)
+    }
+  }
+}
 const inFlightSaves = new Set<string>();
 const inFlightByNote = new Map<string, Promise<void>>();
 const DEFERRED_DELETE_MS = 6000;
@@ -278,7 +292,7 @@ export interface WorkspaceState {
   setOfflineStatus: (offline: boolean) => void;
   syncOfflineQueue: () => Promise<number>;
 
-  setView: (view: WorkspaceView) => void;
+  setView: (view: WorkspaceView, opts?: { syncUrl?: boolean }) => void;
   setActiveNoteId: (id: string | null) => void;
   setActiveTag: (tag: string | null) => void;
   setSearchQuery: (q: string) => void;
@@ -894,7 +908,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return result.flushed;
   },
 
-  setView: (view) =>
+  setView: (view, opts) =>
     set((s) => {
       // Opening Trash always shows the server's current list (a note may have
       // been deleted from another tab, the assistant, or a deferred delete).
@@ -909,6 +923,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         sortBy: s.sortBy,
       });
       if (activeNoteId) lastActiveNoteByView[view] = activeNoteId;
+      if (opts?.syncUrl !== false) syncViewUrl(view);
       // Opening a (different) notebook switches the assistant to that
       // notebook's chat and drops a hand-picked thread; other views leave it.
       if (!shouldFollowView(s.view, view, s.notebooks)) return { view, activeTag: null, activeNoteId };
@@ -1285,6 +1300,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     );
     if (existing) {
       set({ view: 'daily', activeNoteId: existing.id });
+      syncViewUrl('daily');
       return;
     }
     const [y, m, d] = targetIso.split('-').map(Number);
@@ -1303,6 +1319,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
     if (created) {
       set({ view: 'daily', activeNoteId: created.id });
+      syncViewUrl('daily');
     }
   },
 
@@ -1916,6 +1933,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             ? [...s.notebooks, { id: note.notebookId, name: note.folder, createdAt: Date.now() }]
             : s.notebooks,
       }));
+      syncViewUrl('all');
       return { ok: true, note };
     } catch {
       return { ok: false, error: 'Network error while clipping page.' };

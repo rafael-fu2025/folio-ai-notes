@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isWorkspaceViewPath } from './lib/workspaceRoutes';
 
 const SESSION_COOKIE = 'folio_session';
 
@@ -56,7 +57,16 @@ export function middleware(req: NextRequest) {
     }
   }
 
-  const res = NextResponse.next();
+  // Workspace screens have clean slugs (/study, /calendar, /notebook/Name…).
+  // Rewrite them to the single-page workspace shell so reloads/deep links work.
+  let res: NextResponse;
+  if (isWorkspaceViewPath(pathname)) {
+    const url = req.nextUrl.clone();
+    url.pathname = '/';
+    res = NextResponse.rewrite(url);
+  } else {
+    res = NextResponse.next();
+  }
   res.headers.set('X-Content-Type-Options', 'nosniff');
   res.headers.set('X-Frame-Options', 'DENY');
   res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
