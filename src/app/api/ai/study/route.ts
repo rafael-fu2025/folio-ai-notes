@@ -8,6 +8,7 @@ import { aiStudySchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { z } from 'zod';
 
 const flashcardSchema = z.object({
@@ -181,6 +182,30 @@ export async function POST(req: Request) {
         return NextResponse.json(
           { error: res.error || 'Could not generate audio overview.' },
           { status: res.status || 502 }
+        );
+      }
+      // Persist the new script immediately; any previously generated audio is
+      // cleared until the TTS step saves the matching voice track.
+      try {
+        await ensureDatabaseReady();
+        await getPool().query(
+          `INSERT INTO note_audio_overviews
+             (note_id, user_id, script, audio, mime_type, voice, tts_source, generated_at)
+           VALUES ($1, $2, $3, NULL, 'audio/wav', '', 'browser', now())
+           ON CONFLICT (note_id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             script = EXCLUDED.script,
+             audio = NULL,
+             mime_type = 'audio/wav',
+             voice = '',
+             tts_source = 'browser',
+             generated_at = now()`,
+          [body.noteId, user.id, res.text]
+        );
+      } catch (err) {
+        console.error(
+          '[ai/study] failed to persist audio overview script:',
+          err instanceof Error ? err.message : err
         );
       }
       return NextResponse.json({ script: res.text });

@@ -369,6 +369,20 @@ CREATE TABLE IF NOT EXISTS chat_attachments (
 
 CREATE INDEX IF NOT EXISTS idx_chat_attachments_user_created ON chat_attachments (user_id, created_at DESC);
 
+-- Persisted Study Mode audio overviews (script + generated voice audio). (migration 22)
+CREATE TABLE IF NOT EXISTS note_audio_overviews (
+  note_id      UUID PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+  user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  script       TEXT NOT NULL,
+  audio        BYTEA,
+  mime_type    TEXT NOT NULL DEFAULT 'audio/wav',
+  voice        TEXT NOT NULL DEFAULT '',
+  tts_source   TEXT NOT NULL DEFAULT 'browser',
+  generated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_note_audio_overviews_user
+  ON note_audio_overviews (user_id);
+
 CREATE TABLE IF NOT EXISTS flashcards (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id        UUID NOT NULL,

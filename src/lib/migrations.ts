@@ -917,6 +917,32 @@ const geminiTtsSettingsMigration: Migration = {
   },
 };
 
+/**
+ * Version 22: persisted Study Mode audio overviews (script + generated voice
+ * audio bytes) so a generated overview survives reloads and is shared across
+ * devices. Additive.
+ */
+const studyAudioOverviewsMigration: Migration = {
+  version: 22,
+  name: 'study-audio-overviews',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS note_audio_overviews (
+        note_id      UUID PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+        user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        script       TEXT NOT NULL,
+        audio        BYTEA,
+        mime_type    TEXT NOT NULL DEFAULT 'audio/wav',
+        voice        TEXT NOT NULL DEFAULT '',
+        tts_source   TEXT NOT NULL DEFAULT 'browser',
+        generated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_note_audio_overviews_user
+        ON note_audio_overviews (user_id);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -939,6 +965,7 @@ export const MIGRATIONS: Migration[] = [
   agentApprovalPreviewMigration,
   aiLogoLibraryMigration,
   geminiTtsSettingsMigration,
+  studyAudioOverviewsMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
 import {
   DEFAULT_GEMINI_TTS_MODEL,
@@ -31,13 +32,27 @@ interface GeminiErrorBody {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    await requireUser();
+    const user = await requireUser();
     await enforceRateLimitAsync(req, 'ai-study-tts', TTS_RATE_LIMIT);
 
     const body = await readJson(req, aiStudyTtsSchema, 64_000);
     const text = body.text.trim();
     if (!text) {
       throw new HttpError(400, 'Text is required.');
+    }
+
+    if (body.noteId) {
+      await ensureDatabaseReady();
+      const owned = await getPool().query<{ is_private: boolean }>(
+        `SELECT is_private FROM notes WHERE id = $1 AND user_id = $2`,
+        [body.noteId, user.id]
+      );
+      if (!owned.rows[0]) {
+        throw new HttpError(404, 'Note not found.');
+      }
+      if (owned.rows[0].is_private) {
+        throw new HttpError(403, 'This note is privacy-locked and cannot be used with AI.');
+      }
     }
 
     const cfg = await getTranscriptionConfig();
@@ -84,6 +99,30 @@ export async function POST(req: Request) {
             const audio = parseGeminiTtsResponse(raw);
             if (!audio) {
               throw new HttpError(502, 'Gemini returned no audio for this overview.');
+            }
+            if (body.noteId) {
+              try {
+                await ensureDatabaseReady();
+                await getPool().query(
+                  `INSERT INTO note_audio_overviews
+                     (note_id, user_id, script, audio, mime_type, voice, tts_source, generated_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, 'gemini', now())
+                   ON CONFLICT (note_id) DO UPDATE SET
+                     user_id = EXCLUDED.user_id,
+                     script = EXCLUDED.script,
+                     audio = EXCLUDED.audio,
+                     mime_type = EXCLUDED.mime_type,
+                     voice = EXCLUDED.voice,
+                     tts_source = 'gemini',
+                     generated_at = now()`,
+                  [body.noteId, user.id, text, audio.audio, audio.mimeType, voice]
+                );
+              } catch (err) {
+                console.error(
+                  '[api/ai/study/tts] failed to persist audio overview:',
+                  err instanceof Error ? err.message : err
+                );
+              }
             }
             return new NextResponse(new Uint8Array(audio.audio), {
               status: 200,

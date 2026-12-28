@@ -310,6 +310,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   const [audioSource, setAudioSource] = useState<'gemini' | 'browser' | null>(null);
   const [audioVoiceName, setAudioVoiceName] = useState('');
   const [audioDuration, setAudioDuration] = useState(0);
+  const [loadingSavedAudio, setLoadingSavedAudio] = useState(false);
   const speechUtterRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speechOffsetRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -1005,7 +1006,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
         const ttsRes = await fetch('/api/ai/study/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: script }),
+          body: JSON.stringify({ text: script, noteId: selectedNote.id }),
         });
         if (noteEpochRef.current !== epoch) return;
         if (ttsRes.ok) {
@@ -1063,6 +1064,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     setAudioError(null);
     setGeneratingAudio(false);
     setAudioStage(null);
+    setLoadingSavedAudio(false);
     setErrorMsg(null);
     resetReviewSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1073,6 +1075,59 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     resetReviewSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewMode, noteOnly]);
+
+  // Load the saved audio overview (script + voice audio) for the selected note.
+  useEffect(() => {
+    if (!selectedNote?.id) {
+      setLoadingSavedAudio(false);
+      return;
+    }
+    const noteId = selectedNote.id;
+    const epoch = noteEpochRef.current;
+    setLoadingSavedAudio(true);
+    void (async () => {
+      try {
+        const res = await fetch(`/api/notes/${noteId}/audio-overview`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await readJsonSafe<{
+          overview?: {
+            script?: string;
+            voice?: string;
+            hasAudio?: boolean;
+            generatedAt?: number;
+          } | null;
+        }>(res);
+        if (noteEpochRef.current !== epoch) return;
+        const overview = data.overview;
+        if (!overview || typeof overview.script !== 'string' || !overview.script.trim()) {
+          return;
+        }
+        setAudioScript(overview.script);
+        setAudioVoiceName(typeof overview.voice === 'string' ? overview.voice : '');
+        if (overview.hasAudio) {
+          const audioRes = await fetch(`/api/notes/${noteId}/audio-overview?audio=1`, {
+            cache: 'no-store',
+          });
+          if (noteEpochRef.current !== epoch) return;
+          if (audioRes.ok) {
+            const blob = await audioRes.blob();
+            if (noteEpochRef.current !== epoch) return;
+            if (blob.size > 0) {
+              setAudioObjectUrl(URL.createObjectURL(blob));
+              setAudioSource('gemini');
+              return;
+            }
+          }
+        }
+        setAudioSource('browser');
+      } catch {
+        // Saved overview could not be loaded; the tab stays usable.
+      } finally {
+        if (noteEpochRef.current === epoch) setLoadingSavedAudio(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedNoteKey]);
 
   // Clear stale errors when switching tabs.
   useEffect(() => {
@@ -2607,7 +2662,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
               </div>
             )}
 
-            {generatingAudio && !audioScript ? (
+            {(generatingAudio && !audioScript) || (loadingSavedAudio && !audioScript) ? (
               <div className="space-y-5 rounded-2xl border border-paper-200 bg-white p-6 dark:border-ink-800 dark:bg-ink-900">
                 <div className="flex items-center gap-4">
                   <SkeletonLine className="h-12 w-12 rounded-full" />
@@ -2626,7 +2681,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   ))}
                 </div>
                 <div className="text-center text-[11px] text-ink-500 dark:text-ink-400">
-                  {audioStage === 'voice'
+                  {loadingSavedAudio && !generatingAudio
+                    ? 'Loading saved overview...'
+                    : audioStage === 'voice'
                     ? 'Creating studio voice with Gemini...'
                     : 'Reading your note and writing narration...'}
                 </div>

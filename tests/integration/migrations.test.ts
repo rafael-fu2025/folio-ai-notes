@@ -27,7 +27,7 @@ describeDb('versioned database migrations', () => {
     g.folioSchemaReady = undefined;
   });
 
-  it('records migration versions 1-21 in schema_migrations', async () => {
+  it('records migration versions 1-22 in schema_migrations', async () => {
     const res = await pool.query<{ version: number; name: string }>(
       `SELECT version, name FROM schema_migrations ORDER BY version ASC`
     );
@@ -53,6 +53,7 @@ describeDb('versioned database migrations', () => {
     expect(byVersion.get(19)).toBe('agent-approval-preview');
     expect(byVersion.get(20)).toBe('ai-logo-library');
     expect(byVersion.get(21)).toBe('gemini-tts-settings');
+    expect(byVersion.get(22)).toBe('study-audio-overviews');
   });
 
   it('creates all expected tables', async () => {
@@ -88,6 +89,7 @@ describeDb('versioned database migrations', () => {
       'password_reset_tokens',
       'note_trash',
       'note_trash_blobs',
+      'note_audio_overviews',
       'schema_migrations',
     ];
     const res = await pool.query<{ table_name: string }>(
@@ -191,6 +193,11 @@ describeDb('versioned database migrations', () => {
     const trashBlobCols = await columns('note_trash_blobs');
     for (const col of ['trash_id', 'kind', 'original_id', 'mime_type', 'data']) {
       expect(trashBlobCols.has(col), col).toBe(true);
+    }
+
+    const audioOverviewCols = await columns('note_audio_overviews');
+    for (const col of ['note_id', 'user_id', 'script', 'audio', 'mime_type', 'voice', 'tts_source', 'generated_at']) {
+      expect(audioOverviewCols.has(col), col).toBe(true);
     }
   });
 
