@@ -248,6 +248,7 @@ export async function POST(req: Request) {
     let contextText = '';
     let sources: ContextSource[] = [];
     let retrievalMode: 'note' | 'rag' | 'none' = 'none';
+    let openNoteContext: Awaited<ReturnType<typeof loadOwnedNoteForAi>> | null = null;
 
     if (scope === 'notebook' && !inNotebook) {
       throw new ValidationError('Notebook scope is only available inside a notebook chat.');
@@ -257,6 +258,7 @@ export async function POST(req: Request) {
         throw new ValidationError('noteId is required for note scope.');
       }
       const noteCtx = await loadOwnedNoteForAi(userId, body.noteId, pool);
+      openNoteContext = noteCtx;
       const title = noteTitle(noteCtx);
       contextText = `[1] ${title} (${noteCtx.note.note_type}, noteId: ${noteCtx.note.id})\n${buildNoteContent(noteCtx)}`;
       sources = [
@@ -295,6 +297,34 @@ export async function POST(req: Request) {
           .join('\n\n---\n\n');
       } else {
         retrievalMode = 'none';
+      }
+
+      // The note the user has open in the editor is part of their current
+      // context in every scope. Verify ownership/privacy server-side and add
+      // it as a numbered source when retrieval did not already include it.
+      if (body.noteId) {
+        const owned = await pool.query<{ is_private: boolean }>(
+          `SELECT is_private FROM notes WHERE id = $1 AND user_id = $2`,
+          [body.noteId, userId]
+        );
+        if (owned.rows[0] && !owned.rows[0].is_private) {
+          try {
+            openNoteContext = await loadOwnedNoteForAi(userId, body.noteId, pool);
+          } catch {
+            openNoteContext = null;
+          }
+        }
+      }
+      if (openNoteContext && !sources.some((s) => s.noteId === openNoteContext!.note.id)) {
+        const title = noteTitle(openNoteContext);
+        const num = sources.length + 1;
+        sources.push({
+          noteId: openNoteContext.note.id,
+          title,
+          snippet: buildSnippet(openNoteContext.note.content_md || ''),
+        });
+        const block = `[${num}] ${title} (${openNoteContext.note.note_type}, noteId: ${openNoteContext.note.id})\n${buildNoteContent(openNoteContext)}`;
+        contextText = contextText ? `${contextText}\n\n---\n\n${block}` : block;
       }
     }
 
@@ -423,6 +453,7 @@ export async function POST(req: Request) {
         attachmentContext: attachmentCtx.text,
         imageDataUrls: attachmentCtx.images,
         notebookName: inNotebook ? thread.title : undefined,
+        activeNoteId: openNoteContext?.note.id,
         webTools: webToolsEnabled,
       });
       // Inside a notebook chat the tools default to that notebook (or Unfiled).

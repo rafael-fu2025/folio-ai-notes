@@ -8,6 +8,7 @@ import { aiStudySchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { z } from 'zod';
 
 const flashcardSchema = z.object({
@@ -37,6 +38,10 @@ function parseJsonArray(text: string): unknown[] | null {
     try {
       const parsed = JSON.parse(candidate);
       if (Array.isArray(parsed)) return parsed;
+      if (parsed && typeof parsed === 'object') {
+        const firstArray = Object.values(parsed as Record<string, unknown>).find(Array.isArray);
+        if (Array.isArray(firstArray)) return firstArray;
+      }
     } catch {
       // try next candidate
     }
@@ -51,7 +56,7 @@ export async function POST(req: Request) {
     await enforceRateLimitAsync(req, 'ai-study', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiStudySchema, 250_000);
-    const { action, question, history } = body;
+    const { action, question, history, count } = body;
 
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
     const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
@@ -90,9 +95,10 @@ export async function POST(req: Request) {
     }
 
     if (action === 'quiz') {
+      const quizCount = Math.min(10, Math.max(3, Math.round(count ?? 4)));
       const res = await requestOpenAICompatible(
         aiConfig,
-        'Generate a 4-question multiple-choice quiz from this material as a JSON array: [{"question": "...", "options": ["A", "B", "C", "D"], "answerIndex": 0, "explanation": "..."}]. Return ONLY valid JSON.',
+        `Generate a ${quizCount}-question multiple-choice quiz from this material as a JSON array: [{"question": "...", "options": ["A", "B", "C", "D"], "answerIndex": 0, "explanation": "..."}]. Return ONLY valid JSON.`,
         context,
         'You are a study quiz generator. Output ONLY a valid JSON array without markdown fences.',
         undefined,
@@ -123,7 +129,7 @@ export async function POST(req: Request) {
           valid.data.options.length - 1
         );
         questions.push({ ...valid.data, answerIndex });
-        if (questions.length >= 6) break;
+        if (questions.length >= quizCount) break;
       }
       if (questions.length === 0) {
         throw new HttpError(502, 'AI returned an unexpected quiz format. Try again.');
@@ -176,6 +182,30 @@ export async function POST(req: Request) {
         return NextResponse.json(
           { error: res.error || 'Could not generate audio overview.' },
           { status: res.status || 502 }
+        );
+      }
+      // Persist the new script immediately; any previously generated audio is
+      // cleared until the TTS step saves the matching voice track.
+      try {
+        await ensureDatabaseReady();
+        await getPool().query(
+          `INSERT INTO note_audio_overviews
+             (note_id, user_id, script, audio, mime_type, voice, tts_source, generated_at)
+           VALUES ($1, $2, $3, NULL, 'audio/wav', '', 'browser', now())
+           ON CONFLICT (note_id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             script = EXCLUDED.script,
+             audio = NULL,
+             mime_type = 'audio/wav',
+             voice = '',
+             tts_source = 'browser',
+             generated_at = now()`,
+          [body.noteId, user.id, res.text]
+        );
+      } catch (err) {
+        console.error(
+          '[ai/study] failed to persist audio overview script:',
+          err instanceof Error ? err.message : err
         );
       }
       return NextResponse.json({ script: res.text });

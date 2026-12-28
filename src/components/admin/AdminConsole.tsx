@@ -32,6 +32,11 @@ import {
 import { getAvailableModelOptions, sanitizeModelOptions } from '@/lib/modelOptions';
 import { makeLogoId } from '@/lib/logoLibrary';
 import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  DEFAULT_GEMINI_VOICE,
+  GEMINI_TTS_VOICES,
+} from '@/lib/geminiTtsOptions';
+import {
   AiConfig,
   AiModelLogo,
   AiModelOption,
@@ -301,6 +306,8 @@ export function AdminConsole() {
     geminiApiKey: string;
     geminiApiKeys: string[];
     geminiModel: string;
+    geminiTtsModel: string;
+    geminiVoice: string;
     vocabulary: string;
     hasGeminiApiKey: boolean;
     geminiApiKeyHint: string | null;
@@ -311,6 +318,8 @@ export function AdminConsole() {
     geminiApiKey: '',
     geminiApiKeys: [],
     geminiModel: 'gemini-transcribe-live-1',
+    geminiTtsModel: DEFAULT_GEMINI_TTS_MODEL,
+    geminiVoice: DEFAULT_GEMINI_VOICE,
     vocabulary: '',
     hasGeminiApiKey: false,
     geminiApiKeyHint: null,
@@ -460,6 +469,8 @@ export function AdminConsole() {
           backupKeyCount?: number;
           keyCount?: number;
           geminiModel?: string;
+          geminiTtsModel?: string;
+          geminiVoice?: string;
           vocabulary?: string;
         };
         webSearch?: {
@@ -536,6 +547,8 @@ export function AdminConsole() {
         geminiApiKey: '',
         geminiApiKeys: [],
         geminiModel: tr?.geminiModel || 'gemini-transcribe-live-1',
+        geminiTtsModel: tr?.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
+        geminiVoice: tr?.geminiVoice || DEFAULT_GEMINI_VOICE,
         vocabulary: tr?.vocabulary || '',
         hasGeminiApiKey: Boolean(tr?.hasGeminiApiKey),
         geminiApiKeyHint: tr?.geminiApiKeyHint ?? null,
@@ -710,6 +723,8 @@ export function AdminConsole() {
     try {
       const payload: Record<string, unknown> = {
         geminiModel: trDraft.geminiModel.trim() || 'gemini-transcribe-live-1',
+        geminiTtsModel: trDraft.geminiTtsModel.trim() || DEFAULT_GEMINI_TTS_MODEL,
+        geminiVoice: trDraft.geminiVoice || DEFAULT_GEMINI_VOICE,
         vocabulary: trDraft.vocabulary,
       };
       const typedKey = trDraft.geminiApiKey.trim();
@@ -740,6 +755,8 @@ export function AdminConsole() {
           backupKeyCount?: number;
           keyCount?: number;
           geminiModel?: string;
+          geminiTtsModel?: string;
+          geminiVoice?: string;
           vocabulary?: string;
         };
         error?: string;
@@ -751,6 +768,8 @@ export function AdminConsole() {
           geminiApiKey: '',
           geminiApiKeys: [],
           geminiModel: tr.geminiModel || 'gemini-transcribe-live-1',
+          geminiTtsModel: tr.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
+          geminiVoice: tr.geminiVoice || DEFAULT_GEMINI_VOICE,
           vocabulary: tr.vocabulary || '',
           hasGeminiApiKey: Boolean(tr.hasGeminiApiKey),
           geminiApiKeyHint: tr.geminiApiKeyHint ?? null,
@@ -2806,65 +2825,115 @@ export function AdminConsole() {
 
                 <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <label htmlFor="admin-gemini-backup-keys" className="font-semibold">
+                    <label className="font-semibold">
                       Backup API Keys <span className="font-normal text-ink-500">(optional)</span>
                     </label>
-                    {trDraft.backupKeyCount > 0 && (
-                      <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20">
-                        {trDraft.backupKeyCount} stored
-                      </span>
-                    )}
-                  </div>
-                  <textarea
-                    id="admin-gemini-backup-keys"
-                    rows={2}
-                    value={trDraft.geminiApiKeys.join('\n')}
-                    onChange={(e) => {
-                      const value = e.target.value;
-                      setTrDraft((prev) => ({ ...prev, geminiApiKeys: value.split('\n') }));
-                      if (value.trim()) setClearGeminiBackupKeys(false);
-                    }}
-                    placeholder="One key per line (AIza...); blank keeps stored backups"
-                    aria-describedby="admin-gemini-backup-keys-help"
-                    className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                  />
-                  <div id="admin-gemini-backup-keys-help" className="mt-1.5 space-y-1">
-                    {trDraft.backupKeyCount > 0 && (
-                      <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                        {trDraft.backupKeyCount} backup key{trDraft.backupKeyCount === 1 ? '' : 's'} stored — leave blank to keep.
-                      </p>
-                    )}
-                    {trDraft.backupKeyCount > 0 && trTypedBackupCount === 0 && (
-                      <label
-                        htmlFor="admin-clear-gemini-backup-keys"
-                        className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
+                    <div className="flex items-center gap-1.5">
+                      {trDraft.backupKeyCount > 0 && (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20">
+                          {trDraft.backupKeyCount} stored
+                        </span>
+                      )}
+                      {trTypedBackupCount > 0 && (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300">
+                          {trTypedBackupCount} new
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={trDraft.geminiApiKeys.length >= 20}
+                        onClick={() =>
+                          setTrDraft((prev) => ({
+                            ...prev,
+                            geminiApiKeys: [...prev.geminiApiKeys, ''],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 r-tag px-2 py-1 text-[11px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-700 dark:text-paper-200 disabled:opacity-50"
                       >
-                        <input
-                          id="admin-clear-gemini-backup-keys"
-                          type="checkbox"
-                          checked={clearGeminiBackupKeys}
-                          onChange={(e) => setClearGeminiBackupKeys(e.target.checked)}
-                          className="accent-[#2F5D50]"
-                        />
-                        <span>Clear stored backup keys</span>
-                      </label>
-                    )}
-                    {clearGeminiBackupKeys && trTypedBackupCount === 0 && trDraft.backupKeyCount > 0 && (
-                      <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
-                        All {trDraft.backupKeyCount} stored backup key
-                        {trDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.
-                      </p>
-                    )}
-                    {trTypedBackupCount > 0 && (
-                      <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                        {trTypedBackupCount} new backup key{trTypedBackupCount === 1 ? '' : 's'} will replace the stored backup
-                        keys when you save.
-                      </p>
-                    )}
-                    <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                      Tried in order after the primary key when it is rate-limited, rejected, or out of quota. Up to 20 keys.
-                    </p>
+                        <Plus className="w-3 h-3" aria-hidden="true" />
+                        <span>Add Backup Key</span>
+                      </button>
+                    </div>
                   </div>
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-2">
+                    Tried in order after the primary key when it is rate-limited, rejected, or out of quota (HTTP 401 / 403 / 429).
+                  </p>
+                  {trDraft.backupKeyCount > 0 && (
+                    <p className="text-[11px] text-ink-600 dark:text-paper-300 mb-1">
+                      {trDraft.backupKeyCount} backup key{trDraft.backupKeyCount === 1 ? '' : 's'} stored — leave blank to keep; enter new keys to replace {trDraft.backupKeyCount === 1 ? 'it' : 'them'}.
+                    </p>
+                  )}
+                  {trDraft.backupKeyCount > 0 && trDraft.geminiApiKeys.length === 0 && (
+                    <label
+                      htmlFor="admin-clear-gemini-backup-keys"
+                      className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer mb-1"
+                    >
+                      <input
+                        id="admin-clear-gemini-backup-keys"
+                        type="checkbox"
+                        checked={clearGeminiBackupKeys}
+                        onChange={(e) => setClearGeminiBackupKeys(e.target.checked)}
+                        className="accent-[#2F5D50]"
+                      />
+                      <span>Clear stored backup keys</span>
+                    </label>
+                  )}
+                  {clearGeminiBackupKeys && trDraft.geminiApiKeys.length === 0 && trDraft.backupKeyCount > 0 && (
+                    <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
+                      All {trDraft.backupKeyCount} stored backup key
+                      {trDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.
+                    </p>
+                  )}
+                  {trTypedBackupCount > 0 && (
+                    <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-1">
+                      {trTypedBackupCount} new backup key{trTypedBackupCount === 1 ? '' : 's'} will replace the stored backup
+                      keys when you save.
+                    </p>
+                  )}
+                  {trDraft.geminiApiKeys.length > 0 && (
+                    <div className="space-y-2 mt-1">
+                      {trDraft.geminiApiKeys.map((key, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <label
+                            htmlFor={`admin-gemini-backup-key-${idx}`}
+                            className="shrink-0 w-16 text-[10px] font-mono text-ink-500 dark:text-ink-400"
+                          >
+                            Backup #{idx + 1}
+                          </label>
+                          <input
+                            id={`admin-gemini-backup-key-${idx}`}
+                            type="password"
+                            autoComplete="new-password"
+                            value={key}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setTrDraft((prev) => {
+                                const next = [...prev.geminiApiKeys];
+                                next[idx] = val;
+                                return { ...prev, geminiApiKeys: next };
+                              });
+                              if (val.trim()) setClearGeminiBackupKeys(false);
+                            }}
+                            placeholder="Paste a Gemini backup key (AIza...)"
+                            className="flex-1 h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTrDraft((prev) => ({
+                                ...prev,
+                                geminiApiKeys: prev.geminiApiKeys.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            aria-label={`Remove backup key #${idx + 1}`}
+                            className="h-9 w-9 shrink-0 inline-flex items-center justify-center r-control border border-paper-300 dark:border-ink-700 text-ink-500 hover:text-red-600 hover:border-red-300 dark:hover:border-red-800 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2899,6 +2968,49 @@ export function AdminConsole() {
                     <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
                       Comma or newline separated names, products, and jargon (up to 1,000 terms) to bias recognition.
                     </p>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <div className="font-semibold mb-1">Study Mode Audio Voice (Gemini TTS)</div>
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-3">
+                    Audio Overviews in Study Mode use these Gemini keys with Gemini text-to-speech. If the voice is
+                    unavailable, the browser&apos;s built-in voice is used as a fallback.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="admin-gemini-tts-model" className="block font-semibold mb-1">
+                        Gemini TTS Model
+                      </label>
+                      <input
+                        id="admin-gemini-tts-model"
+                        type="text"
+                        value={trDraft.geminiTtsModel}
+                        onChange={(e) => setTrDraft((prev) => ({ ...prev, geminiTtsModel: e.target.value }))}
+                        placeholder={DEFAULT_GEMINI_TTS_MODEL}
+                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                      />
+                      <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
+                        Default <code className="font-mono">{DEFAULT_GEMINI_TTS_MODEL}</code>. Enter another Gemini TTS
+                        model name if your key provides one.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="admin-gemini-voice" className="block font-semibold mb-1">
+                        Gemini Voice
+                      </label>
+                      <CustomSelect
+                        value={trDraft.geminiVoice}
+                        onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiVoice: v }))}
+                        size="sm"
+                        fullWidth
+                        ariaLabel="Gemini TTS voice"
+                        options={GEMINI_TTS_VOICES.map((v) => ({ value: v, label: v }))}
+                      />
+                      <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
+                        Prebuilt Gemini voice used to narrate Study Mode audio overviews.
+                      </p>
+                    </div>
                   </div>
                 </div>
 

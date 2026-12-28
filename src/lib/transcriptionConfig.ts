@@ -2,6 +2,12 @@ import { ensureDatabaseReady, getPool } from './db';
 import { decryptSecret, encryptSecret } from './crypto';
 import { maskKeyHint } from './aiConfigMask';
 import { parseVocabulary } from './geminiLive';
+import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  DEFAULT_GEMINI_VOICE,
+  normalizeGeminiTtsModel,
+  normalizeGeminiVoice,
+} from './geminiTts';
 
 export { parseVocabulary };
 export { MAX_VOCABULARY_TERMS } from './geminiLive';
@@ -17,6 +23,10 @@ export interface TranscriptionConfig {
   /** Additional backup Gemini API keys tried in order when the primary is rate-limited/denied. */
   geminiApiKeys: string[];
   geminiModel: string;
+  /** Gemini TTS model used for Study Mode audio overviews. */
+  geminiTtsModel: string;
+  /** Gemini prebuilt voice name used for Study Mode audio overviews. */
+  geminiVoice: string;
   vocabulary: string;
 }
 
@@ -26,6 +36,8 @@ export interface TranscriptionConfigInput {
   geminiApiKeys?: string[];
   clearGeminiApiKeys?: boolean;
   geminiModel?: string;
+  geminiTtsModel?: string;
+  geminiVoice?: string;
   vocabulary?: string;
 }
 
@@ -36,6 +48,8 @@ export interface MaskedTranscriptionConfig {
   backupKeyCount: number;
   keyCount: number;
   geminiModel: string;
+  geminiTtsModel: string;
+  geminiVoice: string;
   vocabulary: string;
 }
 
@@ -88,6 +102,8 @@ export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTran
     backupKeyCount: Math.max(0, keys.length - 1),
     keyCount: keys.length,
     geminiModel: config.geminiModel || DEFAULT_GEMINI_TRANSCRIBE_MODEL,
+    geminiTtsModel: normalizeGeminiTtsModel(config.geminiTtsModel),
+    geminiVoice: normalizeGeminiVoice(config.geminiVoice),
     vocabulary: config.vocabulary || '',
   };
 }
@@ -125,10 +141,19 @@ export function mergeTranscriptionConfig(
       ? normalizeGeminiModel(input.geminiModel)
       : normalizeGeminiModel(existing.geminiModel);
 
+  const geminiTtsModel =
+    typeof input.geminiTtsModel === 'string' && input.geminiTtsModel.trim()
+      ? normalizeGeminiTtsModel(input.geminiTtsModel)
+      : normalizeGeminiTtsModel(existing.geminiTtsModel);
+  const geminiVoice =
+    typeof input.geminiVoice === 'string' && input.geminiVoice.trim()
+      ? normalizeGeminiVoice(input.geminiVoice)
+      : normalizeGeminiVoice(existing.geminiVoice);
+
   const vocabulary =
     typeof input.vocabulary === 'string' ? input.vocabulary.slice(0, MAX_VOCABULARY_CHARS) : existing.vocabulary;
 
-  return { geminiApiKey, geminiApiKeys, geminiModel, vocabulary };
+  return { geminiApiKey, geminiApiKeys, geminiModel, geminiTtsModel, geminiVoice, vocabulary };
 }
 
 export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
@@ -137,9 +162,11 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
     gemini_api_key_enc: string | null;
     gemini_api_keys_enc: string | null;
     gemini_model: string | null;
+    gemini_tts_model: string | null;
+    gemini_voice: string | null;
     vocabulary: string | null;
   }>(
-    `SELECT gemini_api_key_enc, gemini_api_keys_enc, gemini_model, vocabulary
+    `SELECT gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice, vocabulary
      FROM system_transcription_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -148,6 +175,8 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
       geminiApiKey: '',
       geminiApiKeys: [],
       geminiModel: DEFAULT_GEMINI_TRANSCRIBE_MODEL,
+      geminiTtsModel: DEFAULT_GEMINI_TTS_MODEL,
+      geminiVoice: DEFAULT_GEMINI_VOICE,
       vocabulary: '',
     };
   }
@@ -168,6 +197,8 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
     geminiApiKey: primary,
     geminiApiKeys: cleanGeminiKeys(backups, primary),
     geminiModel: normalizeGeminiModel(row.gemini_model),
+    geminiTtsModel: normalizeGeminiTtsModel(row.gemini_tts_model),
+    geminiVoice: normalizeGeminiVoice(row.gemini_voice),
     vocabulary: row.vocabulary || '',
   };
 }
@@ -182,15 +213,24 @@ export async function saveTranscriptionConfig(input: TranscriptionConfigInput): 
 
   await getPool().query(
     `INSERT INTO system_transcription_settings
-       (id, gemini_api_key_enc, gemini_api_keys_enc, gemini_model, vocabulary, updated_at)
-     VALUES (1, $1, $2, $3, $4, now())
+       (id, gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice, vocabulary, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, now())
      ON CONFLICT (id) DO UPDATE SET
        gemini_api_key_enc = EXCLUDED.gemini_api_key_enc,
        gemini_api_keys_enc = EXCLUDED.gemini_api_keys_enc,
        gemini_model = EXCLUDED.gemini_model,
+       gemini_tts_model = EXCLUDED.gemini_tts_model,
+       gemini_voice = EXCLUDED.gemini_voice,
        vocabulary = EXCLUDED.vocabulary,
        updated_at = now()`,
-    [keyEncrypted, backupKeysEncrypted, merged.geminiModel, merged.vocabulary]
+    [
+      keyEncrypted,
+      backupKeysEncrypted,
+      merged.geminiModel,
+      merged.geminiTtsModel,
+      merged.geminiVoice,
+      merged.vocabulary,
+    ]
   );
   return merged;
 }

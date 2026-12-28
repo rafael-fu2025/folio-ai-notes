@@ -349,6 +349,8 @@ export interface ActionProposal {
 export interface Flashcard {
   id: string;
   noteId: string | null;
+  /** Source note title when the card is linked to an active note. */
+  noteTitle?: string;
   front: string;
   back: string;
   easeFactor: number;

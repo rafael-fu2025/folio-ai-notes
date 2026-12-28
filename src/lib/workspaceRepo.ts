@@ -1041,6 +1041,7 @@ export async function clearWorkspaceData(): Promise<void> {
       'note_links',
       'note_chunks',
       'flashcards',
+      'note_audio_overviews',
       'ai_chat_threads',
       'ai_chat_messages',
       'ai_chat_sessions',

@@ -147,6 +147,7 @@ export async function DELETE(req: Request, context: { params: { id: string } }) 
       await client.query(`DELETE FROM note_links WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM note_chunks WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM note_trash WHERE user_id = $1`, [targetId]);
+      await client.query(`DELETE FROM note_audio_overviews WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM notes WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM notebooks WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM flashcards WHERE user_id = $1`, [targetId]);
