@@ -41,6 +41,11 @@ interface Props {
   searchPlaceholder?: string;
   /** Message shown when a search has no matches. */
   emptyLabel?: string;
+  /**
+   * Cap the scrollable list to roughly this many visible items before scrolling.
+   * Only applies to the searchable list layout.
+   */
+  maxVisibleItems?: number;
 }
 
 export function DropdownMenu({
@@ -53,6 +58,7 @@ export function DropdownMenu({
   searchable = false,
   searchPlaceholder = 'Search...',
   emptyLabel = 'No matches.',
+  maxVisibleItems,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -345,6 +351,12 @@ export function DropdownMenu({
               </div>
             )}
             <div
+              data-testid="dropdown-scroll-list"
+              style={
+                searchable && maxVisibleItems && maxVisibleItems > 0
+                  ? { maxHeight: `${Math.max(1, Math.round(maxVisibleItems)) * 28 + 8}px` }
+                  : undefined
+              }
               className={
                 searchable ? 'overflow-y-auto overscroll-contain min-h-0 flex-1 py-1' : 'contents'
               }

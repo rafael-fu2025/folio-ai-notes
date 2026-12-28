@@ -9,6 +9,8 @@ import {
   Ban,
   Bookmark,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   Database,
   FileText,
@@ -353,6 +355,8 @@ export function AdminConsole() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditPageSize, setAuditPageSize] = useState(25);
 
   // Global transcription settings (Gemini Live)
   const [trDraft, setTrDraft] = useState<{
@@ -1641,13 +1645,19 @@ export function AdminConsole() {
   };
 
   const loadAudit = useCallback(
-    async (opts?: { append?: boolean }) => {
+    async (opts?: { page?: number; pageSize?: number; action?: string }) => {
+      const page = Math.max(1, opts?.page ?? auditPage);
+      const pageSize = opts?.pageSize ?? auditPageSize;
+      const action = opts?.action !== undefined ? opts.action : auditActionFilter;
       setAuditLoading(true);
       setAuditError(null);
       try {
-        const offset = opts?.append ? auditEntries.length : 0;
-        const params = new URLSearchParams({ limit: '50', offset: String(offset) });
-        if (auditActionFilter) params.set('action', auditActionFilter);
+        const offset = (page - 1) * pageSize;
+        const params = new URLSearchParams({
+          limit: String(pageSize),
+          offset: String(offset),
+        });
+        if (action) params.set('action', action);
         const res = await fetch(`/api/admin/audit?${params.toString()}`, {
           credentials: 'same-origin',
           cache: 'no-store',
@@ -1666,21 +1676,43 @@ export function AdminConsole() {
           return;
         }
         const entries = Array.isArray(data?.entries) ? data.entries : [];
-        setAuditEntries((prev) => (opts?.append ? [...prev, ...entries] : entries));
-        setAuditTotal(typeof data?.total === 'number' ? data.total : entries.length);
+        const total = typeof data?.total === 'number' ? data.total : entries.length;
+        // If the page is now past the end (e.g. after entries were pruned), step
+        // back to the last valid page.
+        const lastPage = Math.max(1, Math.ceil(total / pageSize));
+        if (page > lastPage) {
+          setAuditPage(lastPage);
+          return;
+        }
+        setAuditEntries(entries);
+        setAuditTotal(total);
+        setAuditPage(page);
       } catch {
         setAuditError('Network error while loading audit log.');
       } finally {
         setAuditLoading(false);
       }
     },
-    [auditEntries.length, auditActionFilter]
+    [auditPage, auditPageSize, auditActionFilter]
   );
 
+  const auditTotalPages = Math.max(1, Math.ceil(auditTotal / auditPageSize));
+  const auditRangeStart = auditTotal === 0 ? 0 : (auditPage - 1) * auditPageSize + 1;
+  const auditRangeEnd = Math.min(auditTotal, auditPage * auditPageSize);
+  const auditPageNumbers = useMemo(() => {
+    const pages: number[] = [];
+    const start = Math.max(1, Math.min(auditPage - 2, auditTotalPages - 4));
+    const end = Math.min(auditTotalPages, start + 4);
+    for (let p = start; p <= end; p += 1) pages.push(p);
+    return pages;
+  }, [auditPage, auditTotalPages]);
+
   useEffect(() => {
-    if (section === 'audit') void loadAudit();
+    if (section === 'audit') {
+      void loadAudit({ page: 1, pageSize: auditPageSize, action: auditActionFilter });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, auditActionFilter]);
+  }, [section, auditActionFilter, auditPageSize]);
 
   const handleDeleteUser = async (target: AdminUserRow) => {
     setUsersError(null);
@@ -3168,34 +3200,62 @@ export function AdminConsole() {
                   Recent account and workspace actions recorded by Folio (admin changes and assistant tool writes).
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="w-56">
-                  <CustomSelect
-                    value={auditActionFilter}
-                    onChange={setAuditActionFilter}
-                    size="sm"
-                    fullWidth
-                    ariaLabel="Filter audit log by action"
-                    options={[
-                      { value: '', label: 'All actions' },
-                      { value: 'user.', label: 'Account actions' },
-                      { value: 'agent.', label: 'Assistant tool actions' },
-                    ]}
-                  />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-48">
+                    <CustomSelect
+                      value={auditActionFilter}
+                      onChange={(v) => {
+                        setAuditActionFilter(v);
+                        setAuditPage(1);
+                      }}
+                      size="sm"
+                      fullWidth
+                      ariaLabel="Filter audit log by action"
+                      options={[
+                        { value: '', label: 'All actions' },
+                        { value: 'user.', label: 'Account actions' },
+                        { value: 'agent.', label: 'Assistant tool actions' },
+                      ]}
+                    />
+                  </div>
+                  <div className="w-32">
+                    <CustomSelect
+                      value={String(auditPageSize)}
+                      onChange={(v) => {
+                        setAuditPageSize(Number(v) || 25);
+                        setAuditPage(1);
+                      }}
+                      size="sm"
+                      fullWidth
+                      ariaLabel="Audit entries per page"
+                      options={[
+                        { value: '10', label: '10 / page' },
+                        { value: '25', label: '25 / page' },
+                        { value: '50', label: '50 / page' },
+                        { value: '100', label: '100 / page' },
+                      ]}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadAudit({ page: auditPage })}
+                    disabled={auditLoading}
+                    className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    {auditLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Refresh</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void loadAudit()}
-                  disabled={auditLoading}
-                  className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-                >
-                  {auditLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  )}
-                  <span>Refresh</span>
-                </button>
+                <span className="text-[11px] text-ink-500 dark:text-ink-400 tabular-nums">
+                  {auditTotal === 0
+                    ? '0 entries'
+                    : `Showing ${auditRangeStart}–${auditRangeEnd} of ${auditTotal}`}
+                </span>
               </div>
               {auditError && (
                 <div role="alert" className="p-3 r-panel border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300">
@@ -3248,17 +3308,70 @@ export function AdminConsole() {
                   </tbody>
                 </table>
               </div>
-              {auditEntries.length > 0 && auditEntries.length < auditTotal && (
-                <div className="flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() => void loadAudit({ append: true })}
-                    disabled={auditLoading}
-                    className="h-8 px-4 r-control border border-paper-300 dark:border-ink-700 font-medium disabled:opacity-60"
-                  >
-                    {auditLoading ? 'Loading...' : 'Load more'}
-                  </button>
-                </div>
+              {auditTotal > 0 && (
+                <nav
+                  aria-label="Audit log pagination"
+                  className="flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void loadAudit({ page: 1 })}
+                      disabled={auditPage <= 1 || auditLoading}
+                      aria-label="First page"
+                      className="h-8 px-2.5 r-control border border-paper-300 dark:border-ink-700 font-medium tabular-nums disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      «
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadAudit({ page: auditPage - 1 })}
+                      disabled={auditPage <= 1 || auditLoading}
+                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 font-medium inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Prev</span>
+                    </button>
+                    {auditPageNumbers.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => void loadAudit({ page: p })}
+                        disabled={auditLoading}
+                        aria-current={p === auditPage ? 'page' : undefined}
+                        aria-label={`Page ${p}`}
+                        className={`h-8 min-w-8 px-2 r-control border text-xs font-medium tabular-nums ${
+                          p === auditPage
+                            ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 border-transparent'
+                            : 'border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800'
+                        } disabled:opacity-60`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => void loadAudit({ page: auditPage + 1 })}
+                      disabled={auditPage >= auditTotalPages || auditLoading}
+                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 font-medium inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadAudit({ page: auditTotalPages })}
+                      disabled={auditPage >= auditTotalPages || auditLoading}
+                      aria-label="Last page"
+                      className="h-8 px-2.5 r-control border border-paper-300 dark:border-ink-700 font-medium tabular-nums disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      »
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-ink-500 dark:text-ink-400 tabular-nums">
+                    Page {auditPage} of {auditTotalPages}
+                  </span>
+                </nav>
               )}
             </div>
           )}
@@ -4011,7 +4124,7 @@ export function AdminConsole() {
         className="max-w-md"
         busy={busyUserAction !== null}
         footer={
-          <>
+          <div className="px-4 py-3 border-t border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/40 flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setPendingDisableUser(null)}
@@ -4031,10 +4144,10 @@ export function AdminConsole() {
               {busyUserAction !== null && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
               <span>Disable Account</span>
             </button>
-          </>
+          </div>
         }
       >
-        <div className="space-y-3 text-xs">
+        <div className="p-5 space-y-3 text-xs">
           <p className="text-ink-600 dark:text-paper-300 leading-relaxed">
             Disable <span className="font-semibold">{pendingDisableUser?.email}</span>? They will be signed out
             immediately, cannot sign in again, and their notes and data are kept until you re-enable the account.
@@ -4068,7 +4181,7 @@ export function AdminConsole() {
         className="max-w-lg"
         busy={savingManage}
         footer={
-          <>
+          <div className="px-4 py-3 border-t border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/40 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setManageUserId(null)}
@@ -4086,11 +4199,11 @@ export function AdminConsole() {
               {savingManage && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
               <span>{savingManage ? 'Saving' : 'Save Service Access'}</span>
             </button>
-          </>
+          </div>
         }
       >
         {manageUser && (
-          <div className="space-y-4 text-xs">
+          <div className="p-5 space-y-4 text-xs">
             <div className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-ink-900 dark:text-paper-100">{manageUser.name}</span>
