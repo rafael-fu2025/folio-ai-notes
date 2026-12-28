@@ -21,10 +21,13 @@ export default async function SharedNotePage({ params }: { params: { token: stri
     updated_at: Date;
     is_private: boolean;
     share_expires_at: Date | string | null;
+    owner_sharing_revoked: boolean;
   }>(
-    `SELECT title, note_type, content_md, tags, updated_at, is_private, share_expires_at
-     FROM notes
-     WHERE share_token = $1 AND is_archived = false
+    `SELECT n.title, n.note_type, n.content_md, n.tags, n.updated_at, n.is_private, n.share_expires_at,
+            COALESCE(('sharing' = ANY(u.disabled_services)), false) AS owner_sharing_revoked
+     FROM notes n
+     LEFT JOIN users u ON u.id = n.user_id
+     WHERE n.share_token = $1 AND n.is_archived = false
      LIMIT 1`,
     [params.token]
   );
@@ -34,7 +37,7 @@ export default async function SharedNotePage({ params }: { params: { token: stri
     note?.share_expires_at != null ? new Date(note.share_expires_at).getTime() : null;
   const hasExpiry = expiresAtMs !== null;
   const isExpired = hasExpiry && (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now());
-  if (!note || note.is_private || isExpired) {
+  if (!note || note.is_private || isExpired || note.owner_sharing_revoked) {
     return (
       <div className="h-full overflow-y-auto bg-paper-50 text-ink-900 flex items-center justify-center px-4">
         <div className="max-w-md w-full r-panel bg-white border border-paper-200 p-6 text-center space-y-3 shadow-sm">

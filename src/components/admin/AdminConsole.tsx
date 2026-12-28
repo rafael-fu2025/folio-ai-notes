@@ -6,12 +6,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  Ban,
   Bookmark,
   CheckCircle2,
   Cpu,
   Database,
   FileText,
   Globe,
+  History,
   KeyRound,
   LayoutDashboard,
   Loader2,
@@ -19,12 +21,17 @@ import {
   Mail,
   Mic,
   Moon,
+  MoreHorizontal,
   Plus,
   RefreshCw,
+  Search,
+  Send,
   Shield,
   ShieldCheck,
   Sun,
   Trash2,
+  UserCheck,
+  UserCog,
   UserPlus,
   Users,
   X,
@@ -48,7 +55,10 @@ import {
 } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { Modal } from '@/components/ui/Modal';
+import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
+import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 
 interface AdminStats {
   totalUsers: number;
@@ -68,11 +78,37 @@ interface AdminUserRow {
   name: string;
   role: UserRole;
   tier?: WorkspaceTier;
+  status?: 'active' | 'disabled';
+  disabledAt?: number | null;
+  disabledReason?: string;
+  disabledServices?: ServiceKey[];
+  lastLoginAt?: number | null;
+  activeSessions?: number;
   noteCount: number;
   createdAt: number;
 }
 
-type AdminSection = 'overview' | 'ai' | 'transcription' | 'websearch' | 'email' | 'users' | 'system';
+interface AuditEntry {
+  id: string;
+  actorId: string | null;
+  actorEmail: string;
+  actorName: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  metadata: Record<string, unknown>;
+  createdAt: number;
+}
+
+type AdminSection =
+  | 'overview'
+  | 'ai'
+  | 'transcription'
+  | 'websearch'
+  | 'email'
+  | 'users'
+  | 'audit'
+  | 'system';
 
 const MODELS_CACHE_KEY = 'folio:fetched-models:v1';
 const ADMIN_THEME_KEY = 'folio-admin-theme';
@@ -300,6 +336,23 @@ export function AdminConsole() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(null);
   const [pendingDeleteProfile, setPendingDeleteProfile] = useState<AiProviderProfile | null>(null);
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    user: AdminUserRow;
+    role: 'admin' | 'member';
+  } | null>(null);
+  const [pendingDisableUser, setPendingDisableUser] = useState<AdminUserRow | null>(null);
+  const [disableReason, setDisableReason] = useState('');
+  const [manageUserId, setManageUserId] = useState<string | null>(null);
+  const [manageServices, setManageServices] = useState<ServiceKey[]>([]);
+  const [savingManage, setSavingManage] = useState(false);
+  const [userQuery, setUserQuery] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
+  const [busyUserAction, setBusyUserAction] = useState<string | null>(null);
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditActionFilter, setAuditActionFilter] = useState('');
 
   // Global transcription settings (Gemini Live)
   const [trDraft, setTrDraft] = useState<{
@@ -1454,8 +1507,182 @@ export function AdminConsole() {
     }
   };
 
+  const patchUser = async (
+    userId: string,
+    patch: Record<string, unknown>,
+    successMsg: string,
+    fallbackErr: string
+  ): Promise<boolean> => {
+    setUsersError(null);
+    try {
+      const res = await fetch(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(patch),
+      });
+      if (checkAuthFailure(res)) return false;
+      const data = await readJsonSafe<{
+        user?: Partial<AdminUserRow> & { role?: UserRole; tier?: WorkspaceTier };
+        sessionsRevoked?: number;
+        error?: string;
+        message?: string;
+      }>(res);
+      if (res.ok && data?.user) {
+        setUsers((prev) =>
+          prev.map((u) => (u.id === userId ? { ...u, ...data.user } : u))
+        );
+        showToast(
+          data.sessionsRevoked && data.sessionsRevoked > 0
+            ? `${successMsg} (${data.sessionsRevoked} session${data.sessionsRevoked === 1 ? '' : 's'} ended)`
+            : successMsg
+        );
+        return true;
+      }
+      const msg = extractError(data, fallbackErr);
+      setUsersError(msg);
+      showToast(msg, false);
+      return false;
+    } catch {
+      const msg = `Network error while updating user.`;
+      setUsersError(msg);
+      showToast(msg, false);
+      return false;
+    }
+  };
+
+  const handleSetDisabled = async (target: AdminUserRow, disabled: boolean) => {
+    setPendingDisableUser(null);
+    if (disabled && target.role === 'admin' && target.id === adminUser?.id) {
+      showToast('You cannot disable your own account.', false);
+      return;
+    }
+    setBusyUserAction(target.id);
+    try {
+      const ok = await patchUser(
+        target.id,
+        disabled ? { disabled: true, disabledReason: disableReason.trim() } : { disabled: false },
+        disabled ? `Disabled ${target.email}.` : `Enabled ${target.email}.`,
+        disabled ? 'Could not disable account.' : 'Could not enable account.'
+      );
+      if (ok) setDisableReason('');
+    } finally {
+      setBusyUserAction(null);
+    }
+  };
+
+  const handleRevokeSessions = async (target: AdminUserRow) => {
+    setBusyUserAction(target.id);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}/revoke-sessions`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      if (checkAuthFailure(res)) return;
+      const data = await readJsonSafe<{ ok?: boolean; revoked?: number; error?: string }>(res);
+      if (res.ok) {
+        setUsers((prev) =>
+          prev.map((u) => (u.id === target.id ? { ...u, activeSessions: 0 } : u))
+        );
+        showToast(
+          `Signed out ${data?.revoked ?? 0} session${data?.revoked === 1 ? '' : 's'} for ${target.email}.`
+        );
+      } else {
+        showToast(extractError(data, 'Could not sign out sessions.'), false);
+      }
+    } catch {
+      showToast('Network error while signing out sessions.', false);
+    } finally {
+      setBusyUserAction(null);
+    }
+  };
+
+  const handleSendReset = async (target: AdminUserRow) => {
+    setBusyUserAction(target.id);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}/reset-password`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      if (checkAuthFailure(res)) return;
+      const data = await readJsonSafe<{ ok?: boolean; sentTo?: string; error?: string }>(res);
+      if (res.ok && data?.ok) {
+        showToast(`Password reset email sent to ${data.sentTo || target.email}.`);
+      } else {
+        showToast(extractError(data, 'Could not send password reset email.'), false);
+      }
+    } catch {
+      showToast('Network error while sending password reset email.', false);
+    } finally {
+      setBusyUserAction(null);
+    }
+  };
+
+  const openManageUser = (target: AdminUserRow) => {
+    setManageUserId(target.id);
+    setManageServices(Array.isArray(target.disabledServices) ? target.disabledServices : []);
+    setUsersError(null);
+  };
+
+  const handleSaveManageServices = async () => {
+    const target = users.find((u) => u.id === manageUserId);
+    if (!target) return;
+    setSavingManage(true);
+    try {
+      await patchUser(
+        target.id,
+        { disabledServices: manageServices },
+        `Updated service access for ${target.email}.`,
+        'Could not update service access.'
+      );
+    } finally {
+      setSavingManage(false);
+    }
+  };
+
+  const loadAudit = useCallback(
+    async (opts?: { append?: boolean }) => {
+      setAuditLoading(true);
+      setAuditError(null);
+      try {
+        const offset = opts?.append ? auditEntries.length : 0;
+        const params = new URLSearchParams({ limit: '50', offset: String(offset) });
+        if (auditActionFilter) params.set('action', auditActionFilter);
+        const res = await fetch(`/api/admin/audit?${params.toString()}`, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (res.status === 401 || res.status === 403) {
+          setForbidden(true);
+          return;
+        }
+        const data = await readJsonSafe<{
+          entries?: AuditEntry[];
+          total?: number;
+          error?: string;
+        }>(res);
+        if (!res.ok) {
+          setAuditError(extractError(data, 'Could not load audit log.'));
+          return;
+        }
+        const entries = Array.isArray(data?.entries) ? data.entries : [];
+        setAuditEntries((prev) => (opts?.append ? [...prev, ...entries] : entries));
+        setAuditTotal(typeof data?.total === 'number' ? data.total : entries.length);
+      } catch {
+        setAuditError('Network error while loading audit log.');
+      } finally {
+        setAuditLoading(false);
+      }
+    },
+    [auditEntries.length, auditActionFilter]
+  );
+
+  useEffect(() => {
+    if (section === 'audit') void loadAudit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, auditActionFilter]);
+
   const handleDeleteUser = async (target: AdminUserRow) => {
-    setPendingDeleteUser(null);
     setUsersError(null);
     try {
       const res = await fetch(`/api/admin/users/${target.id}`, {
@@ -1559,6 +1786,21 @@ export function AdminConsole() {
   const primaryKeyPlaceholder = draft.hasApiKey
     ? `Stored key${draft.apiKeyHint ? ` (${draft.apiKeyHint})` : ''} — leave blank to keep`
     : 'Enter API key';
+  const filteredUsers = useMemo(() => {
+    const q = userQuery.trim().toLowerCase();
+    return users.filter((u) => {
+      if (userStatusFilter !== 'all') {
+        const status = u.status || 'active';
+        if (status !== userStatusFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q)
+      );
+    });
+  }, [users, userQuery, userStatusFilter]);
+  const manageUser = manageUserId ? users.find((u) => u.id === manageUserId) || null : null;
 
   if (loading) {
     return (
@@ -1724,6 +1966,7 @@ export function AdminConsole() {
             ['websearch', 'Web Search', Globe],
             ['email', 'Email', Mail],
             ['users', 'Users & Roles', Users],
+            ['audit', 'Audit Log', History],
             ['system', 'System & Security', ShieldCheck],
           ] as const).map(([key, label, Icon]) => (
             <button
@@ -2655,34 +2898,108 @@ export function AdminConsole() {
                 </div>
               )}
 
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="relative w-full sm:w-64">
+                  <Search
+                    className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={userQuery}
+                    onChange={(e) => setUserQuery(e.target.value)}
+                    placeholder="Search name or email..."
+                    aria-label="Search users"
+                    className="w-full h-8 pl-8 pr-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
+                  />
+                </div>
+                <div className="w-40">
+                  <CustomSelect
+                    value={userStatusFilter}
+                    onChange={(v) => setUserStatusFilter(v as 'all' | 'active' | 'disabled')}
+                    size="sm"
+                    fullWidth
+                    ariaLabel="Filter accounts by status"
+                    options={[
+                      { value: 'all', label: 'All statuses' },
+                      { value: 'active', label: 'Active' },
+                      { value: 'disabled', label: 'Disabled' },
+                    ]}
+                  />
+                </div>
+              </div>
+
               <div className="r-panel border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 overflow-x-auto shadow-sm">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50 dark:bg-ink-950/70 text-[10px] uppercase tracking-wider text-ink-500 dark:text-ink-400">
                       <th scope="col" className="py-2.5 px-3.5 font-semibold">Account</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold w-24">Status</th>
                       <th scope="col" className="py-2.5 px-3 font-semibold w-32">Role</th>
                       <th scope="col" className="py-2.5 px-3 font-semibold w-32">Tier</th>
-                      <th scope="col" className="py-2.5 px-3 font-semibold w-20 text-right">Notes</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold w-28">Services</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold w-16 text-right">Notes</th>
                       <th scope="col" className="py-2.5 px-3 font-semibold w-32">Joined</th>
-                      <th scope="col" className="py-2.5 px-3.5 font-semibold w-16 text-right">Action</th>
+                      <th scope="col" className="py-2.5 px-3.5 font-semibold w-24 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800">
-                    {users.length === 0 ? (
+                    {filteredUsers.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-10 text-center text-ink-500 dark:text-ink-400">
-                          No registered accounts yet. The first account you register becomes the Owner.
+                        <td colSpan={8} className="py-10 text-center text-ink-500 dark:text-ink-400">
+                          {users.length === 0
+                            ? 'No registered accounts yet. The first account you register becomes the Owner.'
+                            : 'No accounts match this filter.'}
                         </td>
                       </tr>
                     ) : (
-                      users.map((u) => {
+                      filteredUsers.map((u) => {
                         const isOwner = u.role === 'owner';
                         const isSelf = u.id === adminUser?.id;
+                        const disabled = u.status === 'disabled';
+                        const revoked = u.disabledServices || [];
+                        const rowBusy = busyUserAction === u.id;
                         return (
-                          <tr key={u.id} className="hover:bg-paper-50/70 dark:hover:bg-ink-800/40">
+                          <tr
+                            key={u.id}
+                            className={`hover:bg-paper-50/70 dark:hover:bg-ink-800/40 ${
+                              disabled ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''
+                            }`}
+                          >
                             <td className="py-2.5 px-3.5">
-                              <div className="font-medium text-ink-900 dark:text-paper-100">{u.name}</div>
+                              <div className="font-medium text-ink-900 dark:text-paper-100 flex items-center gap-1.5">
+                                <span>{u.name}</span>
+                                {isSelf && (
+                                  <span className="r-tag px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-paper-300">
+                                    You
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[11px] text-ink-500 dark:text-ink-400">{u.email}</div>
+                              {u.lastLoginAt ? (
+                                <div className="text-[10px] text-ink-400 dark:text-ink-500 mt-0.5">
+                                  Last login {new Date(u.lastLoginAt).toLocaleDateString()}
+                                  {typeof u.activeSessions === 'number' && u.activeSessions > 0
+                                    ? ` · ${u.activeSessions} session${u.activeSessions === 1 ? '' : 's'}`
+                                    : ''}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="py-2 px-3">
+                              {disabled ? (
+                                <span
+                                  className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800"
+                                  title={u.disabledReason ? `Reason: ${u.disabledReason}` : 'Account disabled'}
+                                >
+                                  <Ban className="w-3 h-3" aria-hidden="true" />
+                                  Disabled
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-semibold bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                                  <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                  Active
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3">
                               {isOwner ? (
@@ -2693,7 +3010,14 @@ export function AdminConsole() {
                               ) : (
                                 <CustomSelect
                                   value={u.role}
-                                  onChange={(val) => void handleRoleChange(u.id, val as 'admin' | 'member')}
+                                  onChange={(val) => {
+                                    const nextRole = val as 'admin' | 'member';
+                                    if (nextRole === 'admin' && u.role !== 'admin') {
+                                      setPendingRoleChange({ user: u, role: 'admin' });
+                                      return;
+                                    }
+                                    void handleRoleChange(u.id, nextRole);
+                                  }}
                                   disabled={isSelf}
                                   size="sm"
                                   fullWidth
@@ -2728,6 +3052,20 @@ export function AdminConsole() {
                                 ]}
                               />
                             </td>
+                            <td className="py-2 px-3">
+                              <button
+                                type="button"
+                                onClick={() => openManageUser(u)}
+                                aria-label={`Service access for ${u.email}`}
+                                className={`inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium border transition-colors ${
+                                  revoked.length > 0
+                                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300/60 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/60'
+                                    : 'bg-paper-50 dark:bg-ink-950 border-paper-200 dark:border-ink-800 text-ink-600 dark:text-paper-300 hover:bg-paper-100 dark:hover:bg-ink-800'
+                                }`}
+                              >
+                                {revoked.length > 0 ? `${revoked.length} revoked` : 'All allowed'}
+                              </button>
+                            </td>
                             <td className="py-2.5 px-3 text-right tabular-nums text-ink-600 dark:text-paper-300">
                               {u.noteCount}
                             </td>
@@ -2736,14 +3074,78 @@ export function AdminConsole() {
                             </td>
                             <td className="py-2.5 px-3.5 text-right">
                               {!isOwner && !isSelf ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setPendingDeleteUser(u)}
-                                  className="p-1.5 r-control text-ink-500 dark:text-ink-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                                  aria-label={`Delete ${u.email}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
+                                <DropdownMenu
+                                  ariaLabel={`Actions for ${u.email}`}
+                                  align="right"
+                                  widthClass="w-60"
+                                  trigger={
+                                    <span className="inline-flex h-7 w-7 items-center justify-center r-control text-ink-500 dark:text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800">
+                                      {rowBusy ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                                      ) : (
+                                        <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                                      )}
+                                    </span>
+                                  }
+                                  items={[
+                                    {
+                                      id: 'manage',
+                                      label: 'Manage user',
+                                      description: 'Services, status and sessions',
+                                      icon: <UserCog className="w-3.5 h-3.5" />,
+                                      onClick: () => openManageUser(u),
+                                    },
+                                    {
+                                      id: 'reset-password',
+                                      label: 'Send password reset',
+                                      description: 'Email a single-use reset link',
+                                      icon: <KeyRound className="w-3.5 h-3.5" />,
+                                      disabled: disabled || !emailDraft.configured,
+                                      onClick: () => void handleSendReset(u),
+                                    },
+                                    {
+                                      id: 'revoke-sessions',
+                                      label: 'Sign out all sessions',
+                                      description: 'End every active device session',
+                                      icon: <Send className="w-3.5 h-3.5" />,
+                                      disabled: (u.activeSessions ?? 0) === 0,
+                                      onClick: () => void handleRevokeSessions(u),
+                                    },
+                                    ...(disabled
+                                      ? [
+                                          {
+                                            id: 'enable',
+                                            label: 'Enable account',
+                                            description: 'Restore sign-in access',
+                                            icon: <UserCheck className="w-3.5 h-3.5" />,
+                                            dividerBefore: true,
+                                            onClick: () => void handleSetDisabled(u, false),
+                                          },
+                                        ]
+                                      : [
+                                          {
+                                            id: 'disable',
+                                            label: 'Disable account',
+                                            description: 'Block sign-in, keep all data',
+                                            icon: <Ban className="w-3.5 h-3.5" />,
+                                            dividerBefore: true,
+                                            onClick: () => {
+                                              setDisableReason('');
+                                              setPendingDisableUser(u);
+                                            },
+                                          },
+                                        ]),
+                                    {
+                                      id: 'delete',
+                                      label: 'Delete account',
+                                      description: 'Permanently remove user and data',
+                                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                                      danger: true,
+                                      dividerBefore: true,
+                                      onClick: () => setPendingDeleteUser(u),
+                                    },
+                                  ]}
+                                />
                               ) : (
                                 <span className="text-[10px] text-ink-500 dark:text-ink-400">—</span>
                               )}
@@ -2755,6 +3157,109 @@ export function AdminConsole() {
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {section === 'audit' && (
+            <div className="space-y-5 text-xs">
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight">Audit Log</h1>
+                <p className="text-xs text-ink-500 dark:text-ink-400">
+                  Recent account and workspace actions recorded by Folio (admin changes and assistant tool writes).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-56">
+                  <CustomSelect
+                    value={auditActionFilter}
+                    onChange={setAuditActionFilter}
+                    size="sm"
+                    fullWidth
+                    ariaLabel="Filter audit log by action"
+                    options={[
+                      { value: '', label: 'All actions' },
+                      { value: 'user.', label: 'Account actions' },
+                      { value: 'agent.', label: 'Assistant tool actions' },
+                    ]}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadAudit()}
+                  disabled={auditLoading}
+                  className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {auditLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>Refresh</span>
+                </button>
+              </div>
+              {auditError && (
+                <div role="alert" className="p-3 r-panel border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300">
+                  {auditError}
+                </div>
+              )}
+              <div className="r-panel border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 overflow-x-auto shadow-sm">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50 dark:bg-ink-950/70 text-[10px] uppercase tracking-wider text-ink-500 dark:text-ink-400">
+                      <th scope="col" className="py-2.5 px-3.5 font-semibold w-40">When</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold w-36">Actor</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold w-48">Action</th>
+                      <th scope="col" className="py-2.5 px-3 font-semibold">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800">
+                    {auditEntries.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-10 text-center text-ink-500 dark:text-ink-400">
+                          {auditLoading ? 'Loading audit log...' : 'No audit entries yet.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      auditEntries.map((entry) => {
+                        const actor = entry.actorEmail || entry.actorName || 'System';
+                        const metaText = JSON.stringify(entry.metadata || {});
+                        return (
+                          <tr key={entry.id} className="hover:bg-paper-50/70 dark:hover:bg-ink-800/40 align-top">
+                            <td className="py-2.5 px-3.5 text-[11px] text-ink-500 dark:text-ink-400 tabular-nums whitespace-nowrap">
+                              {new Date(entry.createdAt).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3 text-[11px] text-ink-700 dark:text-paper-200 truncate max-w-[160px]" title={actor}>
+                              {actor}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="inline-flex r-tag px-2 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-700 dark:text-paper-200">
+                                {entry.action}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-[11px] text-ink-500 dark:text-ink-400">
+                              <span className="font-mono break-all line-clamp-2" title={metaText}>
+                                {metaText.length > 180 ? `${metaText.slice(0, 180)}…` : metaText}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {auditEntries.length > 0 && auditEntries.length < auditTotal && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => void loadAudit({ append: true })}
+                    disabled={auditLoading}
+                    className="h-8 px-4 r-control border border-paper-300 dark:border-ink-700 font-medium disabled:opacity-60"
+                  >
+                    {auditLoading ? 'Loading...' : 'Load more'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -3480,6 +3985,238 @@ export function AdminConsole() {
           if (pendingDeleteUser) void handleDeleteUser(pendingDeleteUser);
         }}
       />
+
+      <ConfirmDialog
+        open={Boolean(pendingRoleChange)}
+        title="Grant Admin Access?"
+        description={
+          pendingRoleChange
+            ? `Give "${pendingRoleChange.user.email}" full administrator access to all global AI, email, transcription and user settings?`
+            : ''
+        }
+        confirmLabel="Make Admin"
+        onCancel={() => setPendingRoleChange(null)}
+        onConfirm={() => {
+          const pending = pendingRoleChange;
+          if (!pending) return;
+          setPendingRoleChange(null);
+          void handleRoleChange(pending.user.id, pending.role);
+        }}
+      />
+
+      <Modal
+        open={Boolean(pendingDisableUser)}
+        onClose={() => setPendingDisableUser(null)}
+        title="Disable Account?"
+        className="max-w-md"
+        busy={busyUserAction !== null}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setPendingDisableUser(null)}
+              disabled={busyUserAction !== null}
+              className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-xs font-medium disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (pendingDisableUser) void handleSetDisabled(pendingDisableUser, true);
+              }}
+              disabled={busyUserAction !== null}
+              className="h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {busyUserAction !== null && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+              <span>Disable Account</span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-ink-600 dark:text-paper-300 leading-relaxed">
+            Disable <span className="font-semibold">{pendingDisableUser?.email}</span>? They will be signed out
+            immediately, cannot sign in again, and their notes and data are kept until you re-enable the account.
+          </p>
+          <div>
+            <label htmlFor="admin-disable-reason" className="block font-semibold mb-1">
+              Reason <span className="font-normal text-ink-500">(optional, internal only)</span>
+            </label>
+            <textarea
+              id="admin-disable-reason"
+              rows={2}
+              value={disableReason}
+              onChange={(e) => setDisableReason(e.target.value)}
+              placeholder="e.g. Terms of service abuse"
+              maxLength={300}
+              className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-xs focus:outline-none focus:border-accent-600"
+            />
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(manageUser)}
+        onClose={() => setManageUserId(null)}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <UserCog className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />
+            <span>Manage User</span>
+          </span>
+        }
+        className="max-w-lg"
+        busy={savingManage}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setManageUserId(null)}
+              disabled={savingManage}
+              className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-xs font-medium disabled:opacity-60"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveManageServices()}
+              disabled={savingManage || !manageUser}
+              className="h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {savingManage && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+              <span>{savingManage ? 'Saving' : 'Save Service Access'}</span>
+            </button>
+          </>
+        }
+      >
+        {manageUser && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-ink-900 dark:text-paper-100">{manageUser.name}</span>
+                {manageUser.status === 'disabled' ? (
+                  <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
+                    <Ban className="w-3 h-3" aria-hidden="true" />
+                    Disabled
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-semibold bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                    Active
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-ink-500 dark:text-ink-400">{manageUser.email}</div>
+              <div className="text-[11px] text-ink-500 dark:text-ink-400 pt-1">
+                Joined {new Date(manageUser.createdAt).toLocaleDateString()} · {manageUser.noteCount} note
+                {manageUser.noteCount === 1 ? '' : 's'} ·{' '}
+                {manageUser.lastLoginAt
+                  ? `last login ${new Date(manageUser.lastLoginAt).toLocaleDateString()}`
+                  : 'never signed in'}{' '}
+                · {manageUser.activeSessions ?? 0} active session
+                {(manageUser.activeSessions ?? 0) === 1 ? '' : 's'}
+              </div>
+              {manageUser.status === 'disabled' && manageUser.disabledReason && (
+                <div className="text-[11px] text-amber-800 dark:text-amber-300 pt-1">
+                  Reason: {manageUser.disabledReason}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="font-semibold mb-1">Service access</div>
+              <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-2">
+                All accounts have every service enabled by default. Uncheck a service to revoke it for this
+                user only; their notes and data remain untouched.
+              </p>
+              <div className="space-y-1.5">
+                {SERVICE_CATALOG.map((svc) => {
+                  const allowed = !manageServices.includes(svc.key);
+                  return (
+                    <label
+                      key={svc.key}
+                      className="flex items-start gap-2.5 p-2.5 r-control border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950 cursor-pointer hover:bg-paper-50 dark:hover:bg-ink-900"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={allowed}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? manageServices.filter((k) => k !== svc.key)
+                            : Array.from(new Set([...manageServices, svc.key]));
+                          setManageServices(next);
+                        }}
+                        aria-label={`Allow ${svc.label} for ${manageUser.email}`}
+                        className="mt-0.5 accent-[#2F5D50]"
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-medium text-ink-900 dark:text-paper-100">
+                          {svc.label}
+                          {!allowed && (
+                            <span className="ml-1.5 r-tag px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
+                              Revoked
+                            </span>
+                          )}
+                        </span>
+                        <span className="block text-[11px] leading-snug text-ink-500 dark:text-ink-400 mt-0.5">
+                          {svc.description}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleRevokeSessions(manageUser)}
+                disabled={(manageUser.activeSessions ?? 0) === 0 || busyUserAction !== null}
+                className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Sign out all sessions</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSendReset(manageUser)}
+                disabled={manageUser.status === 'disabled' || !emailDraft.configured || busyUserAction !== null}
+                title={!emailDraft.configured ? 'SMTP email is not configured' : undefined}
+                className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Send password reset</span>
+              </button>
+              {manageUser.status === 'disabled' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSetDisabled(manageUser, false)}
+                  disabled={busyUserAction !== null}
+                  className="h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Enable account</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManageUserId(null);
+                    setDisableReason('');
+                    setPendingDisableUser(manageUser);
+                  }}
+                  disabled={busyUserAction !== null}
+                  className="h-8 px-3 r-control border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Disable account</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={Boolean(pendingDeleteProfile)}

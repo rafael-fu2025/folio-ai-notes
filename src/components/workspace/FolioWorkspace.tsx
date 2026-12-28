@@ -123,6 +123,7 @@ import {
   resolveViewAfterMove,
 } from '@/lib/noteViews';
 import { viewFromPathname } from '@/lib/workspaceRoutes';
+import { serviceLabel, type ServiceKey } from '@/lib/services';
 import { hasNoteDrag, readNoteDragId, setNoteDragData } from '@/lib/noteDrag';
 import { noteCardPreview } from '@/lib/noteContent';
 import {
@@ -776,6 +777,19 @@ export function FolioWorkspace() {
     toastTimerRef.current = setTimeout(() => setToast(null), onUndo ? 6000 : 2800);
   };
 
+  // Per-user service access (admins can revoke a service for an account).
+  const userServices = store.user?.disabledServices ?? [];
+  const serviceRevoked = (key: ServiceKey) => userServices.includes(key);
+  const serviceBlockedMessage = (key: ServiceKey) =>
+    `${serviceLabel(key)} has been disabled for your account. Contact your workspace administrator.`;
+  const aiRevoked = serviceRevoked('ai');
+  const studyRevoked = serviceRevoked('study');
+  const transcriptionRevoked = serviceRevoked('transcription');
+  const sharingRevoked = serviceRevoked('sharing');
+  const importsRevoked = serviceRevoked('imports');
+  const webSearchRevoked = serviceRevoked('web_search');
+  const transcriptionUploadRevoked = transcriptionRevoked || aiRevoked;
+
   const pushUndoCheckpoint = (noteId: string, title: string, content: string) => {
     const stack = undoMapRef.current.get(noteId) ?? [];
     const last = stack[stack.length - 1];
@@ -858,7 +872,7 @@ export function FolioWorkspace() {
   const transcription = useLiveTranscription({
     noteId: store.activeNoteId,
     speakerLabel: liveSpeaker,
-    geminiConfigured: store.transcription?.geminiConfigured ?? false,
+    geminiConfigured: (store.transcription?.geminiConfigured ?? false) && !transcriptionRevoked,
     geminiModel: store.transcription?.geminiModel ?? 'gemini-transcribe-live-1',
     geminiVocabulary: store.transcription?.vocabulary ?? '',
     isPrivate: Boolean(store.notes.find((n) => n.id === store.activeNoteId)?.isPrivate),
@@ -923,7 +937,7 @@ export function FolioWorkspace() {
   });
 
   const dictation = useChatDictation({
-    geminiConfigured: store.transcription?.geminiConfigured ?? false,
+    geminiConfigured: (store.transcription?.geminiConfigured ?? false) && !transcriptionRevoked,
     geminiModel: store.transcription?.geminiModel,
     geminiVocabulary: store.transcription?.vocabulary,
     getCommittedText: () => dictationBaseRef.current,
@@ -2029,6 +2043,10 @@ export function FolioWorkspace() {
   };
 
   const handleCreateFlashcardFromSelection = async () => {
+    if (studyRevoked) {
+      showToast(serviceBlockedMessage('study'));
+      return;
+    }
     const state = useWorkspaceStore.getState();
     const note = state.notes.find((n) => n.id === state.activeNoteId);
     if (!note) return;
@@ -2066,6 +2084,10 @@ export function FolioWorkspace() {
 
   const handleShareNote = async (revoke = false) => {
     if (!activeNote) return;
+    if (!revoke && sharingRevoked) {
+      showToast(serviceBlockedMessage('sharing'));
+      return;
+    }
     try {
       const res = await fetch(`/api/notes/${activeNote.id}/share`, {
         method: revoke ? 'DELETE' : 'POST',
@@ -2112,6 +2134,7 @@ export function FolioWorkspace() {
     message: string
   ): Promise<{ ok: boolean; error?: string; sentTo?: string }> => {
     if (!emailShareNote) return { ok: false, error: 'Note not found.' };
+    if (sharingRevoked) return { ok: false, error: serviceBlockedMessage('sharing') };
     try {
       const res = await fetch(`/api/notes/${emailShareNote.id}/share/email`, {
         method: 'POST',
@@ -2151,6 +2174,10 @@ export function FolioWorkspace() {
     opts?: { targetLanguage?: string; customPrompt?: string; label?: string }
   ) => {
     if (!activeNote || aiBusyAction) return;
+    if (aiRevoked) {
+      showToast(serviceBlockedMessage('ai'));
+      return;
+    }
     if (activeNote.isPrivate) {
       showToast('Unlock this note before using AI.');
       return;
@@ -2298,6 +2325,10 @@ export function FolioWorkspace() {
   };
 
   const submitAiQuestion = (promptText: string): boolean => {
+    if (aiRevoked) {
+      showToast(serviceBlockedMessage('ai'));
+      return false;
+    }
     const q = promptText.trim();
     if (uploadingChatAttachments) {
       showToast('Wait for attachments to finish uploading.');
@@ -2666,6 +2697,10 @@ export function FolioWorkspace() {
 
   const handleGenerateBrief = async () => {
     if (!activeNote || briefLoading) return;
+    if (aiRevoked) {
+      showToast(serviceBlockedMessage('ai'));
+      return;
+    }
     setBriefLoading(true);
     setBriefError(null);
     try {
@@ -2699,6 +2734,10 @@ export function FolioWorkspace() {
    */
   const handleSummarizeTranscript = async () => {
     if (!activeNote || aiBusyAction) return;
+    if (aiRevoked) {
+      showToast(serviceBlockedMessage('ai'));
+      return;
+    }
     if (activeNote.isPrivate) {
       showToast('Unlock this note before using AI.');
       return;
@@ -2797,6 +2836,10 @@ export function FolioWorkspace() {
   const runRecipe = async (recipeId: string) => {
     const recipe = store.recipes.find((r) => r.id === recipeId);
     if (!recipe || !activeNote || recipeLoadingId) return;
+    if (aiRevoked) {
+      showToast(serviceBlockedMessage('ai'));
+      return;
+    }
     setRecipeLoadingId(recipeId);
     try {
       const res = await fetch('/api/ai/recipe', {
@@ -2823,6 +2866,10 @@ export function FolioWorkspace() {
 
   const handleDraftProposals = async () => {
     if (!activeNote || proposalLoading) return;
+    if (aiRevoked) {
+      showToast(serviceBlockedMessage('ai'));
+      return;
+    }
     setProposalLoading(true);
     try {
         const res = await fetch('/api/ai/proposals', {
@@ -3073,7 +3120,9 @@ export function FolioWorkspace() {
               ['study', 'Study Mode', GraduationCap, ''],
               ['archive', 'Archive', Archive, store.notes.filter((n) => n.archived).length],
               ['trash', 'Trash', Trash2, store.trashNotes.length],
-            ] as const).map(([v, label, Icon, count]) => {
+            ] as const)
+              .filter(([v]) => !(v === 'study' && studyRevoked))
+              .map(([v, label, Icon, count]) => {
               const active = store.view === v && !store.activeTag;
               return (
                 <button
@@ -3476,16 +3525,28 @@ export function FolioWorkspace() {
                 {store.darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               </button>
             </Tooltip>
-            <Tooltip label="Clip web page" side="top">
+            <Tooltip
+              label={
+                importsRevoked ? serviceBlockedMessage('imports') : 'Clip web page'
+              }
+              side="top"
+            >
               <button
-                onClick={() => setClipModalOpen(true)}
-                className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800"
+                onClick={() => {
+                  if (importsRevoked) {
+                    showToast(serviceBlockedMessage('imports'));
+                    return;
+                  }
+                  setClipModalOpen(true);
+                }}
+                disabled={importsRevoked}
+                className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                 aria-label="Clip web page"
               >
                 <Globe className="w-3.5 h-3.5" />
               </button>
             </Tooltip>
-            <Tooltip label="Import & export" side="top">
+            <Tooltip label={importsRevoked ? 'Import & export (imports disabled)' : 'Import & export'} side="top">
               <button
                 onClick={() => setImportExportOpen(true)}
                 className="p-1.5 r-control text-ink-600 dark:text-ink-400 hover:bg-paper-200 dark:hover:bg-ink-800"
@@ -3826,14 +3887,22 @@ export function FolioWorkspace() {
                   label={
                     transcription.isRecording
                       ? 'Stop transcription'
+                      : transcriptionRevoked
+                      ? serviceBlockedMessage('transcription')
                       : activeNote?.isPrivate
                       ? 'Unlock this note before starting live transcription'
                       : 'Live voice transcription'
                   }
                 >
                   <button
-                    disabled={Boolean(activeNote?.isPrivate) && !transcription.isRecording}
+                    disabled={
+                      (Boolean(activeNote?.isPrivate) || transcriptionRevoked) && !transcription.isRecording
+                    }
                     onClick={() => {
+                      if (transcriptionRevoked && !transcription.isRecording) {
+                        showToast(serviceBlockedMessage('transcription'));
+                        return;
+                      }
                       if (!transcription.isRecording) {
                         transcriptStickToBottomRef.current = true;
                         setTranscriptOpen(true);
@@ -3972,13 +4041,17 @@ export function FolioWorkspace() {
                     {
                       id: 'share-link',
                       label: activeNote.shareToken ? 'Copy Public Share Link' : 'Create Public Share Link',
+                      description: sharingRevoked ? 'Sharing disabled for your account' : undefined,
                       icon: <Share2 className="w-3.5 h-3.5" />,
+                      disabled: sharingRevoked,
                       onClick: () => void handleShareNote(false),
                     },
                     {
                       id: 'share-email',
                       label: 'Email Share Link…',
+                      description: sharingRevoked ? 'Sharing disabled for your account' : undefined,
                       icon: <Mail className="w-3.5 h-3.5" />,
+                      disabled: sharingRevoked,
                       onClick: () => setEmailShareNoteId(activeNote.id),
                     },
                     ...(activeNote.shareToken
@@ -4054,13 +4127,14 @@ export function FolioWorkspace() {
               canRedo={canRedo}
               aiBusyAction={aiBusyAction}
               uploadingAttachment={uploadingAttachment}
+              disabled={aiRevoked}
               onUndo={handleUndo}
               onRedo={handleRedo}
               onFormat={applyFormat}
               recipes={store.recipes}
               onAiAction={handleQuickAiAction}
               onUploadAttachment={() => attachmentInputRef.current?.click()}
-              onCreateFlashcard={() => void handleCreateFlashcardFromSelection()}
+              onCreateFlashcard={studyRevoked ? undefined : () => void handleCreateFlashcardFromSelection()}
             />
             <input
               ref={attachmentInputRef}
@@ -4264,12 +4338,33 @@ export function FolioWorkspace() {
             onCreateNote={store.createNote}
           />
         ) : store.view === 'study' ? (
-          <StudyView
-            notes={store.notes}
-            activeNoteId={store.activeNoteId}
-            model={activeChatModelId || undefined}
-            onToast={showToast}
-          />
+          studyRevoked ? (
+            <div className="flex-1 overflow-y-auto bg-paper-50 dark:bg-ink-950 p-6 flex items-center justify-center">
+              <div className="max-w-md w-full r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-sm p-6 text-center space-y-3">
+                <GraduationCap className="w-8 h-8 mx-auto text-ink-400" aria-hidden="true" />
+                <h2 className="text-base font-semibold text-ink-950 dark:text-paper-50">
+                  Study Mode is disabled
+                </h2>
+                <p className="text-xs leading-relaxed text-ink-500 dark:text-ink-400">
+                  {serviceBlockedMessage('study')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => store.setView('all')}
+                  className="inline-flex h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium"
+                >
+                  Back to All Notes
+                </button>
+              </div>
+            </div>
+          ) : (
+            <StudyView
+              notes={store.notes}
+              activeNoteId={store.activeNoteId}
+              model={activeChatModelId || undefined}
+              onToast={showToast}
+            />
+          )
         ) : store.view === 'graph' ? (
           activeNotes.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-8 text-center text-xs text-ink-500">
@@ -4647,16 +4742,32 @@ export function FolioWorkspace() {
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <label className="cursor-pointer h-6 px-2 r-control border border-paper-300 dark:border-ink-700 flex items-center gap-1 text-[11px]">
+                    <label
+                      className={`h-6 px-2 r-control border border-paper-300 dark:border-ink-700 flex items-center gap-1 text-[11px] ${
+                        transcriptionUploadRevoked
+                          ? 'opacity-40 cursor-not-allowed'
+                          : 'cursor-pointer'
+                      }`}
+                      title={
+                        transcriptionUploadRevoked
+                          ? serviceBlockedMessage('transcription')
+                          : 'Import a transcript file or transcribe an audio file'
+                      }
+                    >
                       {transcriptUploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
                       <span>Import .vtt/.srt/.txt or Audio</span>
                       <input
                         type="file"
                         accept=".vtt,.srt,.txt,audio/*"
                         className="hidden"
-                        disabled={transcriptUploading}
+                        disabled={transcriptUploading || transcriptionUploadRevoked}
                         onChange={(e) => {
                           const f = e.target.files?.[0];
+                          if (transcriptionUploadRevoked) {
+                            showToast(serviceBlockedMessage('transcription'));
+                            e.target.value = '';
+                            return;
+                          }
                           if (f) void handleUploadTranscriptFile(f);
                           e.target.value = '';
                         }}
@@ -4726,10 +4837,12 @@ export function FolioWorkspace() {
                           return next;
                         });
                       }}
-                      disabled={activeNote.isPrivate}
+                      disabled={activeNote.isPrivate || aiRevoked}
                       aria-pressed={liveNotesEnabled}
                       title={
-                        activeNote.isPrivate
+                        aiRevoked
+                          ? serviceBlockedMessage('ai')
+                          : activeNote.isPrivate
                           ? 'Unlock this note to use live AI notes.'
                           : liveNotesEnabled
                           ? 'AI writes summarized notes into this note while transcribing'
@@ -4760,9 +4873,11 @@ export function FolioWorkspace() {
                         <button
                           type="button"
                           onClick={() => setTranscriptCorrectOpen(true)}
-                          disabled={activeNote.isPrivate}
+                          disabled={activeNote.isPrivate || aiRevoked}
                           title={
-                            activeNote.isPrivate
+                            aiRevoked
+                              ? serviceBlockedMessage('ai')
+                              : activeNote.isPrivate
                               ? 'Unlock this note before using AI corrections.'
                               : 'Check the transcript for mis-transcribed words (you review before anything changes)'
                           }
@@ -4774,9 +4889,11 @@ export function FolioWorkspace() {
                         <button
                           type="button"
                           onClick={() => void handleSummarizeTranscript()}
-                          disabled={activeNote.isPrivate || aiBusyAction !== null || liveNoteWriting}
+                          disabled={activeNote.isPrivate || aiRevoked || aiBusyAction !== null || liveNoteWriting}
                           title={
-                            activeNote.isPrivate
+                            aiRevoked
+                              ? serviceBlockedMessage('ai')
+                              : activeNote.isPrivate
                               ? 'Unlock this note before using AI.'
                               : 'Summarize the note and transcript into the note page'
                           }
@@ -5182,8 +5299,10 @@ export function FolioWorkspace() {
                 key={t}
                 role="tab"
                 aria-selected={aiTab === t}
+                disabled={aiRevoked && t !== 'outline'}
                 onClick={() => setAiTab(t)}
-                className={`py-1.5 r-tag capitalize ${aiTab === t ? 'bg-white dark:bg-ink-800 shadow-sm' : 'text-ink-500'}`}
+                title={aiRevoked && t !== 'outline' ? serviceBlockedMessage('ai') : undefined}
+                className={`py-1.5 r-tag capitalize disabled:opacity-40 disabled:cursor-not-allowed ${aiTab === t ? 'bg-white dark:bg-ink-800 shadow-sm' : 'text-ink-500'}`}
               >
                 {t}
               </button>
@@ -5191,7 +5310,19 @@ export function FolioWorkspace() {
           </div>
         </div>
 
-        {aiTab === 'ask' && (
+        {aiRevoked && aiTab !== 'outline' && (
+          <div className="flex-1 overflow-y-auto p-4 text-xs">
+            <div className="r-panel border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20 p-4 space-y-2 text-center">
+              <Wand2 className="w-6 h-6 mx-auto text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <div className="font-semibold text-ink-900 dark:text-paper-100">AI assistant is disabled</div>
+              <p className="text-[11px] leading-relaxed text-ink-600 dark:text-paper-300">
+                {serviceBlockedMessage('ai')}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {aiTab === 'ask' && !aiRevoked && (
           <div className="flex-1 flex flex-col min-h-0">
             <ChatThread
               aiLoading={aiLoading}
@@ -5279,8 +5410,15 @@ export function FolioWorkspace() {
                 recording: dictation.recording,
                 status: dictation.status,
                 supported: dictation.supported,
+                ...(transcriptionRevoked
+                  ? { disabledReason: serviceBlockedMessage('transcription') }
+                  : {}),
                 audioLevels: dictation.audioLevels,
                 toggle: () => {
+                  if (transcriptionRevoked && !dictation.recording) {
+                    showToast(serviceBlockedMessage('transcription'));
+                    return;
+                  }
                   if (!dictation.recording) {
                     dictationBaseRef.current = aiInput;
                   }
@@ -5310,7 +5448,7 @@ export function FolioWorkspace() {
           </div>
         )}
 
-        {aiTab === 'brief' && (
+        {aiTab === 'brief' && !aiRevoked && (
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
             <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3 space-y-2">
               <div className="flex items-center justify-between">
@@ -5366,7 +5504,11 @@ export function FolioWorkspace() {
                   Manage
                 </button>
               </div>
-              {store.recipes.length === 0 ? (
+              {aiRevoked ? (
+                <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                  {serviceBlockedMessage('ai')}
+                </p>
+              ) : store.recipes.length === 0 ? (
                 <p className="text-ink-400">No recipes yet. Add reusable prompts under Settings → AI Recipes.</p>
               ) : (
                 <div className="grid grid-cols-2 gap-1.5">
@@ -5410,7 +5552,7 @@ export function FolioWorkspace() {
           </div>
         )}
 
-        {aiTab === 'actions' && (
+        {aiTab === 'actions' && !aiRevoked && (
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <span className="font-semibold">Action Proposals</span>
@@ -5698,18 +5840,22 @@ export function FolioWorkspace() {
             hint: 'Daily',
             run: () => void store.openOrCreateDailyNote(),
           },
-          {
-            id: 'cmd-clip',
-            group: 'Action',
-            label: 'Clip Web Page',
-            hint: 'URL to Markdown',
-            run: () => setClipModalOpen(true),
-          },
+          ...(importsRevoked
+            ? []
+            : [
+                {
+                  id: 'cmd-clip',
+                  group: 'Action',
+                  label: 'Clip Web Page',
+                  hint: 'URL to Markdown',
+                  run: () => setClipModalOpen(true),
+                },
+              ]),
           {
             id: 'cmd-import-export',
             group: 'Action',
             label: 'Import / Export Workspace',
-            hint: 'ZIP, MD, JSON, PDF',
+            hint: importsRevoked ? 'Export only' : 'ZIP, MD, JSON, PDF',
             run: () => setImportExportOpen(true),
           },
           {
@@ -5884,6 +6030,7 @@ export function FolioWorkspace() {
         onClose={() => setClipModalOpen(false)}
         onClip={store.clipWebPage}
         onToast={showToast}
+        disabledReason={importsRevoked ? serviceBlockedMessage('imports') : undefined}
       />
 
       <ImportExportModal
@@ -5893,6 +6040,7 @@ export function FolioWorkspace() {
         onImport={store.importFiles}
         onMediaImported={store.hydrate}
         onToast={showToast}
+        disabledReason={importsRevoked ? serviceBlockedMessage('imports') : undefined}
       />
 
       <AccountModal

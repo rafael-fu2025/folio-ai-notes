@@ -14,6 +14,7 @@ import {
   parseGeminiTtsResponse,
 } from '@/lib/geminiTts';
 import { aiStudyTtsSchema } from '@/lib/validation';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +33,7 @@ interface GeminiErrorBody {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     await enforceRateLimitAsync(req, 'ai-study-tts', TTS_RATE_LIMIT);
 
     const body = await readJson(req, aiStudyTtsSchema, 64_000);

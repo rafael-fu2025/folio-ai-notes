@@ -9,6 +9,7 @@ import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { assertNoteOwnedOrNull } from '@/lib/ownership';
 import { flashcardCreateSchema } from '@/lib/validation';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,7 +41,7 @@ function mapFlashcard(r: FlashcardRow) {
 
 export async function GET(req: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     await ensureDatabaseReady();
 
     const { searchParams } = new URL(req.url);
@@ -77,7 +78,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     assertSameOrigin(req);
     await ensureDatabaseReady();
 

@@ -12,6 +12,7 @@ import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { assertNoteOwned } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -145,7 +146,7 @@ export async function POST(
   context: { params: { id: string } }
 ) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('transcription');
     assertSameOrigin(req);
     const noteId = parseUuidParam(context.params.id, 'id');
 

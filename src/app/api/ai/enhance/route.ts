@@ -9,11 +9,12 @@ import { aiEnhanceSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-enhance', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiEnhanceSchema, 100_000);

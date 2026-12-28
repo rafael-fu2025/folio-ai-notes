@@ -8,6 +8,7 @@ import { aiLiveNoteSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildLiveNotePrompt, extractOpenAiText } from '@/lib/ai/liveNote';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -52,7 +53,7 @@ function chunkText(parsed: UpstreamChunk): string {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-live-note', { max: 120, windowMs: 60_000 });
 
     const body = await readJson(req, aiLiveNoteSchema, 8_500_000);

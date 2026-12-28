@@ -38,11 +38,13 @@ export async function GET(
       `SELECT a.filename, a.mime_type, a.data
        FROM attachments a
        JOIN notes n ON n.id = a.note_id
+       LEFT JOIN users u ON u.id = n.user_id
        WHERE a.id = $1
          AND n.share_token = $2
          AND n.is_archived = false
          AND n.is_private = false
          AND (n.share_expires_at IS NULL OR n.share_expires_at > now())
+         AND NOT COALESCE(('sharing' = ANY(u.disabled_services)), false)
        LIMIT 1`,
       [attachmentId.trim().toLowerCase(), token]
     );

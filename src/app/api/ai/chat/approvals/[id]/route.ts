@@ -20,6 +20,7 @@ import {
 import type { ApprovalPreview } from '@/lib/types';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { ensureDatabaseReady } from '@/lib/db';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +44,7 @@ export async function POST(
 ) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'agent-tool-approval', { max: 120, windowMs: 60_000 });
     const approvalId = parseUuidParam(context.params.id, 'id');
     const { decision } = await readJson(req, decisionSchema);

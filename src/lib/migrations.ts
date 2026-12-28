@@ -943,6 +943,28 @@ const studyAudioOverviewsMigration: Migration = {
   },
 };
 
+/**
+ * Version 23: admin user lifecycle and per-service access revocation.
+ * - disabled_at / disabled_by / disabled_reason: disable an account without
+ *   deleting its data; sessions are revoked and sign-in is blocked.
+ * - disabled_services: service keys revoked for the user (empty = all allowed).
+ * - last_login_at: last successful sign-in, shown in the admin console.
+ */
+const userLifecycleMigration: Migration = {
+  version: 23,
+  name: 'user-lifecycle',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS disabled_by UUID REFERENCES users(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS disabled_reason TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS disabled_services TEXT[] NOT NULL DEFAULT '{}',
+        ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -966,6 +988,7 @@ export const MIGRATIONS: Migration[] = [
   aiLogoLibraryMigration,
   geminiTtsSettingsMigration,
   studyAudioOverviewsMigration,
+  userLifecycleMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

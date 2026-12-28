@@ -15,6 +15,7 @@ import { aiTransformSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 type TransformMode =
   | 'summarize'
@@ -181,7 +182,7 @@ function extractAttachmentUrls(text: string): string[] {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-transform', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiTransformSchema, 1_000_000);

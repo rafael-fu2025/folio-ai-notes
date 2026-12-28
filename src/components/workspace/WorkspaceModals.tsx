@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AuthUser } from '@/lib/types';
+import { SERVICE_CATALOG } from '@/lib/services';
 import { Modal } from '@/components/ui/Modal';
 
 /* ── Web Clipper Modal ─────────────────────────────────────────── */
@@ -32,9 +33,11 @@ interface WebClipModalProps {
   onClose: () => void;
   onClip: (url: string, folder?: string) => Promise<{ ok: boolean; error?: string }>;
   onToast: (msg: string) => void;
+  /** When set, clipping is blocked by account service access and this notice is shown. */
+  disabledReason?: string;
 }
 
-export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalProps) {
+export function WebClipModal({ open, onClose, onClip, onToast, disabledReason }: WebClipModalProps) {
   const [url, setUrl] = useState('');
   const [folder, setFolder] = useState('Reading');
   const [clipping, setClipping] = useState(false);
@@ -77,6 +80,14 @@ export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalPro
           Paste any article or documentation URL to extract its readable content into a Markdown note.
         </p>
 
+        {disabledReason ? (
+          <div
+            role="alert"
+            className="p-3 r-control border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-300"
+          >
+            {disabledReason}
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label className="block text-xs font-medium mb-1">Web Page URL</label>
@@ -119,6 +130,7 @@ export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalPro
             </button>
           </div>
         </form>
+        )}
       </div>
     </Modal>
   );
@@ -442,6 +454,8 @@ interface ImportExportModalProps {
   ) => Promise<{ ok: boolean; count: number; error?: string }>;
   onMediaImported?: () => Promise<void> | void;
   onToast: (msg: string) => void;
+  /** When set, import controls are disabled (export stays available). */
+  disabledReason?: string;
 }
 
 export function ImportExportModal({
@@ -451,6 +465,7 @@ export function ImportExportModal({
   onImport,
   onMediaImported,
   onToast,
+  disabledReason,
 }: ImportExportModalProps) {
   const [importing, setImporting] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
@@ -548,6 +563,17 @@ export function ImportExportModal({
     <Modal open={open} onClose={onClose} title={<span className="inline-flex items-center gap-2"><Archive className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />Import &amp; Export</span>} className="max-w-md" busy={importing || ocrBusy || videoBusy}>
       <div className="p-5 space-y-4">
 
+        {disabledReason && (
+          <div
+            role="alert"
+            className="p-3 r-control border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-300"
+          >
+            {disabledReason}
+          </div>
+        )}
+
+        {!disabledReason && (
+        <>
         <div className="space-y-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
             Import Notes
@@ -620,6 +646,8 @@ export function ImportExportModal({
             </button>
           </form>
         </div>
+        </>
+        )}
 
         <div className="space-y-2 pt-3 border-t border-paper-200 dark:border-ink-800">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
@@ -791,6 +819,14 @@ export function AccountModal({
               <div className="text-[10px] text-accent-600 dark:text-emerald-300 mt-1">
                 Private workspace isolated to this account.
               </div>
+              {Array.isArray(user.disabledServices) && user.disabledServices.length > 0 && (
+                <div className="mt-2 pt-2 border-t border-paper-200 dark:border-ink-800 text-[10px] text-amber-800 dark:text-amber-300">
+                  Disabled for your account:{' '}
+                  {user.disabledServices
+                    .map((key) => SERVICE_CATALOG.find((s) => s.key === key)?.label || key)
+                    .join(', ')}
+                </div>
+              )}
             </div>
             <button
               type="button"
