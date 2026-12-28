@@ -216,6 +216,13 @@
     height: auto !important;
     width: 100% !important;
   }
+  .note-editor [data-note-image-node] .note-image-resize-handle {
+    display: none !important;
+  }
+  .note-editor [data-note-image-node] .note-image-elm {
+    outline: none !important;
+    box-shadow: none !important;
+  }
 }
 
 /* Markdown preview (read / split mode) */
@@ -249,6 +256,12 @@
 .markdown-body a { text-decoration: underline; text-underline-offset: 2px; }
 .markdown-body img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #e4e1da; margin: 0.25rem 0; }
 .dark .markdown-body img { border-color: #2a2a28; }
+/* Note images with stored width/alignment (share page, version previews) */
+.markdown-body p:has(> img[data-align]),
+.markdown-body p:has(> a > img[data-align]) { margin: 0.5rem 0; }
+.markdown-body img[data-align='left'] { display: block; margin-left: 0; margin-right: auto; }
+.markdown-body img[data-align='center'] { display: block; margin-left: auto; margin-right: auto; }
+.markdown-body img[data-align='right'] { display: block; margin-left: auto; margin-right: 0; }
 .markdown-body ul.contains-task-list { list-style: none; padding-left: 0.2rem; }
 .markdown-body li.task-list-item > p { margin: 0; }
 .markdown-body .wiki-link {
@@ -300,6 +313,87 @@
 .note-editor img.ProseMirror-selectednode {
   outline: 2px solid #2f5d50;
   outline-offset: 2px;
+}
+/* Image node view: frame + drag-to-resize handle */
+.note-editor [data-note-image-node] {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  margin: 0.25rem 0;
+  line-height: 0;
+}
+.note-editor [data-note-image-node][data-align] {
+  display: block;
+  line-height: normal;
+}
+.note-editor [data-note-image-node] .note-image-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  line-height: 0;
+}
+.note-editor [data-note-image-node] .note-image-anchor {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  text-decoration: none;
+}
+.note-editor [data-note-image-node] .note-image-elm {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  border-radius: 6px;
+  border: 1px solid #e4e1da;
+  margin: 0;
+  cursor: default;
+}
+.dark .note-editor [data-note-image-node] .note-image-elm {
+  border-color: #2a2a28;
+}
+.note-editor [data-note-image-node] .note-image-resize-handle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: #2f5d50;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  cursor: nwse-resize;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  touch-action: none;
+  z-index: 2;
+}
+.dark .note-editor [data-note-image-node] .note-image-resize-handle {
+  background: #6ee7b7;
+  border-color: #141413;
+}
+.note-editor [data-note-image-node]:hover .note-image-resize-handle,
+.note-editor [data-note-image-node].is-selected .note-image-resize-handle,
+.note-editor [data-note-image-node].is-resizing .note-image-resize-handle {
+  opacity: 1;
+}
+.note-editor [data-note-image-node].is-selected .note-image-elm,
+.note-editor [data-note-image-node].ProseMirror-selectednode .note-image-elm {
+  outline: 2px solid #2f5d50;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(47, 93, 80, 0.12);
+}
+.dark .note-editor [data-note-image-node].is-selected .note-image-elm,
+.dark .note-editor [data-note-image-node].ProseMirror-selectednode .note-image-elm {
+  outline-color: #6ee7b7;
+  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.14);
+}
+.note-editor [data-note-image-node].is-resizing .note-image-elm {
+  outline: 2px solid #2f5d50;
+  outline-offset: 2px;
+  opacity: 0.92;
+}
+.note-editor [data-note-image-node].is-resizing .note-image-frame {
+  display: block;
 }
 .note-editor ul[data-type='taskList'] {
   list-style: none;

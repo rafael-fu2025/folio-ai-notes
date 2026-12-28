@@ -3,10 +3,10 @@ import StarterKit from '@tiptap/starter-kit';
 import { Paragraph } from '@tiptap/extension-paragraph';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { TableKit } from '@tiptap/extension-table';
-import { Image } from '@tiptap/extension-image';
 import { Placeholder } from '@tiptap/extensions';
 import { Markdown } from '@tiptap/markdown';
 import { WikiLink } from './wikiLink';
+import { NoteImage, NoteImageBlockMarkdown } from './noteImage';
 
 export const NOTE_EDITOR_PLACEHOLDER =
   'Write anything… Type / for commands or [[Note Title]] to link a note.';
@@ -25,6 +25,8 @@ const NoteParagraph = Paragraph.extend({
 
 export interface NoteEditorExtensionOptions {
   placeholder?: string;
+  /** Called before a node-view interaction (drag-resize) edits the document. */
+  onBeforeImageEdit?: () => void;
 }
 
 /**
@@ -34,6 +36,9 @@ export interface NoteEditorExtensionOptions {
  * string into the rich document and serializes edits back to Markdown. Single
  * newlines stay visible line breaks (`breaks: true`). TipTap's own history is
  * disabled because the workspace keeps per-note Undo/Redo stacks.
+ *
+ * Images use the custom NoteImage node so resize, alignment, caption and link
+ * settings survive a Markdown round-trip.
  */
 export function buildNoteEditorExtensions(
   options: NoteEditorExtensionOptions = {}
@@ -56,7 +61,11 @@ export function buildNoteEditorExtensions(
     TaskList,
     TaskItem.configure({ nested: true }),
     TableKit,
-    Image.configure({ inline: true }),
+    NoteImage.configure({
+      inline: true,
+      onBeforeImageEdit: options.onBeforeImageEdit,
+    }),
+    NoteImageBlockMarkdown,
     WikiLink,
     Placeholder.configure({
       placeholder: options.placeholder ?? NOTE_EDITOR_PLACEHOLDER,

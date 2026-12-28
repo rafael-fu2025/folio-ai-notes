@@ -10,12 +10,29 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
-import { TextSelection } from '@tiptap/pm/state';
+import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { JSONContent } from '@tiptap/core';
 import type { EditorProps } from '@tiptap/pm/view';
 import type { FormatAction } from '@/components/workspace/EditorToolbar';
 import { buildNoteEditorExtensions } from '@/lib/editor/extensions';
 import { parseMarkdownToDoc } from '@/lib/editor/markdownDoc';
+import {
+  deleteImageNode,
+  findImageAtDomNode,
+  getSelectedImageNode,
+  selectImageNode,
+  updateImageNode,
+  type ImageAttrPatch,
+  type SelectedImage,
+} from '@/lib/editor/imageEditing';
+import {
+  imageAttrsFromNodeAttrs,
+  isSafeImageSrc,
+  serializeImageMarkdown,
+} from '@/lib/editor/imageAttrs';
+import { FloatingImageToolbar } from '@/components/workspace/FloatingImageToolbar';
+import { ImageSettingsModal, type ImageSettingsFocus } from '@/components/workspace/ImageSettingsModal';
 
 export interface NoteEditorContextMenuPayload {
   from: number;
@@ -24,6 +41,19 @@ export interface NoteEditorContextMenuPayload {
   hasSelection: boolean;
   clientX: number;
   clientY: number;
+  /** Image node under the pointer / selected when the menu was opened. */
+  image: { pos: number; attrs: SelectedImage['attrs'] } | null;
+}
+
+/** Imperative image operations exposed to the workspace menu/modals. */
+export interface NoteEditorImageActions {
+  selectImage: (pos: number) => boolean;
+  getSelectedImage: () => SelectedImage | null;
+  updateImage: (pos: number, patch: ImageAttrPatch) => boolean;
+  deleteImage: (pos: number) => boolean;
+  requestReplaceImage: (pos: number) => void;
+  requestImageSettings: (mode: 'full' | 'link', focus?: ImageSettingsFocus, pos?: number) => void;
+  replaceImageAt: (pos: number, markdown: string) => boolean;
 }
 
 export interface NoteEditorNoteOption {
@@ -48,6 +78,7 @@ export interface NoteEditorHandle {
     range?: { from: number; to: number }
   ) => void;
   startWikiLink: () => void;
+  imageActions: NoteEditorImageActions;
 }
 
 interface NoteEditorProps {
@@ -63,6 +94,12 @@ interface NoteEditorProps {
   onUploadFile: (file: File) => void;
   onContextMenu: (payload: NoteEditorContextMenuPayload) => void;
   onOpenWikiLink: (title: string) => void;
+  /** Optional toast/notice callback for image actions. */
+  onNotify?: (message: string) => void;
+  /** The workspace owns the file picker for replacing an image. */
+  onRequestReplaceImage?: (pos: number) => void;
+  /** The workspace owns the settings modal (so it can live at the app root). */
+  onRequestImageSettings?: (mode: 'full' | 'link', focus?: ImageSettingsFocus, pos?: number) => void;
 }
 
 type SlashCommandId =
@@ -103,8 +140,6 @@ interface MenuState {
   from: number;
 }
 
-const EXTENSIONS = buildNoteEditorExtensions();
-
 /** Text of a leaf node as it appears in Markdown. */
 function leafText(node: ProseMirrorNode): string {
   if (node.type.name === 'wikiLink') {
@@ -112,9 +147,7 @@ function leafText(node: ProseMirrorNode): string {
   }
   if (node.type.name === 'hardBreak') return '\n';
   if (node.type.name === 'image') {
-    const alt = (node.attrs.alt as string) || '';
-    const src = (node.attrs.src as string) || '';
-    return `![${alt}](${src})`;
+    return serializeImageMarkdown(imageAttrsFromNodeAttrs(node.attrs));
   }
   return '';
 }
@@ -150,6 +183,20 @@ function wordRangeAt(doc: ProseMirrorNode, pos: number): { from: number; to: num
   return { from: start + a, to: start + b };
 }
 
+/** First image node's attrs inside a parsed markdown JSON document, if any. */
+function findFirstImageAttrs(docJson: JSONContent): SelectedImage['attrs'] | null {
+  const stack: JSONContent[] = [...(docJson.content ?? [])];
+  while (stack.length > 0) {
+    const node = stack.shift() as JSONContent;
+    if (!node || typeof node !== 'object') continue;
+    if (node.type === 'image') {
+      return imageAttrsFromNodeAttrs(node.attrs as Record<string, unknown>);
+    }
+    if (Array.isArray(node.content)) stack.push(...node.content);
+  }
+  return null;
+}
+
 export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function NoteEditor(
   props,
   ref
@@ -173,6 +220,23 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     () => (wiki ? wikiSuggestionsFor(wiki.query, props.notes) : []),
     [wiki, props.notes]
   );
+
+  // Extensions are per-editor so the image node view can push undo checkpoints
+  // through the current workspace props.
+  const extensions = useMemo(
+    () =>
+      buildNoteEditorExtensions({
+        onBeforeImageEdit: () => propsRef.current.onBeforeEdit(),
+      }),
+    []
+  );
+
+  const [imageModal, setImageModal] = useState<{
+    pos: number;
+    mode: 'full' | 'link';
+    focus?: ImageSettingsFocus;
+    attrs: SelectedImage['attrs'];
+  } | null>(null);
 
   const refreshMenus = () => {
     const ed = editorRef.current;
@@ -436,7 +500,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   const editor = useEditor(
     {
-      extensions: EXTENSIONS,
+      extensions,
       content: initialDoc,
       immediatelyRender: false,
       editorProps: editorPropsRef.current,
@@ -450,7 +514,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         refreshMenus();
       },
     },
-    []
+    [extensions]
   );
   editorRef.current = editor;
 
@@ -574,6 +638,90 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     }
   };
 
+  const openImageSettings = (
+    mode: 'full' | 'link',
+    focus?: ImageSettingsFocus,
+    pos?: number
+  ) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const targetPos = pos ?? getSelectedImageNode(ed)?.pos;
+    if (targetPos === undefined) return;
+    if (!selectImageNode(ed, targetPos)) return;
+    const selected = getSelectedImageNode(ed);
+    if (!selected) return;
+    setImageModal({ pos: selected.pos, mode, focus, attrs: selected.attrs });
+  };
+
+  const requestReplaceImageAt = (pos: number) => {
+    const ed = editorRef.current;
+    if (!ed || !selectImageNode(ed, pos)) return;
+    if (propsRef.current.onRequestReplaceImage) {
+      propsRef.current.onRequestReplaceImage(pos);
+    }
+  };
+
+  const replaceImageAt = (pos: number, markdown: string) => {
+    const ed = editorRef.current;
+    if (!ed) return false;
+    const nodeAt = ed.state.doc.nodeAt(pos);
+    if (!nodeAt || nodeAt.type.name !== 'image') return false;
+    // Only the uploaded file's own image node is accepted here; a non-image
+    // upload returns false so the workspace attaches it as a plain file.
+    const parsed = findFirstImageAttrs(parseMarkdownToDoc(markdown));
+    if (!parsed || !isSafeImageSrc(parsed.src)) return false;
+    const existing = imageAttrsFromNodeAttrs(nodeAt.attrs);
+    propsRef.current.onBeforeEdit();
+    return updateImageNode(ed, pos, {
+      src: parsed.src,
+      alt: parsed.alt || existing.alt,
+      title: parsed.title ?? existing.title,
+      width: existing.width,
+      align: existing.align,
+      link: existing.link ?? parsed.link,
+    });
+  };
+
+  const imageActions: NoteEditorImageActions = {
+    selectImage: (pos) => {
+      const ed = editorRef.current;
+      return ed ? selectImageNode(ed, pos) : false;
+    },
+    getSelectedImage: () => {
+      const ed = editorRef.current;
+      return ed ? getSelectedImageNode(ed) : null;
+    },
+    updateImage: (pos, patch) => {
+      const ed = editorRef.current;
+      if (!ed) return false;
+      propsRef.current.onBeforeEdit();
+      return updateImageNode(ed, pos, patch);
+    },
+    deleteImage: (pos) => {
+      const ed = editorRef.current;
+      if (!ed) return false;
+      propsRef.current.onBeforeEdit();
+      return deleteImageNode(ed, pos);
+    },
+    requestReplaceImage: (pos) => requestReplaceImageAt(pos),
+    requestImageSettings: (mode, focus, pos) => openImageSettings(mode, focus, pos),
+    replaceImageAt,
+  };
+
+  const saveImageSettings = (patch: ImageAttrPatch) => {
+    const ed = editorRef.current;
+    const modal = imageModal;
+    if (!ed || !modal) {
+      setImageModal(null);
+      return;
+    }
+    propsRef.current.onBeforeEdit();
+    const ok = updateImageNode(ed, modal.pos, patch);
+    if (!ok) propsRef.current.onNotify?.('Could not update the image.');
+    setImageModal(null);
+    ed.commands.focus();
+  };
+
   useImperativeHandle(
     ref,
     () => ({
@@ -668,6 +816,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         ed.chain().focus().insertContent('[[').run();
         refreshMenus();
       },
+      imageActions,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -688,7 +837,28 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
     const ed = editorRef.current;
     if (!ed || !ed.view) return;
     e.preventDefault();
+    const target = e.target as HTMLElement | null;
     const sel = ed.state.selection;
+    let image = findImageAtDomNode(ed, target);
+    if (!image && sel instanceof NodeSelection) {
+      image = getSelectedImageNode(ed);
+    }
+    if (image) {
+      const { pos } = image;
+      if (!(sel instanceof NodeSelection) || sel.from !== pos) {
+        selectImageNode(ed, pos);
+      }
+      propsRef.current.onContextMenu({
+        from: pos,
+        to: pos + 1,
+        text: '',
+        hasSelection: false,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        image,
+      });
+      return;
+    }
     let from = sel.from;
     let to = sel.to;
     if (sel.empty) {
@@ -717,6 +887,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       hasSelection,
       clientX: e.clientX,
       clientY: e.clientY,
+      image: null,
     });
   };
 
@@ -729,9 +900,27 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
+      <FloatingImageToolbar
+        editor={editor}
+        onBeforeEdit={() => propsRef.current.onBeforeEdit()}
+        onRequestReplace={(pos) => imageActions.requestReplaceImage(pos)}
+        onRequestSettings={(mode, focus, pos) => openImageSettings(mode, focus, pos)}
+        onNotify={(message) => propsRef.current.onNotify?.(message)}
+      />
+      <ImageSettingsModal
+        open={Boolean(imageModal)}
+        mode={imageModal?.mode ?? 'full'}
+        focus={imageModal?.focus}
+        attrs={imageModal?.attrs ?? null}
+        onClose={() => {
+          setImageModal(null);
+          editorRef.current?.commands.focus();
+        }}
+        onSave={saveImageSettings}
+      />
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto"
+        className="flex-1 min-h-0 overflow-y-auto px-2 -mx-2"
         onMouseDown={handleContainerMouseDown}
         onDragOver={handleDragOver}
       >

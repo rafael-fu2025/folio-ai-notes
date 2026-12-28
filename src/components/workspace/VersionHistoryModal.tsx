@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkNoteImages } from '@/lib/remarkNoteImages';
 import {
   Check,
   Clock,
@@ -988,7 +989,7 @@ export function VersionHistoryModal({
                         <div className="markdown-body">
                           {selectedSnapshot.content.trim() ? (
                             <ReactMarkdown
-                              remarkPlugins={[remarkGfm]}
+                              remarkPlugins={[remarkGfm, remarkNoteImages]}
                               components={{
                                 a: ({ href, children }) => (
                                   <a
@@ -999,6 +1000,16 @@ export function VersionHistoryModal({
                                   >
                                     {children}
                                   </a>
+                                ),
+                                img: ({ src, alt, title, style, ...rest }) => (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={typeof src === 'string' ? src : ''}
+                                    alt={alt || 'Attachment'}
+                                    title={typeof title === 'string' ? title : undefined}
+                                    style={style}
+                                    data-align={(rest as Record<string, unknown>)['data-align']}
+                                  />
                                 ),
                               }}
                             >
