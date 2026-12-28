@@ -122,6 +122,7 @@ import {
   isNoteUnfiled,
   resolveViewAfterMove,
 } from '@/lib/noteViews';
+import { viewFromPathname } from '@/lib/workspaceRoutes';
 import { hasNoteDrag, readNoteDragId, setNoteDragData } from '@/lib/noteDrag';
 import { noteCardPreview } from '@/lib/noteContent';
 import {
@@ -538,6 +539,19 @@ export function FolioWorkspace() {
   useEffect(() => {
     void useWorkspaceStore.getState().ensureAiThread();
   }, [store.view, store.notebooks, store.aiThreads, store.dbConnected, store.aiPinnedThreadId]);
+
+  // Restore the workspace screen from the URL slug on load, and follow
+  // browser back/forward navigation between screens.
+  useEffect(() => {
+    const applyLocationView = () => {
+      const next = viewFromPathname(window.location.pathname);
+      const current = useWorkspaceStore.getState();
+      if (current.view !== next) current.setView(next, { syncUrl: false });
+    };
+    applyLocationView();
+    window.addEventListener('popstate', applyLocationView);
+    return () => window.removeEventListener('popstate', applyLocationView);
+  }, []);
   // The chat currently showing, and chats still answering in the background.
   const activeAiThread = useWorkspaceStore((s) =>
     s.aiActiveThreadId ? s.aiThreads.find((t) => t.id === s.aiActiveThreadId) ?? null : null
