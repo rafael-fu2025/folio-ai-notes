@@ -15,6 +15,7 @@ export const dynamic = 'force-dynamic';
 interface FlashcardRow {
   id: string;
   note_id: string | null;
+  note_title?: string | null;
   front: string;
   back: string;
   ease_factor: number;
@@ -27,6 +28,7 @@ function mapFlashcard(r: FlashcardRow) {
   return {
     id: r.id,
     noteId: r.note_id,
+    ...(r.note_title ? { noteTitle: r.note_title } : {}),
     front: r.front,
     back: r.back,
     easeFactor: Number(r.ease_factor || 2.5),
@@ -56,10 +58,13 @@ export async function GET(req: Request) {
     });
 
     const res = await getPool().query<FlashcardRow>(
-      `SELECT id, note_id, front, back, ease_factor, interval_days, next_review_at, created_at
-       FROM flashcards
-       WHERE user_id = $1
-       ORDER BY next_review_at ASC, created_at DESC
+      `SELECT f.id, f.note_id, n.title AS note_title, f.front, f.back,
+              f.ease_factor, f.interval_days, f.next_review_at, f.created_at
+       FROM flashcards f
+       LEFT JOIN notes n ON n.id = f.note_id AND n.user_id = f.user_id
+       WHERE f.user_id = $1
+         AND (f.note_id IS NULL OR (n.is_private = false AND n.is_archived = false))
+       ORDER BY f.next_review_at ASC, f.created_at DESC
        LIMIT $2 OFFSET $3`,
       [user.id, limit, offset]
     );

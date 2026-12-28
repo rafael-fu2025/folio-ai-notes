@@ -1,0 +1,167 @@
+import { NextResponse } from 'next/server';
+import { requireUser } from '@/lib/auth';
+import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
+import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  GEMINI_TTS_BASE_URL,
+  buildGeminiTtsRequest,
+  isGeminiTtsFailoverError,
+  normalizeGeminiTtsModel,
+  normalizeGeminiVoice,
+  parseGeminiTtsResponse,
+} from '@/lib/geminiTts';
+import { aiStudyTtsSchema } from '@/lib/validation';
+
+export const dynamic = 'force-dynamic';
+
+const TTS_TIMEOUT_MS = 60_000;
+const TTS_RATE_LIMIT = { max: 30, windowMs: 60_000 };
+
+interface GeminiErrorBody {
+  error?: { message?: string; status?: string };
+}
+
+/**
+ * Generate spoken audio for a Study Mode overview with Gemini TTS using the
+ * Gemini API keys configured for live transcription. Returns audio bytes
+ * (WAV/MP3) so the browser can play them with a normal <audio> element.
+ */
+export async function POST(req: Request) {
+  try {
+    assertSameOrigin(req);
+    await requireUser();
+    await enforceRateLimitAsync(req, 'ai-study-tts', TTS_RATE_LIMIT);
+
+    const body = await readJson(req, aiStudyTtsSchema, 64_000);
+    const text = body.text.trim();
+    if (!text) {
+      throw new HttpError(400, 'Text is required.');
+    }
+
+    const cfg = await getTranscriptionConfig();
+    const keys = getGeminiApiKeys(cfg);
+    if (keys.length === 0) {
+      throw new HttpError(
+        503,
+        'Gemini voice is not configured. Ask an admin to add a Gemini API key in the Admin Console.'
+      );
+    }
+
+    const voice = body.voice ? normalizeGeminiVoice(body.voice) : normalizeGeminiVoice(cfg.geminiVoice);
+    const configuredModel = normalizeGeminiTtsModel(cfg.geminiTtsModel);
+    // Try the admin-configured model first, then the built-in default as a
+    // fallback in case the configured model name is not available to this key.
+    const models = Array.from(new Set([configuredModel, DEFAULT_GEMINI_TTS_MODEL]));
+    const payload = buildGeminiTtsRequest(text, voice);
+
+    let lastStatus = 0;
+    let lastMessage = '';
+
+    for (const model of models) {
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const hasMoreKeys = i < keys.length - 1;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+        try {
+          const res = await fetch(
+            `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent`,
+            {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-goog-api-key': key,
+              },
+              body: JSON.stringify(payload),
+              signal: controller.signal,
+            }
+          );
+          const raw = (await res.json().catch(() => null)) as unknown;
+
+          if (res.ok) {
+            const audio = parseGeminiTtsResponse(raw);
+            if (!audio) {
+              throw new HttpError(502, 'Gemini returned no audio for this overview.');
+            }
+            return new NextResponse(new Uint8Array(audio.audio), {
+              status: 200,
+              headers: {
+                'content-type': audio.mimeType,
+                'content-length': String(audio.audio.length),
+                'cache-control': 'no-store',
+                'x-folio-voice': voice,
+              },
+            });
+          }
+
+          const upstreamMessage =
+            ((raw as GeminiErrorBody | null)?.error?.message || '').slice(0, 300);
+          lastStatus = res.status;
+          lastMessage = upstreamMessage;
+          console.error(
+            `[api/ai/study/tts] model ${model} key ${i + 1}/${keys.length} failed: HTTP ${res.status} ${upstreamMessage.slice(0, 160)}`
+          );
+
+          if (isGeminiTtsFailoverError(res.status, upstreamMessage) && hasMoreKeys) {
+            continue;
+          }
+          // Try the next model for model-specific failures; otherwise stop.
+          if (isGeminiTtsFailoverError(res.status, upstreamMessage)) {
+            break;
+          }
+          throw new HttpError(502, 'Could not generate voice audio with Gemini.');
+        } catch (err) {
+          if (err instanceof HttpError) throw err;
+          if (err instanceof Error && err.name === 'AbortError') {
+            lastStatus = 504;
+            lastMessage = 'timeout';
+            if (hasMoreKeys) continue;
+            break;
+          }
+          console.error(
+            '[api/ai/study/tts] network error:',
+            err instanceof Error ? err.message : 'unknown'
+          );
+          lastStatus = 502;
+          lastMessage = 'network';
+          if (hasMoreKeys) continue;
+          break;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+
+    if (lastStatus === 429) {
+      throw new HttpError(429, 'Gemini voice rate limit reached. Try again shortly.');
+    }
+    if (lastStatus === 401 || lastStatus === 403) {
+      throw new HttpError(
+        403,
+        keys.length > 1
+          ? `All ${keys.length} configured Gemini API keys failed. Check them in the Admin Console.`
+          : 'Gemini rejected the configured API key. Check the keys in the Admin Console.'
+      );
+    }
+    if (lastStatus === 404 || (lastStatus === 400 && /model/i.test(lastMessage))) {
+      throw new HttpError(
+        502,
+        'The configured Gemini voice model is not available for this API key. Check the TTS model in the Admin Console.'
+      );
+    }
+    if (lastStatus === 504) {
+      throw new HttpError(504, 'Gemini voice request timed out. Try again.');
+    }
+    if (lastStatus === 502 && lastMessage === 'network') {
+      throw new HttpError(502, 'Could not reach the Gemini voice service.');
+    }
+    throw new HttpError(
+      502,
+      'Could not generate voice audio. Check the Gemini TTS model and API key in the Admin Console.'
+    );
+  } catch (err) {
+    return apiError(err);
+  }
+}

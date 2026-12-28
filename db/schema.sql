@@ -264,6 +264,8 @@ CREATE TABLE IF NOT EXISTS system_transcription_settings (
   gemini_api_key_enc  TEXT,
   gemini_api_keys_enc TEXT,
   gemini_model        TEXT NOT NULL DEFAULT 'gemini-transcribe-live-1',
+  gemini_tts_model    TEXT NOT NULL DEFAULT 'gemini-2.5-flash-preview-tts',
+  gemini_voice        TEXT NOT NULL DEFAULT 'Kore',
   vocabulary          TEXT NOT NULL DEFAULT '',
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );

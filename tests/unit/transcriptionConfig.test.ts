@@ -32,6 +32,8 @@ describe('transcriptionConfig helpers', () => {
       geminiApiKey: 'AIzaSySecretKey1234',
       geminiApiKeys: [],
       geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
       vocabulary: 'Folio',
     });
     expect(masked.configured).toBe(true);
@@ -39,6 +41,8 @@ describe('transcriptionConfig helpers', () => {
     expect(masked.geminiApiKeyHint).toBe('…1234');
     expect(masked.backupKeyCount).toBe(0);
     expect(masked.keyCount).toBe(1);
+    expect(masked.geminiTtsModel).toBe('gemini-2.5-flash-preview-tts');
+    expect(masked.geminiVoice).toBe('Kore');
     expect(JSON.stringify(masked)).not.toContain('AIzaSySecretKey1234');
   });
 
@@ -47,6 +51,8 @@ describe('transcriptionConfig helpers', () => {
       geminiApiKey: 'AIzaSyPrimaryKey1234',
       geminiApiKeys: ['AIzaSyBackupKeyOne5678', 'AIzaSyBackupKeyTwo9012'],
       geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Puck',
       vocabulary: '',
     });
     expect(masked.configured).toBe(true);
@@ -82,6 +88,8 @@ describe('transcriptionConfig helpers', () => {
       geminiApiKey: 'stored-key',
       geminiApiKeys: ['backup-1', 'backup-2'],
       geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
       vocabulary: 'Folio',
     };
 
@@ -95,6 +103,8 @@ describe('transcriptionConfig helpers', () => {
       geminiApiKey: 'backup-1',
       geminiApiKeys: ['backup-2'],
       geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
       vocabulary: 'Folio',
     });
 
@@ -115,12 +125,16 @@ describe('transcriptionConfig helpers', () => {
       geminiApiKey: 'stored-key',
       geminiApiKeys: [],
       geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
       vocabulary: 'Folio',
     });
     expect(mergeTranscriptionConfig({ clearGeminiApiKey: true }, existing)).toEqual({
       geminiApiKey: '',
       geminiApiKeys: ['backup-1', 'backup-2'],
       geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
       vocabulary: 'Folio',
     });
 
@@ -130,5 +144,20 @@ describe('transcriptionConfig helpers', () => {
     );
 
     expect(mergeTranscriptionConfig({ vocabulary: 'A, B' }, existing).vocabulary).toBe('A, B');
+    expect(
+      mergeTranscriptionConfig(
+        { geminiTtsModel: 'gemini-3.1-flash-tts-preview', geminiVoice: 'Puck' },
+        existing
+      )
+    ).toMatchObject({
+      geminiTtsModel: 'gemini-3.1-flash-tts-preview',
+      geminiVoice: 'Puck',
+    });
+    expect(
+      mergeTranscriptionConfig({ geminiTtsModel: 'bad model!', geminiVoice: 'bad voice!' }, existing)
+    ).toMatchObject({
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
+    });
   });
 });

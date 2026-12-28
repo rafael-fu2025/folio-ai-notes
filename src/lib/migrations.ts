@@ -901,6 +901,22 @@ const aiLogoLibraryMigration: Migration = {
   },
 };
 
+/**
+ * Version 21: Gemini text-to-speech voice settings for Study Mode audio
+ * overviews. Uses the same Gemini API keys as live transcription. Additive.
+ */
+const geminiTtsSettingsMigration: Migration = {
+  version: 21,
+  name: 'gemini-tts-settings',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS gemini_tts_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash-preview-tts',
+        ADD COLUMN IF NOT EXISTS gemini_voice TEXT NOT NULL DEFAULT 'Kore';
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -922,6 +938,7 @@ export const MIGRATIONS: Migration[] = [
   noteTrashMigration,
   agentApprovalPreviewMigration,
   aiLogoLibraryMigration,
+  geminiTtsSettingsMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

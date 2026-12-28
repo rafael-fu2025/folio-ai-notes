@@ -32,6 +32,11 @@ import {
 import { getAvailableModelOptions, sanitizeModelOptions } from '@/lib/modelOptions';
 import { makeLogoId } from '@/lib/logoLibrary';
 import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  DEFAULT_GEMINI_VOICE,
+  GEMINI_TTS_VOICES,
+} from '@/lib/geminiTtsOptions';
+import {
   AiConfig,
   AiModelLogo,
   AiModelOption,
@@ -301,6 +306,8 @@ export function AdminConsole() {
     geminiApiKey: string;
     geminiApiKeys: string[];
     geminiModel: string;
+    geminiTtsModel: string;
+    geminiVoice: string;
     vocabulary: string;
     hasGeminiApiKey: boolean;
     geminiApiKeyHint: string | null;
@@ -311,6 +318,8 @@ export function AdminConsole() {
     geminiApiKey: '',
     geminiApiKeys: [],
     geminiModel: 'gemini-transcribe-live-1',
+    geminiTtsModel: DEFAULT_GEMINI_TTS_MODEL,
+    geminiVoice: DEFAULT_GEMINI_VOICE,
     vocabulary: '',
     hasGeminiApiKey: false,
     geminiApiKeyHint: null,
@@ -460,6 +469,8 @@ export function AdminConsole() {
           backupKeyCount?: number;
           keyCount?: number;
           geminiModel?: string;
+          geminiTtsModel?: string;
+          geminiVoice?: string;
           vocabulary?: string;
         };
         webSearch?: {
@@ -536,6 +547,8 @@ export function AdminConsole() {
         geminiApiKey: '',
         geminiApiKeys: [],
         geminiModel: tr?.geminiModel || 'gemini-transcribe-live-1',
+        geminiTtsModel: tr?.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
+        geminiVoice: tr?.geminiVoice || DEFAULT_GEMINI_VOICE,
         vocabulary: tr?.vocabulary || '',
         hasGeminiApiKey: Boolean(tr?.hasGeminiApiKey),
         geminiApiKeyHint: tr?.geminiApiKeyHint ?? null,
@@ -710,6 +723,8 @@ export function AdminConsole() {
     try {
       const payload: Record<string, unknown> = {
         geminiModel: trDraft.geminiModel.trim() || 'gemini-transcribe-live-1',
+        geminiTtsModel: trDraft.geminiTtsModel.trim() || DEFAULT_GEMINI_TTS_MODEL,
+        geminiVoice: trDraft.geminiVoice || DEFAULT_GEMINI_VOICE,
         vocabulary: trDraft.vocabulary,
       };
       const typedKey = trDraft.geminiApiKey.trim();
@@ -740,6 +755,8 @@ export function AdminConsole() {
           backupKeyCount?: number;
           keyCount?: number;
           geminiModel?: string;
+          geminiTtsModel?: string;
+          geminiVoice?: string;
           vocabulary?: string;
         };
         error?: string;
@@ -751,6 +768,8 @@ export function AdminConsole() {
           geminiApiKey: '',
           geminiApiKeys: [],
           geminiModel: tr.geminiModel || 'gemini-transcribe-live-1',
+          geminiTtsModel: tr.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
+          geminiVoice: tr.geminiVoice || DEFAULT_GEMINI_VOICE,
           vocabulary: tr.vocabulary || '',
           hasGeminiApiKey: Boolean(tr.hasGeminiApiKey),
           geminiApiKeyHint: tr.geminiApiKeyHint ?? null,
@@ -2899,6 +2918,49 @@ export function AdminConsole() {
                     <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
                       Comma or newline separated names, products, and jargon (up to 1,000 terms) to bias recognition.
                     </p>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <div className="font-semibold mb-1">Study Mode Audio Voice (Gemini TTS)</div>
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-3">
+                    Audio Overviews in Study Mode use these Gemini keys with Gemini text-to-speech. If the voice is
+                    unavailable, the browser&apos;s built-in voice is used as a fallback.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="admin-gemini-tts-model" className="block font-semibold mb-1">
+                        Gemini TTS Model
+                      </label>
+                      <input
+                        id="admin-gemini-tts-model"
+                        type="text"
+                        value={trDraft.geminiTtsModel}
+                        onChange={(e) => setTrDraft((prev) => ({ ...prev, geminiTtsModel: e.target.value }))}
+                        placeholder={DEFAULT_GEMINI_TTS_MODEL}
+                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                      />
+                      <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
+                        Default <code className="font-mono">{DEFAULT_GEMINI_TTS_MODEL}</code>. Enter another Gemini TTS
+                        model name if your key provides one.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="admin-gemini-voice" className="block font-semibold mb-1">
+                        Gemini Voice
+                      </label>
+                      <CustomSelect
+                        value={trDraft.geminiVoice}
+                        onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiVoice: v }))}
+                        size="sm"
+                        fullWidth
+                        ariaLabel="Gemini TTS voice"
+                        options={GEMINI_TTS_VOICES.map((v) => ({ value: v, label: v }))}
+                      />
+                      <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
+                        Prebuilt Gemini voice used to narrate Study Mode audio overviews.
+                      </p>
+                    </div>
                   </div>
                 </div>
 

@@ -27,7 +27,7 @@ describeDb('versioned database migrations', () => {
     g.folioSchemaReady = undefined;
   });
 
-  it('records migration versions 1-20 in schema_migrations', async () => {
+  it('records migration versions 1-21 in schema_migrations', async () => {
     const res = await pool.query<{ version: number; name: string }>(
       `SELECT version, name FROM schema_migrations ORDER BY version ASC`
     );
@@ -52,6 +52,7 @@ describeDb('versioned database migrations', () => {
     expect(byVersion.get(18)).toBe('note-trash');
     expect(byVersion.get(19)).toBe('agent-approval-preview');
     expect(byVersion.get(20)).toBe('ai-logo-library');
+    expect(byVersion.get(21)).toBe('gemini-tts-settings');
   });
 
   it('creates all expected tables', async () => {
@@ -163,6 +164,8 @@ describeDb('versioned database migrations', () => {
 
     const transcriptionCols = await columns('system_transcription_settings');
     expect(transcriptionCols.has('gemini_api_keys_enc')).toBe(true);
+    expect(transcriptionCols.has('gemini_tts_model')).toBe(true);
+    expect(transcriptionCols.has('gemini_voice')).toBe(true);
 
     const webSearchCols = await columns('system_web_search_settings');
     expect(webSearchCols.has('serper_api_key_enc')).toBe(true);

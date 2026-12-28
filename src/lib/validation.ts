@@ -238,6 +238,8 @@ export const transcriptionConfigSchema = z.object({
   geminiApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearGeminiApiKeys: z.boolean().optional(),
   geminiModel: z.string().trim().max(100).optional(),
+  geminiTtsModel: z.string().trim().max(100).optional(),
+  geminiVoice: z.string().trim().max(40).optional(),
   vocabulary: z.string().max(20_000).optional(),
 });
 
@@ -377,6 +379,8 @@ export const aiStudySchema = z.object({
   noteId: uuidSchema,
   action: z.enum(['flashcards', 'quiz', 'tutor', 'audio_overview']),
   question: z.string().trim().max(5000).optional(),
+  /** Requested number of quiz questions (3-10). */
+  count: z.number().int().min(3).max(10).optional(),
   history: z
     .array(
       z.object({
@@ -388,6 +392,11 @@ export const aiStudySchema = z.object({
     .optional(),
   /** Optional model chosen in the AI chat (must be one of the configured models). */
   model: z.string().trim().max(200).optional(),
+});
+
+export const aiStudyTtsSchema = z.object({
+  text: z.string().trim().min(1).max(8000),
+  voice: z.string().trim().max(40).optional(),
 });
 
 export const aiRecipeRunSchema = z.object({
