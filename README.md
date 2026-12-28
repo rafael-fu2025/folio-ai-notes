@@ -73,6 +73,8 @@ Folio sends email directly through **Google SMTP** (`smtp.gmail.com`) — no thi
    SMTP_PASS="abcd efgh ijkl mnop"   # the Google App Password (spaces are ignored)
    SMTP_FROM=""                      # optional; defaults to "Folio" <SMTP_USER>
    FOLIO_APP_URL=""                  # optional public URL for links, e.g. https://notes.example.com
+   EMAIL_LOGO_URL=""                 # optional hosted light logo URL (e.g. Cloudinary); avoids sending the logo as an attachment
+   EMAIL_LOGO_DARK_URL=""            # optional hosted dark-mode logo URL (shown via prefers-color-scheme: dark)
    ```
 
 3. Restart the dev server, open **Admin Console → Email** to check the connection status, and click **Send test email**.

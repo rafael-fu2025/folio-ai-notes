@@ -32,6 +32,47 @@ describe('email templates', () => {
     expect(mail.text).toContain('Open Folio: https://folio.example.com');
   });
 
+  it('swaps between hosted light and dark logos without sending an attachment', () => {
+    const prevLight = process.env.EMAIL_LOGO_URL;
+    const prevDark = process.env.EMAIL_LOGO_DARK_URL;
+    process.env.EMAIL_LOGO_URL = 'https://res.cloudinary.com/demo/image/upload/logo-light.png';
+    process.env.EMAIL_LOGO_DARK_URL = 'https://res.cloudinary.com/demo/image/upload/logo-dark.png';
+    try {
+      const mail = welcomeEmail({ name: 'Ana', appUrl: 'https://folio.example.com' });
+      expect(mail.html).toContain(
+        'class="folio-logo-light" src="https://res.cloudinary.com/demo/image/upload/logo-light.png"'
+      );
+      expect(mail.html).toContain(
+        'class="folio-logo-dark" src="https://res.cloudinary.com/demo/image/upload/logo-dark.png"'
+      );
+      expect(mail.html).toContain('prefers-color-scheme: dark');
+      expect(mail.html).toContain('content="light dark"');
+      expect(mail.html).not.toContain(`cid:${EMAIL_LOGO_CID}`);
+      expect(mail.attachments).toEqual([]);
+    } finally {
+      if (prevLight === undefined) delete process.env.EMAIL_LOGO_URL;
+      else process.env.EMAIL_LOGO_URL = prevLight;
+      if (prevDark === undefined) delete process.env.EMAIL_LOGO_DARK_URL;
+      else process.env.EMAIL_LOGO_DARK_URL = prevDark;
+    }
+  });
+
+  it('uses a hosted logo URL and sends no logo attachment when EMAIL_LOGO_URL is set', () => {
+    const prev = process.env.EMAIL_LOGO_URL;
+    process.env.EMAIL_LOGO_URL = 'https://res.cloudinary.com/demo/image/upload/folio-logo.png';
+    try {
+      const mail = welcomeEmail({ name: 'Ana', appUrl: 'https://folio.example.com' });
+      expect(mail.html).toContain(
+        'src="https://res.cloudinary.com/demo/image/upload/folio-logo.png"'
+      );
+      expect(mail.html).not.toContain(`cid:${EMAIL_LOGO_CID}`);
+      expect(mail.attachments).toEqual([]);
+    } finally {
+      if (prev === undefined) delete process.env.EMAIL_LOGO_URL;
+      else process.env.EMAIL_LOGO_URL = prev;
+    }
+  });
+
   it('escapes user-supplied values in HTML but keeps plain text readable', () => {
     const mail = welcomeEmail({ name: '<img src=x onerror=alert(1)>', appUrl: 'https://folio.example.com' });
     expect(mail.html).not.toContain('<img src=x');

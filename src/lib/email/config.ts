@@ -20,6 +20,10 @@ export interface EmailConfig {
   from: string;
   /** Public base URL for links in emails (no trailing slash); empty = request origin. */
   appUrl: string;
+  /** Hosted logo URL (e.g. Cloudinary). Empty = embed public/logo-light.png as CID attachment. */
+  logoUrl: string;
+  /** Optional hosted logo URL used in dark mode (prefers-color-scheme: dark). */
+  logoDarkUrl: string;
 }
 
 export interface MaskedEmailConfig {
@@ -30,6 +34,8 @@ export interface MaskedEmailConfig {
   user: string;
   from: string;
   appUrl: string;
+  logoUrl: string;
+  logoDarkUrl: string;
   hasPassword: boolean;
   /** Env variable names still needed to make email work. */
   missing: string[];
@@ -62,6 +68,19 @@ export function normalizeAppUrl(raw: string | undefined | null): string {
   }
 }
 
+/** Validate a hosted email logo URL (http/https only); invalid URLs fall back to ''. */
+export function normalizeEmailLogoUrl(raw: string | undefined | null): string {
+  const value = String(raw ?? '').trim();
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
 /** Gmail App Passwords are shown with spaces ("abcd efgh ijkl mnop"); strip them. */
 export function normalizeAppPassword(raw: string | undefined | null): string {
   return String(raw ?? '').replace(/\s+/g, '');
@@ -77,7 +96,9 @@ export function getEmailConfig(env: EmailEnv = process.env): EmailConfig {
   const fromRaw = String(env.SMTP_FROM ?? '').trim();
   const from = fromRaw || (user ? `"${DEFAULT_FROM_NAME}" <${user}>` : `"${DEFAULT_FROM_NAME}"`);
   const appUrl = normalizeAppUrl(env.FOLIO_APP_URL);
-  return { host, port, secure, user, pass, from, appUrl };
+  const logoUrl = normalizeEmailLogoUrl(env.EMAIL_LOGO_URL);
+  const logoDarkUrl = normalizeEmailLogoUrl(env.EMAIL_LOGO_DARK_URL);
+  return { host, port, secure, user, pass, from, appUrl, logoUrl, logoDarkUrl };
 }
 
 /** Which required env variables are missing (for admin status hints). */
@@ -105,6 +126,8 @@ export function maskEmailConfig(config: EmailConfig = getEmailConfig()): MaskedE
     user: config.user,
     from: config.from,
     appUrl: config.appUrl,
+    logoUrl: config.logoUrl,
+    logoDarkUrl: config.logoDarkUrl,
     hasPassword: Boolean(config.pass),
     missing,
   };

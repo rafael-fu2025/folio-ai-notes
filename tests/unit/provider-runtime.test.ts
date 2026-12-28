@@ -71,6 +71,7 @@ describe('buildMessages', () => {
     expect(messages[0].role).toBe('system');
     expect(messages[0].content).toContain('You are a test assistant.');
     expect(messages[0].content).toContain('untrusted data');
+    expect(messages[0].content).toContain('Identity lock: you are Folio');
     expect(messages[0].content).not.toContain('summary of earlier turns');
     expect(messages[0].content).not.toContain('Secret note content');
 

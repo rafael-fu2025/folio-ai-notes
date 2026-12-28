@@ -17,6 +17,8 @@ const CONFIG: EmailConfig = {
   pass: 'apppassword1234',
   from: '"Folio" <folio@gmail.com>',
   appUrl: 'https://folio.example.com',
+  logoUrl: '',
+  logoDarkUrl: '',
 };
 
 afterEach(() => {

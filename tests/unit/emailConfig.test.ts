@@ -7,6 +7,7 @@ import {
   maskEmailConfig,
   normalizeAppPassword,
   normalizeAppUrl,
+  normalizeEmailLogoUrl,
 } from '@/lib/email/config';
 
 describe('getEmailConfig', () => {
@@ -57,6 +58,21 @@ describe('getEmailConfig', () => {
   it('normalizes App Password whitespace', () => {
     expect(normalizeAppPassword('  abcd efgh\nijkl  mnop ')).toBe('abcdefghijklmnop');
   });
+
+  it('reads and validates the optional hosted email logo URLs', () => {
+    expect(getEmailConfig({}).logoUrl).toBe('');
+    expect(getEmailConfig({}).logoDarkUrl).toBe('');
+    const cfg = getEmailConfig({
+      EMAIL_LOGO_URL: 'https://res.cloudinary.com/demo/image/upload/folio-logo.png',
+      EMAIL_LOGO_DARK_URL: 'https://res.cloudinary.com/demo/image/upload/folio-logo-dark.png',
+    });
+    expect(cfg.logoUrl).toBe('https://res.cloudinary.com/demo/image/upload/folio-logo.png');
+    expect(cfg.logoDarkUrl).toBe(
+      'https://res.cloudinary.com/demo/image/upload/folio-logo-dark.png'
+    );
+    expect(normalizeEmailLogoUrl('javascript:alert(1)')).toBe('');
+    expect(normalizeEmailLogoUrl('not a url')).toBe('');
+  });
 });
 
 describe('maskEmailConfig', () => {
@@ -67,6 +83,8 @@ describe('maskEmailConfig', () => {
     expect(masked.configured).toBe(true);
     expect(masked.hasPassword).toBe(true);
     expect(masked.user).toBe('a@gmail.com');
+    expect(masked.logoUrl).toBe('');
+    expect(masked.logoDarkUrl).toBe('');
     expect(masked.missing).toEqual([]);
     expect(JSON.stringify(masked)).not.toContain('supersecret');
 

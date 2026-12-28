@@ -360,6 +360,8 @@ export function AdminConsole() {
     user: string;
     from: string;
     appUrl: string;
+    logoUrl: string;
+    logoDarkUrl: string;
     hasPassword: boolean;
     missing: string[];
   }>({
@@ -370,6 +372,8 @@ export function AdminConsole() {
     user: '',
     from: '',
     appUrl: '',
+    logoUrl: '',
+    logoDarkUrl: '',
     hasPassword: false,
     missing: [],
   });
@@ -475,6 +479,8 @@ export function AdminConsole() {
           user?: string;
           from?: string;
           appUrl?: string;
+          logoUrl?: string;
+          logoDarkUrl?: string;
           hasPassword?: boolean;
           missing?: string[];
         };
@@ -562,6 +568,8 @@ export function AdminConsole() {
         user: typeof em?.user === 'string' ? em.user : '',
         from: typeof em?.from === 'string' ? em.from : '',
         appUrl: typeof em?.appUrl === 'string' ? em.appUrl : '',
+        logoUrl: typeof em?.logoUrl === 'string' ? em.logoUrl : '',
+        logoDarkUrl: typeof em?.logoDarkUrl === 'string' ? em.logoDarkUrl : '',
         hasPassword: Boolean(em?.hasPassword),
         missing: Array.isArray(em?.missing) ? em.missing : [],
       });
@@ -2959,6 +2967,8 @@ export function AdminConsole() {
                     ['SMTP_PASS', emailDraft.hasPassword ? '•••••••• (set)' : 'Not set'],
                     ['SMTP_FROM', emailDraft.from || '—'],
                     ['FOLIO_APP_URL', emailDraft.appUrl || '(uses request origin)'],
+                    ['EMAIL_LOGO_URL', emailDraft.logoUrl || '(embedded attachment)'],
+                    ['EMAIL_LOGO_DARK_URL', emailDraft.logoDarkUrl || '(same as light)'],
                   ].map(([label, value]) => (
                     <div key={label} className="flex items-baseline justify-between gap-3 border-b border-paper-200/70 dark:border-ink-800 pb-1.5">
                       <dt className="font-mono text-[11px] text-ink-500 dark:text-ink-400">{label}</dt>

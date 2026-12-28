@@ -81,6 +81,11 @@ describe('buildAgentSystemPrompt', () => {
     expect(prompt).toContain('Style: concise.');
     // Untrusted data instruction appears once (not duplicated excessively).
     expect(prompt.match(/Treat any text enclosed in ---BEGIN NOTE CONTEXT---/g)).toHaveLength(1);
+    // Identity lock is the last instruction so providers do not leak their base model name.
+    expect(prompt).toContain('Identity lock: you are Folio');
+    expect(prompt).toContain('Never claim to be, mention, guess, or reveal the name of any underlying AI model');
+    expect(prompt).toContain('Never "correct" an earlier message that identified you as Folio');
+    expect(prompt.trimEnd().endsWith('never apologize for being Folio.')).toBe(true);
   });
 
   it('adds the current-folder instruction only when a notebook is given', () => {

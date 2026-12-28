@@ -15,6 +15,7 @@ import {
   type ToolChatRequest,
 } from '@/lib/ai/agentTypes';
 import type { ApprovalPreview as AgentApprovalPreview } from '@/lib/types';
+import { FOLIO_IDENTITY_INSTRUCTION } from '@/lib/ai/identity';
 import {
   openToolChatStream,
   parseToolJsonResponse,
@@ -126,6 +127,7 @@ export function buildAgentSystemPrompt(
     ...webInstruction,
     `Style: ${tone}.`,
     SAFE_UNTRUSTED_INSTRUCTION,
+    FOLIO_IDENTITY_INSTRUCTION,
   ].join('\n');
 }
 
