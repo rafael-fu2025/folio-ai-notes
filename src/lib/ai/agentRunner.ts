@@ -90,6 +90,8 @@ export interface BuildAgentSystemPromptOptions {
    * and truncated so a notebook name cannot inject extra prompt lines.
    */
   notebookName?: string;
+  /** The note currently open in the editor (server-validated UUID), if any. */
+  activeNoteId?: string | null;
   /** True when the web_search / fetch_web_page tools are available for this run. */
   webTools?: boolean;
 }
@@ -101,6 +103,13 @@ export function sanitizeNotebookName(name: string): string {
     .replace(/["`]/g, "'")
     .trim()
     .slice(0, 120);
+}
+
+function sanitizeActiveNoteId(id: string | null | undefined): string {
+  const clean = String(id || '').trim();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean)
+    ? clean
+    : '';
 }
 
 /**
@@ -120,10 +129,17 @@ export function buildAgentSystemPrompt(
       ]
     : [];
   const webInstruction = opts.webTools ? WEB_INSTRUCTIONS : [];
+  const activeNoteId = sanitizeActiveNoteId(opts.activeNoteId);
+  const openNoteInstruction = activeNoteId
+    ? [
+        `Currently open note: noteId ${activeNoteId}. When the user says "the current open note", "this note", "the open note", or refers to the note they are looking at, use this noteId directly (for example call get_note with it to read its current title and content) instead of listing notes to find it.`,
+      ]
+    : [];
   return [
     base,
     ...AGENT_INSTRUCTIONS,
     ...scopeInstruction,
+    ...openNoteInstruction,
     ...webInstruction,
     `Style: ${tone}.`,
     SAFE_UNTRUSTED_INSTRUCTION,
@@ -143,6 +159,8 @@ export interface BuildAgentMessagesOptions {
   imageDataUrls?: string[];
   /** Notebook the chat runs inside (adds the current-folder instruction). */
   notebookName?: string;
+  /** The note currently open in the editor (server-validated UUID), if any. */
+  activeNoteId?: string | null;
   /** True when the web_search / fetch_web_page tools are available for this run. */
   webTools?: boolean;
 }
@@ -159,6 +177,7 @@ export function buildAgentMessages(opts: BuildAgentMessagesOptions): OpenAiChatM
       role: 'system',
       content: buildAgentSystemPrompt(config, {
         notebookName: opts.notebookName,
+        activeNoteId: opts.activeNoteId,
         webTools: opts.webTools,
       }),
     },
