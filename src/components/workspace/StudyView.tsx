@@ -316,6 +316,14 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
+  const waveBarsRef = useRef<Array<HTMLSpanElement | null>>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceNodeRef = useRef<{
+    element: HTMLAudioElement;
+    source: MediaElementAudioSourceNode;
+  } | null>(null);
+  const waveRafRef = useRef<number | null>(null);
 
   const noteEpochRef = useRef(0);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -477,6 +485,44 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     setAudioDuration(0);
   };
 
+  const setupAnalyser = useCallback((): AnalyserNode | null => {
+    if (audioSource !== 'gemini' || !audioUrl || !audioRef.current) return null;
+    try {
+      let ctx = audioCtxRef.current;
+      if (!ctx) {
+        const Ctor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctor) return null;
+        ctx = new Ctor();
+        audioCtxRef.current = ctx;
+      }
+      if (sourceNodeRef.current && sourceNodeRef.current.element !== audioRef.current) {
+        try {
+          sourceNodeRef.current.source.disconnect();
+        } catch {
+          // ignore
+        }
+        sourceNodeRef.current = null;
+        analyserRef.current = null;
+      }
+      if (!sourceNodeRef.current) {
+        const source = ctx.createMediaElementSource(audioRef.current);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.82;
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        sourceNodeRef.current = { element: audioRef.current, source };
+        analyserRef.current = analyser;
+      }
+      if (ctx.state === 'suspended') void ctx.resume();
+      return analyserRef.current;
+    } catch {
+      return null;
+    }
+  }, [audioSource, audioUrl]);
+
   const startSpeech = (rate: number, offset = 0) => {
     if (!speechSupported()) {
       onToast('Spoken playback is not supported in this browser.');
@@ -538,6 +584,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
           setAudioProgress(0);
           setActiveSegment(0);
         }
+        setupAnalyser();
         void el.play().catch(() => {
           setSpeaking(false);
           setPaused(false);
@@ -1134,12 +1181,23 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     setErrorMsg(null);
   }, [tab]);
 
-  // Stop speech/audio and release the object URL on unmount.
+  // Stop speech/audio, release object URLs, and close the audio analyser on unmount.
   useEffect(
     () => () => {
       speechUtterRef.current = null;
       if (speechSupported()) window.speechSynthesis.cancel();
       if (audioRef.current) audioRef.current.pause();
+      if (waveRafRef.current) cancelAnimationFrame(waveRafRef.current);
+      try {
+        sourceNodeRef.current?.source.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        void audioCtxRef.current?.close();
+      } catch {
+        // ignore
+      }
       if (audioUrlRef.current) {
         URL.revokeObjectURL(audioUrlRef.current);
         audioUrlRef.current = null;
@@ -1147,6 +1205,66 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     },
     []
   );
+
+  // Animate the waveform while audio is playing: real frequency data for the
+  // Gemini audio element, a gentle simulated wave for browser speech.
+  useEffect(() => {
+    const bars = waveBarsRef.current;
+    const barCount = WAVE_HEIGHTS.length;
+    const resetBars = () => {
+      for (let i = 0; i < barCount; i += 1) {
+        const el = bars[i];
+        if (!el) continue;
+        el.style.height = `${Math.max(4, Math.round(WAVE_HEIGHTS[i] * 0.75))}px`;
+        el.style.opacity = '1';
+      }
+    };
+    if (!speaking || paused) {
+      resetBars();
+      return;
+    }
+
+    const analyser = setupAnalyser();
+    const data = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
+    const startedAt = performance.now();
+    let raf = 0;
+
+    const tick = (now: number) => {
+      const elapsed = (now - startedAt) / 1000;
+      if (analyser && data) {
+        analyser.getByteFrequencyData(data);
+        const bins = data.length;
+        for (let i = 0; i < barCount; i += 1) {
+          const el = bars[i];
+          if (!el) continue;
+          const t = i / Math.max(1, barCount - 1);
+          const bin = Math.min(bins - 1, Math.floor(Math.pow(t, 1.6) * bins * 0.78));
+          const level = data[bin] / 255;
+          const wobble = 0.78 + 0.22 * Math.sin(elapsed * 5 + i * 0.55);
+          const height = 4 + level * 29 * wobble;
+          el.style.height = `${Math.max(4, Math.min(34, height))}px`;
+          el.style.opacity = String(0.55 + level * 0.45);
+        }
+      } else {
+        for (let i = 0; i < barCount; i += 1) {
+          const el = bars[i];
+          if (!el) continue;
+          const base = WAVE_HEIGHTS[i];
+          const wave = 0.5 + 0.5 * Math.abs(Math.sin(elapsed * 3.4 + i * 0.58));
+          el.style.height = `${Math.max(4, Math.min(34, base * 0.45 + wave * 22))}px`;
+          el.style.opacity = String(0.65 + wave * 0.35);
+        }
+      }
+      raf = requestAnimationFrame(tick);
+      waveRafRef.current = raf;
+    };
+    raf = requestAnimationFrame(tick);
+    waveRafRef.current = raf;
+    return () => {
+      cancelAnimationFrame(raf);
+      if (waveRafRef.current === raf) waveRafRef.current = null;
+    };
+  }, [speaking, paused, setupAnalyser]);
 
   // Keep the tutor conversation scrolled to the newest message only inside its panel.
   useEffect(() => {
@@ -2697,6 +2815,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     preload="metadata"
                     className="hidden"
                     onPlay={() => {
+                      setupAnalyser();
                       setSpeaking(true);
                       setPaused(false);
                     }}
@@ -2829,14 +2948,16 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   {WAVE_HEIGHTS.map((h, i) => (
                     <span
                       key={i}
-                      className={`w-1 rounded-full transition-colors ${
+                      ref={(el) => {
+                        waveBarsRef.current[i] = el;
+                      }}
+                      className={`w-1 rounded-full ${
                         speaking && !paused
-                          ? 'study-wave-bar bg-accent-600/70 dark:bg-emerald-400/70'
-                          : 'bg-paper-200 dark:bg-ink-800'
+                          ? 'bg-accent-600/80 dark:bg-emerald-400/80'
+                          : 'bg-paper-300 dark:bg-ink-700'
                       }`}
                       style={{
-                        height: `${h}px`,
-                        animationDelay: `${i * 45}ms`,
+                        height: `${Math.max(4, Math.round(h * 0.75))}px`,
                       }}
                     />
                   ))}
