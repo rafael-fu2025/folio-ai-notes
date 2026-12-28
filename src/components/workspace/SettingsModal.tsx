@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Database, Loader2, Lock, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
+import { SERVICE_CATALOG, serviceLabel } from '@/lib/services';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
@@ -129,6 +130,14 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
           <div className="flex-1 overflow-y-auto p-5 text-xs space-y-4">
             {tab === 'recipes' && (
               <div className="space-y-4">
+                {Array.isArray(user?.disabledServices) && user.disabledServices.includes('ai') && (
+                  <div
+                    role="alert"
+                    className="p-3 r-control border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-300"
+                  >
+                    {serviceLabel('ai')} has been disabled for your account. Recipes cannot be run.
+                  </div>
+                )}
                 {recipes.length === 0 ? (
                   <div className="p-4 r-panel border border-dashed border-paper-300 dark:border-ink-700 text-center text-ink-500">
                     No AI recipes saved yet. Add your first reusable prompt below.
@@ -255,6 +264,26 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                     AI providers and models are configured centrally by your workspace administrator. {WORKSPACE_TIERS[normalizeTier(user?.tier)].description}
                   </p>
                 </div>
+
+                {Array.isArray(user?.disabledServices) && user.disabledServices.length > 0 && (
+                  <div className="r-panel border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20 p-3.5 space-y-1.5">
+                    <div className="font-semibold text-amber-900 dark:text-amber-200">Services disabled for your account</div>
+                    <ul className="space-y-1 text-[11px] text-amber-800 dark:text-amber-300">
+                      {user.disabledServices.map((key) => {
+                        const spec = SERVICE_CATALOG.find((s) => s.key === key);
+                        return (
+                          <li key={key}>
+                            <span className="font-medium">{spec?.label || key}</span>
+                            {spec?.description ? ` — ${spec.description}` : ''}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <p className="text-[10px] text-amber-700 dark:text-amber-400">
+                      Contact your workspace administrator to restore access.
+                    </p>
+                  </div>
+                )}
 
                 <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-1.5">
                   <div className="font-semibold flex items-center gap-1.5">

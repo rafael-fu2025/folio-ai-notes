@@ -431,8 +431,22 @@ export async function syncNoteDerivedTables(
   if (options && options.aiConfig !== undefined) {
     aiConfig = options.aiConfig;
   } else {
+    // When the note owner's AI service is revoked, skip embedding generation
+    // (chunks are still stored for full-text search) so saving notes never
+    // calls the AI provider on their behalf.
+    let aiDisabled = false;
+    try {
+      const svcRes = await client.query<{ disabled_services: unknown }>(
+        `SELECT disabled_services FROM users WHERE id = $1`,
+        [userId]
+      );
+      const disabled = svcRes.rows[0]?.disabled_services;
+      aiDisabled = Array.isArray(disabled) && disabled.includes('ai');
+    } catch {
+      aiDisabled = false;
+    }
     // Use the same client so callers inside a transaction never deadlock on the pool.
-    aiConfig = await loadAiConfigForClient(client);
+    aiConfig = aiDisabled ? null : await loadAiConfigForClient(client);
   }
 
   let transcriptText = options?.transcriptText;

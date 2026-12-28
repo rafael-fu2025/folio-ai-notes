@@ -10,6 +10,7 @@ import { aiProposalsSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,7 +66,7 @@ function asTrimmedString(value: unknown, fallback: string): string {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-proposals', { max: 30, windowMs: 60_000 });
 
     const body = await readJson(req, aiProposalsSchema, 100_000);

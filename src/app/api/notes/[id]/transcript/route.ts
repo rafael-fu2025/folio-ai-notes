@@ -14,6 +14,7 @@ import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } fr
 import { assertNoteOwned } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { assertServiceAllowed } from '@/lib/serviceGuards';
 import { safeFetchBuffer, validateAiEndpoint } from '@/lib/safeFetch';
 import { transcriptBodySchema, transcriptCorrectionsApplySchema } from '@/lib/validation';
 import { appendTranscriptSegments, getAiConfigFromDb } from '@/lib/workspaceRepo';
@@ -549,7 +550,10 @@ export async function POST(
         return NextResponse.json({ segments: inserted }, { status: 201 });
       }
 
-      // 2b. Audio transcription: Whisper first, multimodal chat fallback
+      // 2b. Audio transcription: Whisper first, multimodal chat fallback.
+      // Gated by the transcription service (text/VTT transcript uploads stay
+      // available as manual data entry).
+      assertServiceAllowed(user, 'transcription');
       const aiConfig = await getAiConfigFromDb();
       try {
         await validateAiEndpoint(aiConfig.endpointUrl, aiConfig.provider);

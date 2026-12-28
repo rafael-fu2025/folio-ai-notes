@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { apiError, NotFoundError, parseUuidParam } from '@/lib/api';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,7 +14,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(req: Request, context: { params: { id: string } }) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     const noteId = parseUuidParam(context.params.id);
     await ensureDatabaseReady();
     const pool = getPool();

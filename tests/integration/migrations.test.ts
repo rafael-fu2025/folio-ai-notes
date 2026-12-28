@@ -27,7 +27,7 @@ describeDb('versioned database migrations', () => {
     g.folioSchemaReady = undefined;
   });
 
-  it('records migration versions 1-22 in schema_migrations', async () => {
+  it('records migration versions 1-23 in schema_migrations', async () => {
     const res = await pool.query<{ version: number; name: string }>(
       `SELECT version, name FROM schema_migrations ORDER BY version ASC`
     );
@@ -54,6 +54,7 @@ describeDb('versioned database migrations', () => {
     expect(byVersion.get(20)).toBe('ai-logo-library');
     expect(byVersion.get(21)).toBe('gemini-tts-settings');
     expect(byVersion.get(22)).toBe('study-audio-overviews');
+    expect(byVersion.get(23)).toBe('user-lifecycle');
   });
 
   it('creates all expected tables', async () => {
@@ -184,6 +185,11 @@ describeDb('versioned database migrations', () => {
 
     const aiSettingsCols = await columns('system_ai_settings');
     expect(aiSettingsCols.has('logo_library')).toBe(true);
+
+    const userCols = await columns('users');
+    for (const col of ['disabled_at', 'disabled_by', 'disabled_reason', 'disabled_services', 'last_login_at']) {
+      expect(userCols.has(col), col).toBe(true);
+    }
 
     const trashCols = await columns('note_trash');
     for (const col of ['original_note_id', 'payload', 'preview', 'is_empty', 'deleted_via', 'expires_at']) {

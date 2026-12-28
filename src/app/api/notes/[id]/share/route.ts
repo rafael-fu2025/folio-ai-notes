@@ -12,6 +12,7 @@ import { getOwnedNote } from '@/lib/ownership';
 import { createOrReuseShareLink } from '@/lib/noteShare';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { shareCreateSchema } from '@/lib/validation';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +44,7 @@ export async function POST(
   context: { params: { id: string } }
 ) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('sharing');
     assertSameOrigin(req);
     const noteId = parseUuidParam(context.params.id, 'id');
 

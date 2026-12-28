@@ -10,6 +10,7 @@ import { buildNoteContext } from '@/lib/ai/noteContext';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { z } from 'zod';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 const flashcardSchema = z.object({
   front: z.string().trim().min(1).max(5000),
@@ -52,7 +53,7 @@ function parseJsonArray(text: string): unknown[] | null {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     await enforceRateLimitAsync(req, 'ai-study', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiStudySchema, 250_000);

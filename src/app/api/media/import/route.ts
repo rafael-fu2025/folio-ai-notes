@@ -33,6 +33,7 @@ import {
   syncNoteDerivedTables,
 } from '@/lib/workspaceRepo';
 import type { AuthUser, Note, NoteType } from '@/lib/types';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -206,7 +207,7 @@ async function createImportedNote(
 
 export async function POST(req: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('imports');
     assertSameOrigin(req);
     await enforceRateLimitAsync(req, 'media-import', { max: 20, windowMs: 60_000 });
 

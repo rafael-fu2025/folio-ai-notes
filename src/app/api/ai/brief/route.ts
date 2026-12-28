@@ -9,6 +9,7 @@ import type { z } from 'zod';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 type SummaryLayout = z.infer<typeof briefLayoutSchema>;
 
@@ -43,7 +44,7 @@ const LAYOUT_INSTRUCTIONS: Record<SummaryLayout, { system: string; user: string 
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-brief', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiBriefSchema, 100_000);

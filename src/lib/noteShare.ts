@@ -3,6 +3,7 @@ import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { HttpError } from '@/lib/api';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
+import { isServiceDisabled } from '@/lib/services';
 import type { AuthUser } from '@/lib/types';
 
 export interface ShareLinkResult {
@@ -33,6 +34,12 @@ export async function createOrReuseShareLink(opts: {
 }): Promise<ShareLinkResult> {
   const { user, note } = opts;
 
+  if (isServiceDisabled(user, 'sharing')) {
+    throw new HttpError(
+      403,
+      'Sharing has been disabled for your account. Contact your workspace administrator.'
+    );
+  }
   const tierSpec = WORKSPACE_TIERS[normalizeTier(user.tier)];
   if (!user.isAdmin && !tierSpec.allowTeamSharing) {
     throw new HttpError(403, 'Sharing is not available on your plan.');

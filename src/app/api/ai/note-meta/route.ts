@@ -13,6 +13,7 @@ import {
   sanitizeSuggestedTitle,
 } from '@/lib/noteMeta';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,7 +37,7 @@ function clipSource(text: string, maxChars: number): string {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-note-meta', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiNoteMetaSchema, 8_500_000);

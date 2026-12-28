@@ -9,6 +9,7 @@ import { publishWorkspaceEvent } from '@/lib/realtime';
 import { apiError, assertSameOrigin, readJson, ValidationError } from '@/lib/api';
 import { importPayloadSchema, NOTE_TYPES } from '@/lib/validation';
 import { NoteType } from '@/lib/types';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -268,7 +269,7 @@ function parseTextFile(filename: string, raw: string): NoteDraft[] {
 
 export async function POST(req: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('imports');
     const userId = user.id;
     assertSameOrigin(req);
     await enforceRateLimitAsync(req, 'import', { max: 20, windowMs: 60_000 });

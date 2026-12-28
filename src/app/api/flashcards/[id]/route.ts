@@ -9,6 +9,7 @@ import {
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { flashcardRatingSchema } from '@/lib/validation';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +22,7 @@ export async function PATCH(
   context: { params: { id: string } }
 ) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     assertSameOrigin(req);
     const cardId = parseUuidParam(context.params.id, 'id');
     const body = await readJson(req, flashcardRatingSchema, 16 * 1024);
@@ -91,7 +92,7 @@ export async function DELETE(
   context: { params: { id: string } }
 ) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('study');
     assertSameOrigin(req);
     const cardId = parseUuidParam(context.params.id, 'id');
 

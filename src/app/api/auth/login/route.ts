@@ -14,6 +14,7 @@ import { assertSameOrigin, AuthError, apiError, readJson } from '@/lib/api';
 import { loginSchema } from '@/lib/validation';
 import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { normalizeTier } from '@/lib/tiers';
+import { sanitizeDisabledServices } from '@/lib/services';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,8 +34,10 @@ export async function POST(req: Request) {
       role: string;
       tier: string;
       password_hash: string;
+      disabled_at: Date | null;
+      disabled_services: unknown;
     }>(
-      `SELECT id, email, name, role, tier, password_hash
+      `SELECT id, email, name, role, tier, password_hash, disabled_at, disabled_services
        FROM users
        WHERE lower(email) = $1
        LIMIT 1`,
@@ -49,9 +52,16 @@ export async function POST(req: Request) {
     if (!verifyPassword(password, user.password_hash)) {
       throw new AuthError(401, 'Invalid email or password.');
     }
+    if (user.disabled_at) {
+      throw new AuthError(
+        403,
+        'This account has been disabled. Contact your workspace administrator.'
+      );
+    }
 
     const role = normalizeRole(user.role, user.email);
     const tier = normalizeTier(user.tier);
+    const disabledServices = sanitizeDisabledServices(user.disabled_services);
     const token = await createSession(user.id);
     try {
       await pruneExpiredSessions();
@@ -71,6 +81,7 @@ export async function POST(req: Request) {
         tier,
         isAdmin: isAdminRole(role),
         isDefaultLocal: false,
+        disabledServices,
       },
     });
     res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());

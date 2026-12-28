@@ -22,6 +22,7 @@ import {
 } from '@/lib/ai/noteMetrics';
 import { computeNoteRevision, displayNoteTitle, noteContentStats, stripMarkdownToText } from '@/lib/noteContent';
 import { moveNoteToTrash } from '@/lib/noteTrash';
+import { isServiceDisabled, serviceLabel, type ServiceKey } from '@/lib/services';
 import { fetchWebPage, searchWeb, WebSearchError } from '@/lib/ai/webSearch';
 import { getWebSearchConfig } from '@/lib/webSearchConfig';
 import { NOTE_TYPES, noteTypeSchema } from '@/lib/validation';
@@ -50,6 +51,14 @@ export const WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /** Tools that reach out to the public web; only offered when web search is configured. */
 export const WEB_TOOL_NAMES: ReadonlySet<string> = new Set(['web_search', 'fetch_web_page']);
+
+/** Tools that depend on a per-user service that an admin can revoke. */
+export const SERVICE_GATED_TOOL_NAMES: Readonly<Record<string, ServiceKey>> = {
+  web_search: 'web_search',
+  fetch_web_page: 'web_search',
+  list_flashcards: 'study',
+  add_flashcards: 'study',
+};
 
 function ok(payload: unknown, uiAction?: AgentToolExecution['uiAction']): AgentToolExecution {
   return { output: JSON.stringify(payload), error: false, ...(uiAction ? { uiAction } : {}) };
@@ -1863,6 +1872,15 @@ export async function executeAgentTool(
   ctx: AgentToolContext
 ): Promise<AgentToolExecution> {
   try {
+    // Hard per-user service gate: applies even when a model hallucinates a tool
+    // that was not offered or when a stored approval is replayed.
+    const requiredService = SERVICE_GATED_TOOL_NAMES[name];
+    if (requiredService && isServiceDisabled(ctx.user, requiredService)) {
+      return fail(
+        `${serviceLabel(requiredService)} has been disabled for your account. Contact your workspace administrator.`,
+        { error_code: 'service_disabled', service: requiredService }
+      );
+    }
     switch (name) {
       case 'get_current_datetime': {
         const now = new Date();

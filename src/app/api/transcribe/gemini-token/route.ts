@@ -10,6 +10,7 @@ import {
   isGeminiAuthFailoverError,
 } from '@/lib/geminiLive';
 import { orderItemsWithAvoidHint } from '@/lib/geminiReconnect';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -91,7 +92,7 @@ async function mintEphemeralToken(
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    await requireUser();
+    await requireServiceUser('transcription');
     await enforceRateLimitAsync(req, 'transcribe:gemini-token', { max: 30, windowMs: 5 * 60_000 });
 
     const cfg = await getTranscriptionConfig();

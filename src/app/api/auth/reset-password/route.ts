@@ -13,6 +13,7 @@ import { assertSameOrigin, apiError, HttpError, readJson } from '@/lib/api';
 import { resetPasswordSchema } from '@/lib/validation';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { normalizeTier } from '@/lib/tiers';
+import { sanitizeDisabledServices } from '@/lib/services';
 import { hashResetToken, isPlausibleResetToken, isResetTokenExpired } from '@/lib/passwordReset';
 
 export const dynamic = 'force-dynamic';
@@ -88,14 +89,19 @@ export async function POST(req: Request) {
         name: string;
         role: string;
         tier: string;
+        disabled_at: Date | null;
+        disabled_services: unknown;
       }>(
         `UPDATE users SET password_hash = $1 WHERE id = $2
-         RETURNING id, email, name, role, tier`,
+         RETURNING id, email, name, role, tier, disabled_at, disabled_services`,
         [passwordHash, current.user_id]
       );
       const u = updated.rows[0];
       if (!u) {
         throw new HttpError(400, INVALID_LINK);
+      }
+      if (u.disabled_at) {
+        throw new HttpError(403, 'This account has been disabled. Contact your workspace administrator.');
       }
 
       await client.query(
@@ -129,6 +135,7 @@ export async function POST(req: Request) {
         tier,
         isAdmin: isAdminRole(role),
         isDefaultLocal: false,
+        disabledServices: sanitizeDisabledServices(user.disabled_services),
       },
     });
     res.cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions());

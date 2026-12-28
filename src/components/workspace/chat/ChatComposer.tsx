@@ -47,6 +47,8 @@ export interface ChatDictationControls {
   recording: boolean;
   status: 'idle' | 'connecting' | 'listening' | 'stopping' | 'error';
   supported: boolean;
+  /** Shown in the mic tooltip when voice input is blocked by the account's service access. */
+  disabledReason?: string;
   /** Rolling mic loudness history (0-100) for the live waveform. */
   audioLevels: number[];
   toggle: () => void;
@@ -558,7 +560,9 @@ export function ChatComposer({
               ) : (
                 <Tooltip
                   label={
-                    dictation.supported
+                    dictation.disabledReason
+                      ? dictation.disabledReason
+                      : dictation.supported
                       ? 'Voice input'
                       : 'Voice input unavailable — ask an admin to configure Gemini Live in the Admin Console'
                   }
@@ -567,7 +571,7 @@ export function ChatComposer({
                   <button
                     type="button"
                     onClick={dictation.toggle}
-                    disabled={loading || !dictation.supported}
+                    disabled={loading || !dictation.supported || Boolean(dictation.disabledReason)}
                     aria-label="Dictate message"
                     aria-pressed={false}
                     className="relative shrink-0 h-6 w-6 flex items-center justify-center r-control transition-colors text-ink-500 dark:text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-40 disabled:cursor-not-allowed"

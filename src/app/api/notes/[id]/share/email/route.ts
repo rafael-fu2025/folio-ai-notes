@@ -9,6 +9,7 @@ import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
 import { EmailError, isPlausibleEmail, sendEmail } from '@/lib/email/transport';
 import { markdownExcerpt, shareNoteEmail } from '@/lib/email/templates';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,7 +19,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(req: Request, context: { params: { id: string } }) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('sharing');
     assertSameOrigin(req);
     const noteId = parseUuidParam(context.params.id, 'id');
     await enforceRateLimitKeyAsync(`share-email:user:${user.id}`, {

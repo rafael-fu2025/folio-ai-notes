@@ -117,6 +117,7 @@ export async function POST(req: Request) {
         tier,
         isAdmin: isAdminRole(role),
         isDefaultLocal: false,
+        disabledServices: [],
       },
     });
     res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());

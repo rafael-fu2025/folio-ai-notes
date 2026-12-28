@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { apiError, ValidationError } from '@/lib/api';
 import { getFaviconForUrl } from '@/lib/favicon';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -20,7 +21,7 @@ const NOT_FOUND_HEADERS = {
  */
 export async function GET(req: Request) {
   try {
-    await requireUser();
+    await requireServiceUser('web_search');
     const raw = new URL(req.url).searchParams.get('url') || '';
     if (!raw || raw.length > 2048) throw new ValidationError('A url parameter is required.');
     let pageUrl: URL;

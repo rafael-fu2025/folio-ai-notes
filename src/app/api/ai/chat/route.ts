@@ -50,6 +50,8 @@ import {
   buildChatAttachmentContext,
 } from '@/lib/ai/chatAttachmentContext';
 import type { ChatAttachmentMeta } from '@/lib/chatAttachments';
+import { requireServiceUser } from '@/lib/serviceGuards';
+import { isServiceDisabled } from '@/lib/services';
 
 export const dynamic = 'force-dynamic';
 
@@ -213,7 +215,7 @@ export async function DELETE(req: Request) {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-chat', CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
 
@@ -427,9 +429,15 @@ export async function POST(req: Request) {
       // Console or SERPER_API_KEY). Otherwise the model never sees them.
       const webSearchCfg = await getWebSearchConfig().catch(() => ({ serperApiKey: '', serperApiKeys: [] as string[] }));
       const webToolsEnabled =
-        Boolean(webSearchCfg.serperApiKey) || (webSearchCfg.serperApiKeys?.length ?? 0) > 0;
+        (Boolean(webSearchCfg.serperApiKey) || (webSearchCfg.serperApiKeys?.length ?? 0) > 0) &&
+        !isServiceDisabled(user, 'web_search');
+      // Hide tools the user's account cannot use (service revoked) or the
+      // client explicitly disabled.
+      const serviceHiddenTools: string[] = [];
+      if (isServiceDisabled(user, 'web_search')) serviceHiddenTools.push('web_search', 'fetch_web_page');
+      if (isServiceDisabled(user, 'study')) serviceHiddenTools.push('list_flashcards', 'add_flashcards');
       const tools = getActiveToolDefinitions({
-        disabled: body.disabledTools,
+        disabled: [...(body.disabledTools || []), ...serviceHiddenTools],
         webTools: webToolsEnabled,
       });
       // Web results become numbered citation sources appended after note sources,

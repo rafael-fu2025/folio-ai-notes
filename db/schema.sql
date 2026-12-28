@@ -29,7 +29,13 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role          TEXT NOT NULL DEFAULT 'member',
   tier          TEXT NOT NULL DEFAULT 'personal',
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Account lifecycle and per-service access revocation (migration 23)
+  disabled_at       TIMESTAMPTZ,
+  disabled_by       UUID REFERENCES users(id) ON DELETE SET NULL,
+  disabled_reason   TEXT NOT NULL DEFAULT '',
+  disabled_services TEXT[] NOT NULL DEFAULT '{}',
+  last_login_at     TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS user_sessions (

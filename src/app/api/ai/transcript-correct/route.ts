@@ -14,6 +14,7 @@ import {
   parseTranscriptCorrections,
   TRANSCRIPT_CORRECTION_MAX_TOKENS,
 } from '@/lib/ai/transcriptCorrections';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,7 +37,7 @@ interface TranscriptRow {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-transcript-correct', { max: 30, windowMs: 60_000 });
 
     const body = await readJson(req, aiTranscriptCorrectSchema, 16 * 1024);

@@ -8,6 +8,7 @@ import {
 import { createChatAttachmentRecord } from '@/lib/chatAttachmentStore';
 import { classifyFile, guessMimeType } from '@/lib/chatAttachments';
 import { sanitizeFilename } from '@/lib/attachments';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -18,7 +19,7 @@ export const runtime = 'nodejs';
  */
 export async function POST(req: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('ai');
     assertSameOrigin(req);
 
     let formData: FormData;

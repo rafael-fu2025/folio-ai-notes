@@ -15,6 +15,7 @@ import { assertNoteCapacity } from '@/lib/tierGuards';
 import { clipCreateSchema } from '@/lib/validation';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { extractReadablePage } from '@/lib/readablePage';
+import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,7 +35,7 @@ function extractClippedPage(
 
 export async function POST(req: Request) {
   try {
-    const user = await requireUser();
+    const user = await requireServiceUser('imports');
     assertSameOrigin(req);
     await enforceRateLimitAsync(req, 'clip', { max: 20, windowMs: 60_000 });
 

@@ -33,7 +33,7 @@ export async function POST(req: Request) {
       await ensureDatabaseReady();
       const pool = getPool();
       const found = await pool.query<{ id: string; email: string; name: string }>(
-        `SELECT id, email, name FROM users WHERE lower(email) = $1 LIMIT 1`,
+        `SELECT id, email, name FROM users WHERE lower(email) = $1 AND disabled_at IS NULL LIMIT 1`,
         [email]
       );
       const user = found.rows[0];

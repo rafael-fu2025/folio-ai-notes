@@ -3,6 +3,7 @@ import { cookies, headers } from 'next/headers';
 import { DEFAULT_USER_ID, ensureDatabaseReady, getPool } from './db';
 import { AuthUser, UserRole } from './types';
 import { normalizeTier } from './tiers';
+import { sanitizeDisabledServices } from './services';
 import { AuthError } from './api';
 
 export const SESSION_COOKIE = 'folio_session';
@@ -65,7 +66,25 @@ export async function createSession(userId: string): Promise<string> {
     `INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
     [userId, tokenHash, expiresAt.toISOString()]
   );
+  try {
+    await pool.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [userId]);
+  } catch (err) {
+    console.warn(
+      '[auth] Failed to update last_login_at:',
+      err instanceof Error ? err.message : err
+    );
+  }
   return token;
+}
+
+/** Delete every active session for a user (e.g. after disable or admin sign-out). */
+export async function revokeUserSessions(userId: string): Promise<number> {
+  await ensureDatabaseReady();
+  const res = await getPool().query(
+    `DELETE FROM user_sessions WHERE user_id = $1`,
+    [userId]
+  );
+  return res.rowCount ?? 0;
 }
 
 export async function deleteSessionByToken(token: string): Promise<void> {
@@ -158,6 +177,7 @@ export function getLocalOwnerUser(): AuthUser {
     tier: 'team',
     isAdmin: true,
     isDefaultLocal: true,
+    disabledServices: [],
   };
 }
 
@@ -180,11 +200,18 @@ export async function getSessionUser(): Promise<AuthUser | null> {
   await ensureDatabaseReady();
   const pool = getPool();
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-  const res = await pool.query<{ id: string; email: string; name: string; role: string; tier: string }>(
-    `SELECT u.id, u.email, u.name, u.role, u.tier
+  const res = await pool.query<{
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    tier: string;
+    disabled_services: unknown;
+  }>(
+    `SELECT u.id, u.email, u.name, u.role, u.tier, u.disabled_services
      FROM user_sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = $1 AND s.expires_at > now()
+     WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL
      LIMIT 1`,
     [tokenHash]
   );
@@ -199,6 +226,7 @@ export async function getSessionUser(): Promise<AuthUser | null> {
     tier: normalizeTier(row.tier),
     isAdmin: isAdminRole(role),
     isDefaultLocal: false,
+    disabledServices: sanitizeDisabledServices(row.disabled_services),
   };
 }
 
