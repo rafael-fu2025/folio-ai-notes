@@ -314,6 +314,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   const speechOffsetRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   const noteEpochRef = useRef(0);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -1098,6 +1099,33 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     const el = tutorScrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [tutorMessages, tutorBusy, tab]);
+
+  // Auto-scroll the transcript so the currently spoken sentence stays visible.
+  useEffect(() => {
+    if (!speaking || paused) return;
+    const container = transcriptRef.current;
+    if (!container) return;
+    const active = container.querySelector<HTMLElement>(
+      `[data-study-segment="${activeSegment}"]`
+    );
+    if (!active) return;
+    const cRect = container.getBoundingClientRect();
+    const aRect = active.getBoundingClientRect();
+    const pad = 10;
+    if (aRect.top < cRect.top + pad || aRect.bottom > cRect.bottom - pad) {
+      const reduce =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const delta =
+        aRect.top < cRect.top + pad
+          ? aRect.top - cRect.top - pad
+          : aRect.bottom - cRect.bottom + pad;
+      container.scrollTo({
+        top: container.scrollTop + delta,
+        behavior: reduce ? 'auto' : 'smooth',
+      });
+    }
+  }, [activeSegment, speaking, paused]);
 
   useEffect(() => {
     resizeTutorInput(tutorInputRef.current);
@@ -2553,25 +2581,21 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   A conversational recap you can listen to hands-free, with transcript and speed controls.
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={generatingAudio || !selectedNote}
-                onClick={handleGenerateAudio}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 text-[11px] font-medium text-paper-50 transition-colors hover:bg-ink-800 disabled:opacity-50 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white"
-              >
-                {generatingAudio ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {generatingAudio
-                    ? 'Generating...'
-                    : audioScript
-                    ? 'Regenerate overview'
-                    : 'Generate overview'}
-                </span>
-              </button>
+              {audioScript && (
+                <button
+                  type="button"
+                  disabled={generatingAudio || !selectedNote}
+                  onClick={handleGenerateAudio}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3.5 text-[11px] font-medium text-ink-700 transition-colors hover:bg-paper-100 disabled:opacity-50 dark:border-ink-700 dark:bg-ink-950 dark:text-paper-200 dark:hover:bg-ink-800"
+                >
+                  {generatingAudio ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{generatingAudio ? 'Generating...' : 'Regenerate overview'}</span>
+                </button>
+              )}
             </div>
 
             {audioError && (
@@ -2761,11 +2785,15 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   ))}
                 </div>
 
-                <div className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-paper-200 bg-paper-50 p-2.5 dark:border-ink-800 dark:bg-ink-950">
+                <div
+                  ref={transcriptRef}
+                  className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-paper-200 bg-paper-50 p-2.5 dark:border-ink-800 dark:bg-ink-950"
+                >
                   {audioSegments.map((segment, i) => (
                     <button
                       key={i}
                       type="button"
+                      data-study-segment={i}
                       onClick={() => jumpToSegment(i)}
                       aria-current={i === activeSegment ? 'true' : undefined}
                       className={`block w-full rounded-lg px-2.5 py-2 text-left text-[13px] leading-relaxed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 ${
