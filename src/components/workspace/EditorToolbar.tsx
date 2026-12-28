@@ -168,7 +168,7 @@ export function EditorToolbar({
 
         <span className="mx-1.5 h-4 w-px bg-paper-200 dark:bg-ink-800" aria-hidden="true" />
 
-        <Tooltip label="Heading 2" shortcut="##">
+        <Tooltip label="Heading 2">
           <button
             type="button"
             disabled={disabled}

@@ -8,8 +8,10 @@ import {
   ChevronRight,
   Clock,
   FilePlus2,
+  FolderInput,
   Loader2,
   MapPin,
+  MoreHorizontal,
   Pencil,
   Plus,
   Trash2,
@@ -20,6 +22,7 @@ import {
 import { CalendarEvent, Note } from '@/lib/types';
 import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { ContextMenu, ContextMenuItem, ContextMenuState } from '@/components/ui/ContextMenu';
 
 function toTimeInputValue(ms: number): string {
   const d = new Date(ms);
@@ -59,6 +62,11 @@ interface CalendarViewProps {
   onImportIcs: (icsText: string) => Promise<{ ok: boolean; count: number; error?: string }>;
   onDeleteEvent: (id: string) => Promise<void>;
   onToast: (msg: string) => void;
+  /**
+   * "Move to" destinations for the note linked to an event (right-click menu).
+   * Return null when the note cannot be moved.
+   */
+  linkedNoteMenu?: (noteId: string) => ContextMenuItem[] | null;
 }
 
 function toIsoDate(d: Date): string {
@@ -81,6 +89,7 @@ export function CalendarView({
   onImportIcs,
   onDeleteEvent,
   onToast,
+  linkedNoteMenu,
 }: CalendarViewProps) {
   // Tick every minute so the "today" highlight rolls over at midnight.
   const [now, setNow] = useState(() => new Date());
@@ -321,13 +330,73 @@ export function CalendarView({
     }
   };
 
-  const handleDeleteEvent = async (ev: CalendarEvent) => {
-    if (!window.confirm('Delete this event?')) return;
+  // Confirmation for deleting an event from the list / context menu goes
+  // through the shared ConfirmDialog (never the browser's native confirm).
+  const [pendingDeleteEvent, setPendingDeleteEvent] = useState<CalendarEvent | null>(null);
+
+  const requestDeleteEvent = (ev: CalendarEvent) => setPendingDeleteEvent(ev);
+
+  const confirmDeleteEvent = async () => {
+    const ev = pendingDeleteEvent;
+    if (!ev) return;
+    setPendingDeleteEvent(null);
     try {
       await onDeleteEvent(ev.id);
     } catch {
       onToast('Could not delete event.');
     }
+  };
+
+  // Right-click / 3-dot menu for a scheduled event.
+  const [eventMenu, setEventMenu] = useState<ContextMenuState | null>(null);
+
+  const eventMenuItems = (ev: CalendarEvent): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [
+      {
+        id: 'ev-details',
+        label: 'Event Details',
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onClick: () => openEventDetail(ev),
+      },
+    ];
+    const moveTargets = ev.linkedNoteId ? linkedNoteMenu?.(ev.linkedNoteId) ?? null : null;
+    if (ev.linkedNoteId) {
+      items.push({
+        id: 'ev-open-note',
+        label: 'Open Linked Note',
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        onClick: () => onOpenNote(ev.linkedNoteId!),
+      });
+      if (moveTargets) {
+        items.push({
+          id: 'ev-move-note',
+          label: 'Move Linked Note',
+          icon: <FolderInput className="w-3.5 h-3.5" />,
+          submenu: moveTargets,
+        });
+      }
+    } else {
+      items.push({
+        id: 'ev-start-note',
+        label: 'Start Meeting Note',
+        icon: <FilePlus2 className="w-3.5 h-3.5" />,
+        onClick: () => void onStartMeetingNote(ev),
+      });
+    }
+    items.push({
+      id: 'ev-delete',
+      label: 'Delete Event',
+      icon: <Trash2 className="w-3.5 h-3.5" />,
+      danger: true,
+      dividerBefore: true,
+      onClick: () => requestDeleteEvent(ev),
+    });
+    return items;
+  };
+
+  const openEventMenu = (e: React.MouseEvent, ev: CalendarEvent) => {
+    e.preventDefault();
+    setEventMenu({ x: e.clientX, y: e.clientY, items: eventMenuItems(ev) });
   };
 
   return (
@@ -587,6 +656,7 @@ export function CalendarView({
                 selectedEvents.map((ev) => (
                   <div
                     key={ev.id}
+                    onContextMenu={(e) => openEventMenu(e, ev)}
                     className="p-2.5 r-control border border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 space-y-1.5"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -601,6 +671,17 @@ export function CalendarView({
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
+                          aria-label={`Actions for event ${ev.title}`}
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setEventMenu({ x: r.right - 8, y: r.bottom + 4, items: eventMenuItems(ev) });
+                          }}
+                          className="text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 p-0.5"
+                        >
+                          <MoreHorizontal className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEventDetail(ev)}
                           className="text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 p-0.5"
                           aria-label={`Open event ${ev.title}`}
@@ -610,7 +691,7 @@ export function CalendarView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDeleteEvent(ev)}
+                          onClick={() => requestDeleteEvent(ev)}
                           className="text-ink-400 hover:text-red-600 dark:hover:text-red-400 p-0.5"
                           aria-label={`Delete event ${ev.title}`}
                         >
@@ -940,6 +1021,22 @@ export function CalendarView({
         onConfirm={handleConfirmDeleteDetail}
         onCancel={() => setDetailDeleteConfirm(false)}
       />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteEvent)}
+        title="Delete this event?"
+        description={
+          pendingDeleteEvent
+            ? `"${pendingDeleteEvent.title}" will be removed from your calendar.`
+            : 'This event will be removed from your calendar.'
+        }
+        confirmLabel="Delete"
+        danger
+        onConfirm={confirmDeleteEvent}
+        onCancel={() => setPendingDeleteEvent(null)}
+      />
+
+      <ContextMenu menu={eventMenu} onClose={() => setEventMenu(null)} />
     </div>
   );
 }

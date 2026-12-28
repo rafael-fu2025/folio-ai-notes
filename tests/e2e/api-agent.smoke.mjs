@@ -265,15 +265,30 @@ async function main() {
     check('disabledTools chat -> 200', disabled.status === 200, `got ${disabled.status}`);
     check('no tool calls when disabled', Array.isArray(disabled.data?.toolCalls) && disabled.data.toolCalls.length === 0, JSON.stringify(disabled.data?.toolCalls));
 
-    console.log('\n== Agentic metadata persists to workspace history ==');
+    console.log('\n== Agentic metadata persists to the workspace chat thread ==');
     const ws = await api('/api/workspace');
     check('workspace -> 200', ws.status === 200, `got ${ws.status}`);
-    const assistantMsgs = (ws.data?.aiMessages || []).filter((m) => m.role === 'assistant');
-    const withTools = assistantMsgs.find((m) => Array.isArray(m.toolCalls) && m.toolCalls.length > 0);
+    // Chat is split into threads now: the workspace payload lists threads, and
+    // each thread's messages are fetched on demand.
+    check(
+      'workspace lists chat threads and no inline messages',
+      Array.isArray(ws.data?.aiThreads) && ws.data.aiThreads.some((t) => t.kind === 'workspace') && ws.data.aiMessages === undefined,
+      JSON.stringify(ws.data?.aiThreads)
+    );
+    const workspaceThread = (ws.data?.aiThreads || []).find((t) => t.kind === 'workspace');
+    // Requests without a threadId (as in this smoke) must land in the workspace chat.
+    const thread = workspaceThread ? await api(`/api/ai/chat/threads/${workspaceThread.id}`) : { status: 0, data: null };
+    check('thread messages -> 200', thread.status === 200, `got ${thread.status}`);
+    const assistantMsgs = (thread.data?.messages || []).filter((m) => m.role === 'assistant');
+    // Pick the message that owns this smoke's search_notes call (other smokes
+    // may have written different tool calls into the same workspace chat).
+    const withTools = assistantMsgs.find(
+      (m) => Array.isArray(m.toolCalls) && m.toolCalls.some((c) => c.name === 'search_notes')
+    );
     check('persisted assistant message includes toolCalls', Boolean(withTools), JSON.stringify(assistantMsgs.slice(-2)));
     check(
       'persisted toolCall has name + complete status',
-      withTools?.toolCalls?.[0]?.name === 'search_notes' && withTools?.toolCalls?.[0]?.status === 'complete',
+      withTools?.toolCalls?.some((c) => c.name === 'search_notes' && c.status === 'complete'),
       JSON.stringify(withTools?.toolCalls)
     );
 

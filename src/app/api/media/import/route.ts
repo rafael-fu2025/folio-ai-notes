@@ -11,7 +11,7 @@ import {
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { withTransaction } from '@/lib/db';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import {
   safeFetchBuffer,
@@ -208,7 +208,7 @@ export async function POST(req: Request) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    enforceRateLimit(req, 'media-import', { max: 20, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'media-import', { max: 20, windowMs: 60_000 });
 
     const contentType = (req.headers.get('content-type') || '').toLowerCase();
 

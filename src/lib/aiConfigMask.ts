@@ -1,6 +1,7 @@
 import { AiConfig, AiProviderProfile } from './types';
 import { isValidModelLogoDataUrl } from './modelLogo';
 import { sanitizeModelOptions } from './modelOptions';
+import { sanitizeLogoLibrary } from './logoLibrary';
 
 export function maskKeyHint(key: string | null | undefined): string | null {
   const trimmed = (key || '').trim();
@@ -22,9 +23,12 @@ export interface AiConfigMergeInput extends Partial<AiConfig> {
  * - includeEndpointUrl: true for the admin console (needs to edit the URL),
  *   false for the regular workspace payload.
  */
-export function maskAiConfig(config: AiConfig, opts: { includeEndpointUrl?: boolean } = {}): AiConfig {
+export function maskAiConfig(
+  config: AiConfig,
+  opts: { includeEndpointUrl?: boolean; includeLogoLibrary?: boolean } = {}
+): AiConfig {
   const apiKeys = config.apiKeys || [];
-  return {
+  const masked: AiConfig = {
     provider: config.provider,
     endpointUrl: opts.includeEndpointUrl ? config.endpointUrl : '',
     model: config.model,
@@ -42,6 +46,10 @@ export function maskAiConfig(config: AiConfig, opts: { includeEndpointUrl?: bool
     apiKeyHint: maskKeyHint(config.apiKey),
     backupKeyCount: apiKeys.length,
   };
+  if (opts.includeLogoLibrary) {
+    masked.logoLibrary = sanitizeLogoLibrary(config.logoLibrary);
+  }
+  return masked;
 }
 
 export function maskAiProviderProfile(

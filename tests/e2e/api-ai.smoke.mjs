@@ -54,6 +54,8 @@ function startMockAi() {
           return;
         }
         if (req.method === 'POST' && url.startsWith('/v1/chat/completions')) {
+          // Record the model each request asked for (used to verify model overrides).
+          server.lastModel = typeof body.model === 'string' ? body.model : '';
           const msgs = Array.isArray(body.messages) ? body.messages : [];
           const sys = msgs.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n');
           const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
@@ -211,6 +213,40 @@ async function main() {
     // Enhance
     const enhance = await api('/api/ai/enhance', { method: 'POST', json: { noteId } });
     check('enhance -> 200 blocks', enhance.status === 200 && Array.isArray(enhance.data?.blocks) && enhance.data.blocks.some((b) => b.kind === 'ai'), JSON.stringify(enhance.data).slice(0, 200));
+
+    // Model override from the chat selector: note-screen routes use the requested model.
+    console.log('\n== Note-screen AI routes honor the model chosen in chat ==');
+    const twoModels = await api('/api/admin/ai', {
+      method: 'PUT',
+      json: {
+        provider: 'local',
+        endpointUrl: `${mock.baseUrl}/v1/chat/completions`,
+        model: 'mock-model',
+        models: [
+          { id: 'mock-model', displayName: 'Mock Friendly Model', logo: '' },
+          { id: 'mock-alt', displayName: 'Mock Alt Model', logo: '' },
+        ],
+      },
+    });
+    check('configure two models -> 200', twoModels.status === 200, `got ${twoModels.status}`);
+    await api('/api/ai/enhance', { method: 'POST', json: { noteId } });
+    check('enhance without model uses the default model', mock.server.lastModel === 'mock-model', `got ${mock.server.lastModel}`);
+    const enhanceAlt = await api('/api/ai/enhance', { method: 'POST', json: { noteId, model: 'mock-alt' } });
+    check('enhance with model=mock-alt -> 200', enhanceAlt.status === 200, `got ${enhanceAlt.status}`);
+    check('enhance used the requested model', mock.server.lastModel === 'mock-alt', `got ${mock.server.lastModel}`);
+    const briefAlt = await api('/api/ai/brief', { method: 'POST', json: { noteId, layout: 'checkin', model: 'mock-alt' } });
+    check('brief used the requested model', briefAlt.status === 200 && mock.server.lastModel === 'mock-alt', `got ${mock.server.lastModel}`);
+    const transformAlt = await api('/api/ai/transform', { method: 'POST', json: { noteId, mode: 'tighten', selectedText: 'Some text', model: 'mock-alt' } });
+    check('transform used the requested model', transformAlt.status === 200 && mock.server.lastModel === 'mock-alt', `got ${mock.server.lastModel}`);
+    const metaAlt = await api('/api/ai/note-meta', { method: 'POST', json: { noteId, content: 'Some note content about Alpha', model: 'mock-alt' } });
+    check('note-meta used the requested model', metaAlt.status === 200 && mock.server.lastModel === 'mock-alt', `got ${mock.server.lastModel}`);
+    const unknownModel = await api('/api/ai/enhance', { method: 'POST', json: { noteId, model: 'not-a-configured-model' } });
+    check('an unknown model falls back to the default (no error)', unknownModel.status === 200 && mock.server.lastModel === 'mock-model', `${unknownModel.status} ${mock.server.lastModel}`);
+    // Restore the single-model config for the rest of the smoke.
+    await api('/api/admin/ai', {
+      method: 'PUT',
+      json: { provider: 'local', endpointUrl: `${mock.baseUrl}/v1/chat/completions`, model: 'mock-model', modelDisplayName: 'Mock Friendly Model', models: [] },
+    });
 
     // Transform
     const transform = await api('/api/ai/transform', { method: 'POST', json: { noteId, mode: 'tighten', selectedText: 'Folio supports AI chat and summaries.' } });

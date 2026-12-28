@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Database, Loader2, Lock, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -14,6 +15,8 @@ interface Props {
 }
 
 export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }: Props) {
+  // Subscribe only to the slices this modal renders (shallow-compared) so
+  // unrelated workspace updates do not re-render an open settings dialog.
   const {
     recipes,
     addRecipe,
@@ -22,7 +25,17 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
     user,
     dbConnected,
     dbError,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(
+    useShallow((s) => ({
+      recipes: s.recipes,
+      addRecipe: s.addRecipe,
+      deleteRecipe: s.deleteRecipe,
+      clearWorkspace: s.clearWorkspace,
+      user: s.user,
+      dbConnected: s.dbConnected,
+      dbError: s.dbError,
+    }))
+  );
 
   const [tab, setTab] = useState<'recipes' | 'mcp' | 'privacy'>(initialTab);
   const [recipeName, setRecipeName] = useState('');

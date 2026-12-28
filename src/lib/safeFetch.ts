@@ -1,5 +1,7 @@
 import dns from 'node:dns/promises';
+import type { LookupOptions } from 'node:dns';
 import net from 'node:net';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 export class UnsafeUrlError extends Error {
   constructor(message: string) {
@@ -118,7 +120,23 @@ export interface ValidateUrlOptions {
   lookup?: LookupFn;
 }
 
-export async function validateOutboundUrl(rawUrl: string, opts: ValidateUrlOptions = {}): Promise<URL> {
+export interface ValidatedTarget {
+  url: URL;
+  /** The hostname exactly as it must be resolved for this connection. */
+  hostname: string;
+  /** Every address returned by the validated lookup (all must be allowed). */
+  addresses: LookupAddress[];
+}
+
+/**
+ * Resolve and validate a URL, returning the resolved addresses so the caller
+ * can pin the connection to the exact addresses that were validated. This
+ * closes the DNS-rebinding window between validation and connection.
+ */
+export async function resolveValidatedTarget(
+  rawUrl: string,
+  opts: ValidateUrlOptions = {}
+): Promise<ValidatedTarget> {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -160,7 +178,54 @@ export async function validateOutboundUrl(rawUrl: string, opts: ValidateUrlOptio
       throw new UnsafeUrlError('The destination address is not allowed.');
     }
   }
+  return { url, hostname, addresses };
+}
+
+export async function validateOutboundUrl(rawUrl: string, opts: ValidateUrlOptions = {}): Promise<URL> {
+  const { url } = await resolveValidatedTarget(rawUrl, opts);
   return url;
+}
+
+/**
+ * Build an undici Agent whose connector only ever connects to the addresses
+ * that were already validated for `hostname`. Any other hostname (for example
+ * one reached via a redirect that bypassed revalidation) is rejected.
+ */
+function createPinnedAgent(target: ValidatedTarget): Agent {
+  const allowed = target.addresses.slice();
+  return new Agent({
+    connect: {
+      lookup: (
+        hostname: string,
+        options: LookupOptions,
+        callback: (
+          err: NodeJS.ErrnoException | null,
+          address: string | Array<{ address: string; family: number }>,
+          family?: number
+        ) => void
+      ) => {
+        const normalized = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+        if (normalized !== target.hostname) {
+          const err = new Error(
+            'Hostname does not match the validated destination.'
+          ) as NodeJS.ErrnoException;
+          err.code = 'ENOTFOUND';
+          callback(err, '');
+          return;
+        }
+        const wantsAll = typeof options === 'object' && options !== null && options.all === true;
+        if (wantsAll) {
+          callback(
+            null,
+            allowed.map((a) => ({ address: a.address, family: a.family }))
+          );
+        } else {
+          const first = allowed[0];
+          callback(null, first.address, first.family);
+        }
+      },
+    },
+  });
 }
 
 /**
@@ -210,12 +275,16 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
  * Validate the destination and follow redirects manually (revalidating each hop).
+ * Every hop is pinned to the exact addresses that passed validation by using an
+ * undici Agent with a custom `lookup` that refuses any other hostname, closing
+ * the DNS-rebinding window between validation and connection.
  * Returns the raw Response; callers MUST invoke cleanup() when done with the body.
  */
 export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions = {}): Promise<SafeFetchResponse> {
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const maxRedirects = opts.maxRedirects ?? 5;
-  const fetchImpl = opts.fetchImpl || fetch;
+  const fetchImpl = opts.fetchImpl || (undiciFetch as unknown as typeof fetch);
+  const allowLocal = Boolean(opts.allowLocal);
 
   const controller = new AbortController();
   let timedOut = false;
@@ -230,27 +299,41 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
     if (external.aborted) controller.abort();
     else external.addEventListener('abort', onExternalAbort, { once: true });
   }
+  let activeAgent: Agent | null = null;
   const cleanup = () => {
     clearTimeout(timer);
     external?.removeEventListener('abort', onExternalAbort);
+    if (activeAgent) {
+      const agent = activeAgent;
+      activeAgent = null;
+      void agent.close().catch(() => {});
+    }
   };
 
   try {
-    let current = await validateOutboundUrl(rawUrl, {
-      allowLocal: opts.allowLocal,
+    let currentTarget = await resolveValidatedTarget(rawUrl, {
+      allowLocal,
       lookup: opts.lookup,
     });
     let method = opts.method || 'GET';
     let body = opts.body;
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      const response = await fetchImpl(current.toString(), {
+      // A fresh agent per hop pins the connection to the addresses validated for
+      // that hop. It is closed in cleanup() once the response body is finished.
+      const previousAgent = activeAgent;
+      activeAgent = createPinnedAgent(currentTarget);
+      const response = await fetchImpl(currentTarget.url.toString(), {
         method,
         headers: opts.headers,
         body: method === 'GET' || method === 'HEAD' ? undefined : body,
         redirect: 'manual',
         signal: controller.signal,
-      });
+        dispatcher: activeAgent,
+      } as RequestInit & { dispatcher?: Agent });
+      if (previousAgent) {
+        void previousAgent.close().catch(() => {});
+      }
 
       if (REDIRECT_STATUSES.has(response.status)) {
         const location = response.headers.get('location');
@@ -261,8 +344,8 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
         }
         if (!location) throw new UnsafeUrlError('Redirect response is missing a Location header.');
         if (hop === maxRedirects) throw new UnsafeUrlError('Too many redirects.');
-        current = await validateOutboundUrl(new URL(location, current).toString(), {
-          allowLocal: opts.allowLocal,
+        currentTarget = await resolveValidatedTarget(new URL(location, currentTarget.url).toString(), {
+          allowLocal,
           lookup: opts.lookup,
         });
         if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
@@ -272,7 +355,7 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
         continue;
       }
 
-      return { response, finalUrl: current.toString(), cleanup };
+      return { response, finalUrl: currentTarget.url.toString(), cleanup };
     }
     throw new UnsafeUrlError('Too many redirects.');
   } catch (err) {

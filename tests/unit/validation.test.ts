@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  aiChatSchema,
+  aiThreadCreateSchema,
   aiTranscriptCorrectSchema,
   loginSchema,
   notePatchSchema,
@@ -73,5 +75,32 @@ describe('validation schemas', () => {
     expect(aiTranscriptCorrectSchema.safeParse({ noteId: id }).success).toBe(true);
     expect(aiTranscriptCorrectSchema.safeParse({ noteId: 'not-a-uuid' }).success).toBe(false);
     expect(aiTranscriptCorrectSchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('AI chat request schemas', () => {
+  const id = '00000000-0000-0000-0000-000000000003';
+
+  it('accepts a thread id and the notebook scope alongside the existing scopes', () => {
+    expect(aiChatSchema.safeParse({ question: 'hi', threadId: id, scope: 'notebook' }).success).toBe(true);
+    for (const scope of ['note', 'meetings', 'all']) {
+      expect(aiChatSchema.safeParse({ question: 'hi', scope }).success).toBe(true);
+    }
+    // threadId is optional: older clients keep landing in the workspace chat.
+    expect(aiChatSchema.safeParse({ question: 'hi' }).success).toBe(true);
+  });
+
+  it('rejects a malformed thread id and an unknown scope', () => {
+    expect(aiChatSchema.safeParse({ question: 'hi', threadId: 'nope' }).success).toBe(false);
+    expect(aiChatSchema.safeParse({ question: 'hi', scope: 'galaxy' }).success).toBe(false);
+  });
+
+  it('requires a notebook id for a notebook thread, and none for the fixed kinds', () => {
+    expect(aiThreadCreateSchema.safeParse({ kind: 'notebook' }).success).toBe(false);
+    expect(aiThreadCreateSchema.safeParse({ kind: 'notebook', notebookId: id }).success).toBe(true);
+    expect(aiThreadCreateSchema.safeParse({ kind: 'workspace' }).success).toBe(true);
+    expect(aiThreadCreateSchema.safeParse({ kind: 'unfiled' }).success).toBe(true);
+    expect(aiThreadCreateSchema.safeParse({ kind: 'everything' }).success).toBe(false);
+    expect(aiThreadCreateSchema.safeParse({ kind: 'workspace', notebookId: 'bad' }).success).toBe(false);
   });
 });

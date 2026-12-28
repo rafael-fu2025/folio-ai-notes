@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, GripVertical, LayoutGrid, Loader2, Plus, Trash2, X } from 'lucide-react';
 import { Note, NoteType } from '@/lib/types';
+import { noteCardPreview } from '@/lib/noteContent';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 interface Props {
   notes: Note[];
@@ -41,6 +43,8 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
   const [addingBoard, setAddingBoard] = useState(false);
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [deletingBoard, setDeletingBoard] = useState(false);
+  /** Board awaiting confirmation in the custom dialog (never a native confirm). */
+  const [pendingDeleteBoard, setPendingDeleteBoard] = useState<string | null>(null);
   const [creatingCard, setCreatingCard] = useState(false);
   const [positionError, setPositionError] = useState<string | null>(null);
 
@@ -349,17 +353,13 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
   const handleDeleteBoard = async (name: string) => {
     if (deletingBoard) return;
     if (DEFAULT_BOARDS.includes(name)) return;
-    if (!window.confirm(`Delete board "${name}"?`)) return;
+    setPendingDeleteBoard(null);
     setDeletingBoard(true);
     setBoardsError(null);
     try {
       // Reassign notes on this board to Main Board so they don't re-create it.
       const notesOnBoard = boardNotesByBoard.get(name) ?? [];
       if (notesOnBoard.length > 0) {
-        const confirmed = window.confirm(
-          `"${name}" has ${notesOnBoard.length} card${notesOnBoard.length === 1 ? '' : 's'}. Move them to "Main Board" and delete the board?`
-        );
-        if (!confirmed) return;
         for (const n of notesOnBoard) {
           onUpdateNote(
             n.id,
@@ -430,7 +430,7 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
                     <button
                       type="button"
                       disabled={deletingBoard}
-                      onClick={() => void handleDeleteBoard(b)}
+                      onClick={() => setPendingDeleteBoard(b)}
                       aria-label={`Delete board ${b}`}
                       title={`Delete board ${b}`}
                       className={`px-1.5 py-1 r-control rounded-l-none border-l text-xs transition-colors disabled:opacity-50 ${
@@ -588,10 +588,15 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
 
           {boardNotes.map((note, idx) => {
             const pos = getCoords(note, idx);
-            const snippet = (note.content || '')
-              .replace(/[#*`>\[\]]/g, '')
-              .trim()
-              .slice(0, 110);
+            const snippet = noteCardPreview(
+              {
+                title: note.title,
+                content: note.content,
+                transcriptCount: note.transcript?.length ?? 0,
+                hasAudio: note.hasAudio,
+              },
+              110
+            );
             const isDragging = draggedId === note.id;
             return (
               <div
@@ -644,7 +649,7 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
                     {note.title || 'Untitled'}
                   </div>
                   <p className="text-[11px] text-ink-500 dark:text-ink-400 line-clamp-3 leading-relaxed">
-                    {snippet || 'Empty note — click the icon above to write.'}
+                    {snippet === 'Empty note' ? 'Empty note — click the icon above to write.' : snippet}
                   </p>
                   {note.tags && note.tags.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-1">
@@ -664,6 +669,25 @@ export function WhiteboardView({ notes, onOpenNote, onUpdateNote, onCreateNote }
           })}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteBoard)}
+        title={pendingDeleteBoard ? `Delete board "${pendingDeleteBoard}"?` : 'Delete board?'}
+        description={
+          pendingDeleteBoard
+            ? (() => {
+                const count = boardNotesByBoard.get(pendingDeleteBoard)?.length ?? 0;
+                return count > 0
+                  ? `"${pendingDeleteBoard}" has ${count} card${count === 1 ? '' : 's'}. ${count === 1 ? 'It' : 'They'} will be moved to "Main Board" and the board deleted — no notes are removed.`
+                  : `The empty board "${pendingDeleteBoard}" will be removed. No notes are affected.`;
+              })()
+            : 'This board will be removed.'
+        }
+        confirmLabel="Delete Board"
+        danger
+        onConfirm={() => (pendingDeleteBoard ? handleDeleteBoard(pendingDeleteBoard) : Promise.resolve())}
+        onCancel={() => setPendingDeleteBoard(null)}
+      />
     </div>
   );
 }

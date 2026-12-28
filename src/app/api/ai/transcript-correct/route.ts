@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, AuthError, readJson, ValidationError } from '@/lib/api';
 import { aiTranscriptCorrectSchema } from '@/lib/validation';
 import { getOwnedNote } from '@/lib/ownership';
 import { getPool } from '@/lib/db';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { TranscriptCorrection } from '@/lib/types';
 import {
   buildTranscriptCorrectionPrompt,
@@ -36,7 +37,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-transcript-correct', { max: 30, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-transcript-correct', { max: 30, windowMs: 60_000 });
 
     const body = await readJson(req, aiTranscriptCorrectSchema, 16 * 1024);
     const pool = getPool();
@@ -58,7 +59,7 @@ export async function POST(req: Request) {
       throw new ValidationError('This note has no transcript segments to correct.');
     }
 
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
     const prompt = buildTranscriptCorrectionPrompt({
       title: note.title || '',
       content: note.content_md || '',

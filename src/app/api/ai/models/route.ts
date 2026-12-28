@@ -3,10 +3,10 @@ import { NextResponse } from 'next/server';
 import { getCandidateApiKeys, isKeyFailoverError } from '@/lib/ai/provider';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { mergeAiConfigSecrets, AiConfigMergeInput } from '@/lib/aiConfigMask';
-import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { AI_CONFIG_MAX_REQUEST_BYTES, apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiConfigSchema } from '@/lib/validation';
 import { safeFetchBuffer, validateAiEndpoint, UnsafeUrlError } from '@/lib/safeFetch';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { z } from 'zod';
 
 const modelsBodySchema = z
@@ -88,9 +88,9 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const admin = await requireAdminUser();
-    enforceRateLimit(req, 'ai-models', { max: 30, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-models', { max: 30, windowMs: 60_000 });
 
-    const parsedBody = await readJson(req, modelsBodySchema, 100_000);
+    const parsedBody = await readJson(req, modelsBodySchema, AI_CONFIG_MAX_REQUEST_BYTES);
     const existing = await getAiConfigFromDb();
     const incoming = (parsedBody.aiConfig || parsedBody) as AiConfigMergeInput;
     const merged = mergeAiConfigSecrets(incoming, existing);

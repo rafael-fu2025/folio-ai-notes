@@ -90,6 +90,12 @@
   }
 }
 
+@keyframes folio-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .animate-backdrop-in {
   animation: folio-backdrop-in 150ms ease-out both;
 }
@@ -119,6 +125,11 @@
   animation: folio-click-ring 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+.animate-folio-spin {
+  animation: folio-spin 0.9s linear infinite;
+  transform-origin: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-backdrop-in,
   .animate-dialog-in,
@@ -126,7 +137,8 @@
   .animate-tooltip-in,
   .animate-toast-in,
   .animate-panel-in,
-  .animate-click-ring {
+  .animate-click-ring,
+  .animate-folio-spin {
     animation: none;
   }
 }
@@ -166,7 +178,7 @@
 .markdown-body ul { list-style: disc; }
 .markdown-body ol { list-style: decimal; }
 .markdown-body li { margin: 0.2rem 0; }
-.markdown-body li.task-list-item { list-style: none; margin-left: -1.2rem; }
+.markdown-body li.task-list-item { list-style: none; }
 .markdown-body li.task-list-item input[type='checkbox'] { margin-right: 0.45rem; accent-color: #2F5D50; vertical-align: middle; }
 .markdown-body blockquote { border-left: 2px solid #d6d3cc; padding-left: 0.75rem; font-style: italic; color: #6f6d66; margin: 0.6rem 0; }
 .dark .markdown-body blockquote { border-color: #3a3a38; color: #a8a5a0; }
@@ -180,3 +192,138 @@
 .markdown-body hr { border: 0; border-top: 1px solid #e4e1da; margin: 1rem 0; }
 .dark .markdown-body hr { border-color: #2a2a28; }
 .markdown-body a { text-decoration: underline; text-underline-offset: 2px; }
+.markdown-body img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #e4e1da; margin: 0.25rem 0; }
+.dark .markdown-body img { border-color: #2a2a28; }
+.markdown-body ul.contains-task-list { list-style: none; padding-left: 0.2rem; }
+.markdown-body li.task-list-item > p { margin: 0; }
+.markdown-body .wiki-link {
+  display: inline-block;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  background: rgba(47, 93, 80, 0.1);
+  color: #2f5d50;
+  font-weight: 500;
+}
+.dark .markdown-body .wiki-link {
+  background: rgba(110, 231, 183, 0.14);
+  color: #6ee7b7;
+}
+
+/* Formatted note editor (TipTap / ProseMirror) */
+.note-editor {
+  flex: 1 1 auto;
+  min-height: 100%;
+  padding-bottom: 3rem;
+  outline: none;
+  caret-color: #2f5d50;
+}
+.dark .note-editor {
+  caret-color: #6ee7b7;
+}
+.note-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: #9b9891;
+}
+.dark .note-editor p.is-editor-empty:first-child::before {
+  color: #7c7a74;
+}
+.note-editor img {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 24rem;
+  border-radius: 6px;
+  border: 1px solid #e4e1da;
+  vertical-align: middle;
+  margin: 0.25rem 0;
+}
+.dark .note-editor img {
+  border-color: #2a2a28;
+}
+.note-editor img.ProseMirror-selectednode {
+  outline: 2px solid #2f5d50;
+  outline-offset: 2px;
+}
+.note-editor ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0;
+  margin: 0.5rem 0;
+}
+.note-editor ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.25rem 0;
+}
+.note-editor ul[data-type='taskList'] li > label {
+  flex: 0 0 auto;
+  margin-top: 0.35rem;
+  user-select: none;
+}
+.note-editor ul[data-type='taskList'] li > label input[type='checkbox'] {
+  width: 0.95rem;
+  height: 0.95rem;
+  accent-color: #2f5d50;
+  cursor: pointer;
+}
+.note-editor ul[data-type='taskList'] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.note-editor ul[data-type='taskList'] li > div > p {
+  margin: 0;
+}
+.note-editor ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: #8b8880;
+  text-decoration: line-through;
+}
+.note-editor ul[data-type='taskList'] ul[data-type='taskList'] {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+.note-editor [data-wikilink] {
+  display: inline-block;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  background: rgba(47, 93, 80, 0.1);
+  color: #2f5d50;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dark .note-editor [data-wikilink] {
+  background: rgba(110, 231, 183, 0.14);
+  color: #6ee7b7;
+}
+.note-editor [data-wikilink]:hover {
+  background: rgba(47, 93, 80, 0.18);
+}
+.dark .note-editor [data-wikilink]:hover {
+  background: rgba(110, 231, 183, 0.24);
+}
+.note-editor [data-wikilink].ProseMirror-selectednode {
+  outline: 2px solid #2f5d50;
+  outline-offset: 1px;
+}
+.note-editor table {
+  table-layout: auto;
+}
+.note-editor th,
+.note-editor td {
+  min-width: 3rem;
+  vertical-align: top;
+}
+.note-editor .selectedCell {
+  background: rgba(47, 93, 80, 0.08);
+}
+.dark .note-editor .selectedCell {
+  background: rgba(110, 231, 183, 0.1);
+}
+.note-editor a {
+  color: #2f5d50;
+}
+.dark .note-editor a {
+  color: #6ee7b7;
+}

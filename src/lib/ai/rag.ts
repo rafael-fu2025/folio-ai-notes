@@ -237,12 +237,30 @@ function getMinSimilarity(): number {
   return Math.min(1, Math.max(0, raw));
 }
 
+/** Restrict retrieval to one notebook, or to notes that belong to no notebook. */
+export type NotebookFilter = { notebookId: string } | { unfiled: true };
+
+/**
+ * SQL fragment (and any trailing bind parameter) for a notebook filter. Both
+ * retrieval queries already join `notes n`, so this needs no schema support.
+ * `nextParam` is the 1-based position of the first bind parameter this adds.
+ */
+export function notebookFilterSql(
+  filter: NotebookFilter | undefined,
+  nextParam: number
+): { sql: string; params: unknown[] } {
+  if (!filter) return { sql: '', params: [] };
+  if ('unfiled' in filter) return { sql: 'AND n.notebook_id IS NULL', params: [] };
+  return { sql: `AND n.notebook_id = $${nextParam}`, params: [filter.notebookId] };
+}
+
 export async function retrieveRelevantChunks(
   userId: string,
   query: string,
   aiConfig: AiConfig,
   limit = 8,
-  meetingsOnly = false
+  meetingsOnly = false,
+  notebookFilter?: NotebookFilter
 ): Promise<RetrievedChunk[]> {
   await ensureDatabaseReady();
   const pool = getPool();
@@ -258,6 +276,8 @@ export async function retrieveRelevantChunks(
         const model = getEmbeddingModel(aiConfig);
         const dim = queryVec.length;
         const threshold = getMinSimilarity();
+        // Existing parameters occupy $1..$8; the notebook filter (if any) binds $9.
+        const scope = notebookFilterSql(notebookFilter, 9);
 
         const semanticRes = await pool.query<RetrievedRow>(
           `SELECT
@@ -282,9 +302,10 @@ export async function retrieveRelevantChunks(
              AND vector_dims(c.embedding) = $7
              AND (1 - (c.embedding <=> $2::vector)) >= $8
              AND ${meetingsFilter('$5')}
+             ${scope.sql}
            ORDER BY score DESC, n.updated_at DESC
            LIMIT $4`,
-          [userId, vecLiteral, cleanQuery, limit, meetingsOnly, model, dim, threshold]
+          [userId, vecLiteral, cleanQuery, limit, meetingsOnly, model, dim, threshold, ...scope.params]
         );
 
         if (semanticRes.rows.length > 0) {
@@ -302,6 +323,8 @@ export async function retrieveRelevantChunks(
 
   // 2) PostgreSQL full-text search + escaped ILIKE fallback (no embedding model required).
   const escaped = escapeLikePattern(cleanQuery);
+  // Existing parameters occupy $1..$5; the notebook filter (if any) binds $6.
+  const scope = notebookFilterSql(notebookFilter, 6);
   const ftsRes = await pool.query<RetrievedRow>(
     `SELECT
        c.note_id,
@@ -322,6 +345,7 @@ export async function retrieveRelevantChunks(
        AND n.is_archived = false
        AND n.is_private = false
        AND ${meetingsFilter('$4')}
+       ${scope.sql}
        AND (
          to_tsvector('english', c.content) @@ plainto_tsquery('english', $2)
          OR c.content ILIKE '%' || $5 || '%' ESCAPE '\\'
@@ -329,7 +353,7 @@ export async function retrieveRelevantChunks(
        )
      ORDER BY score DESC, n.updated_at DESC
      LIMIT $3`,
-    [userId, cleanQuery, limit, meetingsOnly, escaped]
+    [userId, cleanQuery, limit, meetingsOnly, escaped, ...scope.params]
   );
 
   if (ftsRes.rows.length > 0) {

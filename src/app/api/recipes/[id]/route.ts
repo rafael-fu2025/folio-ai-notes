@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, NotFoundError, parseUuidParam } from '@/lib/api';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function DELETE(
@@ -12,7 +12,7 @@ export async function DELETE(
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'recipes-delete', { max: 120, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'recipes-delete', { max: 120, windowMs: 60_000 });
 
     const recipeId = parseUuidParam(context.params?.id, 'recipe id');
     await ensureDatabaseReady();

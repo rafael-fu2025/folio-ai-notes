@@ -1,8 +1,19 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Clock, Loader2, X } from 'lucide-react';
-import { AgentToolCall } from '@/lib/types';
+import {
+  AlertTriangle,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FileText,
+  Loader2,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import { AgentToolCall, ApprovalPreview } from '@/lib/types';
 
 const WRITE_TOOL_NAMES = new Set([
   'create_note',
@@ -32,18 +43,198 @@ function summarizeArgs(args: Record<string, unknown> | undefined): string {
   return entries.length > 1 ? `${text} +${entries.length - 1}` : text;
 }
 
+/** Row summary: prefer the resolved target title over a raw noteId. */
+function summarizeCall(call: AgentToolCall): string {
+  const preview = call.approvalPreview;
+  if (preview?.displayTitle || preview?.title) {
+    return preview.displayTitle || preview.title;
+  }
+  return summarizeArgs(call.arguments);
+}
+
+function formatWhen(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  try {
+    return new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  } catch {
+    return '';
+  }
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  delete_note: 'Delete note',
+  update_note: 'Update note',
+  replace_note_content: 'Replace note content',
+  update_calendar_event: 'Update calendar event',
+  delete_calendar_event: 'Delete calendar event',
+};
+
+function ApprovalPreviewPanel({ preview }: { preview: ApprovalPreview }) {
+  const isNote = preview.kind === 'note';
+  const isEvent = preview.kind === 'calendar_event';
+  const nonEmpty = isNote && preview.isEmpty === false;
+  const missing = Boolean(preview.missing);
+  const actionLabel = ACTION_LABELS[preview.action] || preview.action;
+
+  return (
+    <div
+      className={`r-control border p-2 space-y-1.5 ${
+        missing
+          ? 'border-red-300/70 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20'
+          : nonEmpty
+          ? 'border-amber-300/70 dark:border-amber-900/60 bg-white dark:bg-ink-950'
+          : 'border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950'
+      }`}
+      data-testid="approval-preview"
+    >
+      <div className="flex items-start gap-1.5">
+        {isEvent ? (
+          <Calendar className="w-3.5 h-3.5 mt-0.5 shrink-0 text-ink-500" />
+        ) : (
+          <FileText className="w-3.5 h-3.5 mt-0.5 shrink-0 text-ink-500" />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="text-[10px] uppercase tracking-wide font-semibold text-ink-500">
+            {actionLabel}
+          </div>
+          <div className="text-xs font-semibold text-ink-900 dark:text-paper-50 break-words">
+            {preview.displayTitle || preview.title || 'Untitled'}
+          </div>
+          {preview.untitled && isNote && (
+            <div className="mt-0.5 inline-flex items-center gap-1 px-1 py-0.5 r-tag text-[9px] font-medium bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-200">
+              Untitled — title is missing
+            </div>
+          )}
+        </div>
+      </div>
+
+      {missing ? (
+        <p className="text-[10px] text-red-700 dark:text-red-300">
+          {preview.blockedReason || 'This target no longer exists.'}
+        </p>
+      ) : (
+        <>
+          {isNote && (
+            <div className="flex flex-wrap items-center gap-1">
+              {nonEmpty ? (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 r-tag text-[9px] font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 border border-amber-300/60 dark:border-amber-800">
+                  <AlertTriangle className="w-2.5 h-2.5" />
+                  Not empty · {preview.wordCount ?? 0} word{(preview.wordCount ?? 0) === 1 ? '' : 's'}
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-1.5 py-0.5 r-tag text-[9px] font-medium bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-200">
+                  Empty note
+                </span>
+              )}
+              {(preview.flags || []).map((flag) => (
+                <span
+                  key={flag}
+                  className="px-1.5 py-0.5 r-tag text-[9px] bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-200"
+                >
+                  {flag}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {preview.preview && (
+            <div className="r-tag bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 p-1.5 text-[10px] text-ink-600 dark:text-paper-200 whitespace-pre-wrap break-words max-h-24 overflow-auto">
+              {preview.preview}
+            </div>
+          )}
+
+          {preview.replacementPreview !== undefined && (
+            <div>
+              <div className="text-[9px] uppercase tracking-wide font-semibold text-ink-400 mb-0.5">
+                After change{typeof preview.replacementWordCount === 'number' ? ` · ${preview.replacementWordCount} words` : ''}
+              </div>
+              <div className="r-tag bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 p-1.5 text-[10px] text-ink-600 dark:text-paper-200 whitespace-pre-wrap break-words max-h-24 overflow-auto">
+                {preview.replacementPreview || '(empty)'}
+              </div>
+            </div>
+          )}
+
+          {(preview.changes?.length ?? 0) > 0 && (
+            <ul className="text-[10px] text-ink-600 dark:text-paper-200 space-y-0.5 list-disc pl-4">
+              {(preview.changes || []).map((change, i) => (
+                <li key={i}>{change}</li>
+              ))}
+            </ul>
+          )}
+
+          {preview.summary && (
+            <p
+              className={`text-[10px] leading-snug ${
+                nonEmpty && preview.action === 'delete_note'
+                  ? 'text-amber-800 dark:text-amber-200 font-medium'
+                  : 'text-ink-500 dark:text-paper-300'
+              }`}
+            >
+              {preview.summary}
+            </p>
+          )}
+
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[9px] text-ink-400">
+            {preview.folder && <span>Notebook: {preview.folder}</span>}
+            {preview.updatedAt && <span>Updated {formatWhen(preview.updatedAt)}</span>}
+            {preview.revision && <span className="font-mono">rev {preview.revision.slice(0, 8)}</span>}
+          </div>
+
+          {preview.blockedReason && !missing && (
+            <p className="text-[10px] text-amber-800 dark:text-amber-200">{preview.blockedReason}</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 interface AgentToolStepsProps {
   toolCalls: AgentToolCall[];
   defaultOpen?: boolean;
+  /** Decide a pending approval (called when the user clicks Approve/Reject). */
+  onDecideApproval?: (
+    call: AgentToolCall,
+    decision: 'approve' | 'reject'
+  ) => Promise<{ ok: boolean; output?: string; error?: boolean; message?: string }>;
 }
 
-export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolStepsProps) {
+export function AgentToolSteps({
+  toolCalls,
+  defaultOpen = true,
+  onDecideApproval,
+}: AgentToolStepsProps) {
   const [open, setOpen] = useState(defaultOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [deciding, setDeciding] = useState<Record<string, boolean>>({});
+  const [decisionError, setDecisionError] = useState<Record<string, string>>({});
 
   if (toolCalls.length === 0) return null;
 
   const runningCount = toolCalls.filter((call) => call.status === 'running').length;
+  const pendingCount = toolCalls.filter((call) => call.status === 'pending_approval').length;
+
+  const handleDecision = async (call: AgentToolCall, decision: 'approve' | 'reject') => {
+    if (!onDecideApproval || deciding[call.id]) return;
+    setDeciding((prev) => ({ ...prev, [call.id]: true }));
+    setDecisionError((prev) => {
+      if (!(call.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[call.id];
+      return next;
+    });
+    try {
+      const res = await onDecideApproval(call, decision);
+      if (!res.ok) {
+        setDecisionError((prev) => ({
+          ...prev,
+          [call.id]: res.message || 'Could not apply the decision.',
+        }));
+      }
+    } finally {
+      setDeciding((prev) => ({ ...prev, [call.id]: false }));
+    }
+  };
 
   return (
     <div className="mb-2 r-control border border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-900/60 text-[11px]">
@@ -67,6 +258,12 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
             <span>{runningCount} running</span>
           </span>
         )}
+        {pendingCount > 0 && (
+          <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300">
+            <ShieldAlert className="w-2.5 h-2.5" />
+            <span>{pendingCount} awaiting approval</span>
+          </span>
+        )}
       </button>
 
       {open && (
@@ -77,12 +274,25 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
             const status =
               rawStatus ?? (call.error ? 'error' : call.output !== undefined ? 'complete' : 'running');
             const isError = status === 'error' || Boolean(call.error);
+            const isPendingApproval = status === 'pending_approval';
             const isWrite = WRITE_TOOL_NAMES.has(call.name);
             const duration = formatDuration(call.durationMs);
-            const argsPreview = summarizeArgs(call.arguments);
+            const argsPreview = summarizeCall(call);
+            const approvalPreview = call.approvalPreview ?? null;
+            const busy = Boolean(deciding[call.id]);
+            const errText = decisionError[call.id] || call.approvalNotice || '';
 
             return (
-              <div key={call.id} className={isError ? 'bg-red-50/60 dark:bg-red-950/20' : ''}>
+              <div
+                key={call.id}
+                className={
+                  isError
+                    ? 'bg-red-50/60 dark:bg-red-950/20'
+                    : isPendingApproval
+                    ? 'bg-amber-50/70 dark:bg-amber-950/20'
+                    : ''
+                }
+              >
                 <button
                   type="button"
                   onClick={() =>
@@ -96,6 +306,8 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
                       <Loader2 className="w-3 h-3 animate-spin text-accent-600 dark:text-emerald-400" />
                     ) : isError ? (
                       <X className="w-3 h-3 text-red-600 dark:text-red-400" />
+                    ) : isPendingApproval ? (
+                      <ShieldAlert className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                     ) : status === 'pending' ? (
                       <Clock className="w-3 h-3 text-ink-400" />
                     ) : (
@@ -108,6 +320,11 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
                   {isWrite && (
                     <span className="shrink-0 px-1 py-0.5 r-tag text-[9px] font-mono uppercase bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200 border border-amber-300/60 dark:border-amber-800">
                       write
+                    </span>
+                  )}
+                  {isPendingApproval && (
+                    <span className="shrink-0 px-1 py-0.5 r-tag text-[9px] font-mono uppercase bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-100 border border-amber-400/60 dark:border-amber-700">
+                      needs approval
                     </span>
                   )}
                   {argsPreview && (
@@ -127,7 +344,56 @@ export function AgentToolSteps({ toolCalls, defaultOpen = true }: AgentToolSteps
                   )}
                 </button>
 
-                {isExpanded && (
+                {isPendingApproval && (
+                  <div className="px-2 pb-2 space-y-1.5">
+                    {approvalPreview ? (
+                      <ApprovalPreviewPanel preview={approvalPreview} />
+                    ) : (
+                      <p className="text-[10px] text-amber-800 dark:text-amber-200">
+                        This write was not executed. Review the arguments and approve or reject it.
+                      </p>
+                    )}
+                    {approvalPreview && (
+                      <p className="text-[10px] text-amber-800 dark:text-amber-200">
+                        This write has not been executed yet. Check the note above before approving.
+                      </p>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy || !onDecideApproval}
+                        onClick={() => void handleDecision(call, 'approve')}
+                        className="h-6 px-2.5 r-control text-[10px] font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1"
+                      >
+                        {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !onDecideApproval}
+                        onClick={() => void handleDecision(call, 'reject')}
+                        className="h-6 px-2.5 r-control text-[10px] font-medium border border-paper-300 dark:border-ink-700 text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-50 inline-flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" />
+                        Reject
+                      </button>
+                    </div>
+                    {errText && (
+                      <p
+                        className={
+                          call.approvalNotice && !decisionError[call.id]
+                            ? 'text-[10px] text-amber-800 dark:text-amber-200 font-medium'
+                            : 'text-[10px] text-red-600 dark:text-red-400'
+                        }
+                        data-testid="approval-notice"
+                      >
+                        {errText}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {(isExpanded || isPendingApproval) && (
                   <div className="px-2 pb-2 space-y-1.5 text-[10px]">
                     <div>
                       <div className="text-ink-400 font-medium mb-0.5">Input</div>

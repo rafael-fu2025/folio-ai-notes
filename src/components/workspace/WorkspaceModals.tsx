@@ -3,14 +3,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  CheckSquare,
   Download,
+  FilePlus2,
   FileText,
   Film,
+  FolderInput,
+  FolderPlus,
   Globe,
   Image as ImageIcon,
   Loader2,
   LogIn,
   LogOut,
+  Mail,
   Printer,
   Upload,
   User,
@@ -115,6 +120,313 @@ export function WebClipModal({ open, onClose, onClip, onToast }: WebClipModalPro
           </div>
         </form>
       </div>
+    </Modal>
+  );
+}
+
+/* ── New Notebook Prompt ───────────────────────────────────────── */
+
+interface NewNotebookPromptProps {
+  open: boolean;
+  notebookName: string;
+  noteTitle: string;
+  busy?: boolean;
+  /** Move the note that was open when the notebook was created into it. */
+  onMove: () => void;
+  /** Leave that note where it is and start a new note in the notebook. */
+  onCreateNote: () => void;
+  /** Just open the (empty) notebook. */
+  onSkip: () => void;
+}
+
+/**
+ * Asked right after a notebook is created while a note was open: a notebook is
+ * a folder of notes, so the user chooses whether the open note moves into it
+ * or a fresh note is started there. Nothing is deleted either way.
+ */
+export function NewNotebookPrompt({
+  open,
+  notebookName,
+  noteTitle,
+  busy = false,
+  onMove,
+  onCreateNote,
+  onSkip,
+}: NewNotebookPromptProps) {
+  const moveRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <Modal
+      open={open}
+      onClose={onSkip}
+      busy={busy}
+      className="max-w-md"
+      title={
+        <span className="inline-flex items-center gap-2">
+          <FolderPlus className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />
+          Notebook &ldquo;{notebookName}&rdquo; is ready
+        </span>
+      }
+      initialFocusRef={moveRef}
+      footer={
+        <div className="px-4 py-3 bg-paper-50 dark:bg-ink-950/60 border-t border-paper-200 dark:border-ink-800 flex flex-col gap-2">
+          <button
+            ref={moveRef}
+            type="button"
+            disabled={busy}
+            onClick={onMove}
+            className="h-9 px-3.5 r-control text-xs font-medium text-white bg-ink-900 hover:bg-ink-800 dark:bg-paper-100 dark:hover:bg-paper-200 dark:text-ink-950 inline-flex items-center justify-center gap-1.5 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
+          >
+            <FolderInput className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              Move &ldquo;{noteTitle}&rdquo; to {notebookName}
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCreateNote}
+            className="h-9 px-3.5 r-control text-xs font-medium border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center justify-center gap-1.5 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Create a new note in {notebookName}</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onSkip}
+            className="h-7 text-[11px] text-ink-500 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-100 r-control disabled:opacity-60"
+          >
+            Skip — open &ldquo;{notebookName}&rdquo; empty
+          </button>
+        </div>
+      }
+    >
+      <div className="p-5 text-xs text-ink-600 dark:text-paper-200 leading-relaxed">
+        <p>
+          You have{' '}
+          <span className="font-semibold text-ink-900 dark:text-paper-50">
+            &ldquo;{noteTitle}&rdquo;
+          </span>{' '}
+          open. What would you like to do in the new notebook?
+        </p>
+        <p className="mt-1.5 text-ink-500 dark:text-ink-400">
+          Moving keeps the note&rsquo;s content and history. Nothing is deleted either way.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+/* ── Email Share Link Modal ────────────────────────────────────── */
+
+interface EmailShareModalProps {
+  open: boolean;
+  noteTitle: string;
+  /** Whether the note already has a public share link. */
+  hasShareLink: boolean;
+  busy?: boolean;
+  onClose: () => void;
+  onSend: (
+    to: string,
+    message: string
+  ) => Promise<{ ok: boolean; error?: string; sentTo?: string }>;
+  onToast: (msg: string) => void;
+}
+
+/**
+ * "Email Share Link…" dialog: sends the note's public share URL to a recipient
+ * using the workspace SMTP settings. The share link is created (or reused) by
+ * the server as part of sending.
+ */
+export function EmailShareModal({
+  open,
+  noteTitle,
+  hasShareLink,
+  busy = false,
+  onClose,
+  onSend,
+  onToast,
+}: EmailShareModalProps) {
+  const [to, setTo] = useState('');
+  const [message, setMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const toRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setTo('');
+      setMessage('');
+      setErr(null);
+      setSentTo(null);
+      setSending(false);
+    }
+  }, [open]);
+
+  const isBusy = busy || sending;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBusy) return;
+    const target = to.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+      setErr('Enter a valid recipient email address.');
+      return;
+    }
+    setSending(true);
+    setErr(null);
+    try {
+      const res = await onSend(target, message.trim());
+      if (!res.ok) {
+        setErr(res.error || 'Could not send the email.');
+        return;
+      }
+      const delivered = res.sentTo || target;
+      setSentTo(delivered);
+      onToast(`Share link emailed to ${delivered}`);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      busy={isBusy}
+      className="max-w-md"
+      title={
+        <span className="inline-flex items-center gap-2">
+          <Mail className="w-4 h-4 text-accent-600 dark:text-emerald-300" aria-hidden="true" />
+          Email share link
+        </span>
+      }
+      initialFocusRef={toRef}
+    >
+      {sentTo ? (
+        <div className="p-5 space-y-4 text-xs">
+          <div
+            role="status"
+            className="p-3 r-control text-xs text-accent-700 dark:text-emerald-300 bg-accent-50 dark:bg-accent-900/40 border border-accent-600/25 flex items-start gap-2"
+          >
+            <CheckSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              The share link for &ldquo;{noteTitle || 'Untitled Note'}&rdquo; was sent to{' '}
+              <span className="font-semibold">{sentTo}</span>.
+            </span>
+          </div>
+          <p className="text-ink-500 dark:text-ink-400">
+            The recipient can open the link without a Folio account. You can revoke the link at any time from the note menu.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSentTo(null);
+                setTo('');
+                setMessage('');
+              }}
+              className="h-8 px-3 r-control text-xs font-medium border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800"
+            >
+              Send another
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-8 px-3 r-control text-xs font-medium bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 hover:bg-ink-800 dark:hover:bg-paper-200"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="p-5 space-y-3 text-xs">
+          <div className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 flex items-start gap-2 text-ink-600 dark:text-paper-200">
+            <FileText className="w-3.5 h-3.5 shrink-0 mt-0.5 text-ink-400" aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="font-semibold truncate text-ink-950 dark:text-paper-50">
+                {noteTitle || 'Untitled Note'}
+              </div>
+              <div className="text-[11px] text-ink-500 dark:text-ink-400">
+                {hasShareLink
+                  ? 'The existing public share link will be emailed.'
+                  : 'A public read-only share link will be created and emailed.'}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="folio-share-email-to" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+              Recipient email
+            </label>
+            <input
+              ref={toRef}
+              id="folio-share-email-to"
+              type="email"
+              required
+              autoComplete="email"
+              value={to}
+              onChange={(e) => {
+                setTo(e.target.value);
+                if (err) setErr(null);
+              }}
+              placeholder="name@example.com"
+              className="w-full h-9 px-3 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="folio-share-email-message" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+              Message <span className="font-normal text-ink-500">(optional)</span>
+            </label>
+            <textarea
+              id="folio-share-email-message"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              rows={3}
+              maxLength={1000}
+              placeholder="Add a short note for the recipient…"
+              className="w-full px-3 py-2 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 resize-none"
+            />
+          </div>
+
+          {err && (
+            <div
+              role="alert"
+              className="p-2.5 r-control text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2"
+            >
+              <X className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{err}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isBusy}
+              className="h-8 px-3 r-control text-xs font-medium border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-60"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isBusy}
+              aria-busy={sending}
+              className="h-8 px-3.5 r-control text-xs font-medium bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 hover:bg-ink-800 dark:hover:bg-paper-200 inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {sending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Send link</span>
+            </button>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 }
@@ -380,6 +692,7 @@ interface AccountModalProps {
   onClose: () => void;
   onLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onForgotPassword?: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onLogout: () => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -390,6 +703,7 @@ export function AccountModal({
   onClose,
   onLogin,
   onRegister,
+  onForgotPassword,
   onLogout,
   onToast,
 }: AccountModalProps) {
@@ -399,6 +713,8 @@ export function AccountModal({
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotMsg, setForgotMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -408,12 +724,39 @@ export function AccountModal({
       setPassword('');
       setErr(null);
       setBusy(false);
+      setForgotBusy(false);
+      setForgotMsg(null);
     }
   }, [open]);
 
   if (!open) return null;
 
   const isSignedInAccount = Boolean(user && !user.isDefaultLocal);
+
+  const handleForgotPassword = async () => {
+    const target = email.trim();
+    if (!onForgotPassword) return;
+    if (!target || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+      setErr('Enter your email address first, then choose “Forgot password?”.');
+      return;
+    }
+    setForgotBusy(true);
+    setErr(null);
+    setForgotMsg(null);
+    try {
+      const res = await onForgotPassword(target);
+      if (res.ok) {
+        setForgotMsg(
+          res.message || 'If an account exists for that email, a password reset link is on its way.'
+        );
+        onToast('Password reset email requested.');
+      } else {
+        setErr(res.error || 'Could not send the reset email.');
+      }
+    } finally {
+      setForgotBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -528,6 +871,27 @@ export function AccountModal({
                 placeholder="Password (min 6 characters)"
                 className="w-full h-9 px-3 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
               />
+              {mode === 'login' && onForgotPassword && (
+                <div className="flex justify-end -mt-0.5">
+                  <button
+                    type="button"
+                    disabled={forgotBusy || busy}
+                    onClick={() => void handleForgotPassword()}
+                    className="text-[11px] font-medium text-accent-600 dark:text-emerald-300 hover:underline disabled:opacity-50 inline-flex items-center gap-1"
+                  >
+                    {forgotBusy && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
+                    <span>Forgot password?</span>
+                  </button>
+                </div>
+              )}
+              {forgotMsg && (
+                <div
+                  role="status"
+                  className="p-2 r-control text-[11px] text-accent-700 dark:text-emerald-300 bg-accent-50 dark:bg-accent-900/40 border border-accent-600/25"
+                >
+                  {forgotMsg}
+                </div>
+              )}
               {err && <div className="text-xs text-red-600 dark:text-red-400">{err}</div>}
               <button
                 type="submit"

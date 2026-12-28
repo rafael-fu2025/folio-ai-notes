@@ -2,8 +2,10 @@
 
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ChevronRight } from 'lucide-react';
+import SubmenuPanel, { getMenuLevelItems, SubmenuItem } from '@/components/ui/SubmenuPanel';
 
-export interface DropdownMenuItem {
+interface DropdownMenuItemBase {
   id: string;
   label: string;
   /** Optional secondary line shown beneath the label. */
@@ -15,8 +17,14 @@ export interface DropdownMenuItem {
   danger?: boolean;
   dividerBefore?: boolean;
   disabled?: boolean;
-  onClick: () => void;
 }
+
+/** Either an action, or a one-level submenu (opened by hover, ArrowRight, or click). */
+export type DropdownMenuItem = DropdownMenuItemBase &
+  (
+    | { onClick: () => void; submenu?: undefined }
+    | { submenu: SubmenuItem[]; onClick?: () => void }
+  );
 
 interface Props {
   trigger: ReactNode;
@@ -26,13 +34,6 @@ interface Props {
   ariaLabel?: string;
   /** Extra classes for the trigger wrapper (e.g. flex sizing for long labels). */
   triggerClassName?: string;
-}
-
-function getEnabledItems(container: HTMLElement | null): HTMLButtonElement[] {
-  if (!container) return [];
-  return Array.from(
-    container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not([disabled])')
-  );
 }
 
 export function DropdownMenu({
@@ -55,9 +56,49 @@ export function DropdownMenu({
   const onTriggerRef = useRef(triggerRef);
   onTriggerRef.current = triggerRef;
 
+  // Open flyout (one level at most), its portal wrapper, and a close grace timer.
+  const [openSub, setOpenSub] = useState<{ id: string; rect: DOMRect } | null>(null);
+  const openSubRef = useRef(openSub);
+  const subRef = useRef<HTMLDivElement | null>(null);
+  const focusSubOnOpenRef = useRef<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    openSubRef.current = openSub;
+  }, [openSub]);
+
+  const cancelSubClose = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  // Leaving the list (or crossing another item) closes the flyout after a
+  // short grace period so the pointer can travel diagonally into it.
+  const scheduleSubClose = useCallback(() => {
+    cancelSubClose();
+    closeTimerRef.current = window.setTimeout(() => setOpenSub(null), 140);
+  }, [cancelSubClose]);
+
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (!open) {
+      setOpenSub(null);
+      focusSubOnOpenRef.current = null;
+      cancelSubClose();
+    }
+  }, [open, cancelSubClose]);
+
+  // A flyout opened from the keyboard focuses its first item once mounted.
+  useEffect(() => {
+    if (!openSub || focusSubOnOpenRef.current !== openSub.id) return;
+    focusSubOnOpenRef.current = null;
+    getMenuLevelItems(subRef.current)[0]?.focus();
+  }, [openSub]);
 
   const focusTrigger = useCallback(() => {
     const el = triggerButtonRef.current;
@@ -126,7 +167,7 @@ export function DropdownMenu({
     const focusLast = openFocusLastRef.current;
     openFocusLastRef.current = false;
     const raf = requestAnimationFrame(() => {
-      const enabled = getEnabledItems(menuRef.current);
+      const enabled = getMenuLevelItems(menuRef.current);
       const target = focusLast ? enabled[enabled.length - 1] : enabled[0];
       try {
         (target ?? menuRef.current)?.focus();
@@ -141,7 +182,9 @@ export function DropdownMenu({
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
+      const insideSub = Boolean(subRef.current && subRef.current.contains(target));
       if (
+        !insideSub &&
         triggerRef.current &&
         !triggerRef.current.contains(target) &&
         (!menuRef.current || !menuRef.current.contains(target))
@@ -156,20 +199,46 @@ export function DropdownMenu({
         return;
       }
       const menu = menuRef.current;
-      const focusInsideMenu = Boolean(menu && menu.contains(document.activeElement));
+      const sub = subRef.current;
+      const active = document.activeElement as HTMLElement | null;
+      const activeMenu = (active?.closest('[role="menu"]') as HTMLElement | null) ?? null;
+      const focusInsideMenu =
+        Boolean(menu && activeMenu === menu) || Boolean(sub && activeMenu === sub);
       if (!focusInsideMenu) return;
+
+      // Keyboard navigation belongs to the level that holds focus.
+      const inSubmenu = Boolean(sub && activeMenu === sub);
 
       if (e.key === 'Tab') {
         setOpen(false);
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        const subId = inSubmenu ? undefined : active?.dataset.submenuId;
+        if (subId && active) {
+          e.preventDefault();
+          cancelSubClose();
+          focusSubOnOpenRef.current = subId;
+          setOpenSub({ id: subId, rect: active.getBoundingClientRect() });
+        }
+        return;
+      }
+      if (e.key === 'ArrowLeft' && inSubmenu) {
+        e.preventDefault();
+        const parentId = openSubRef.current?.id;
+        setOpenSub(null);
+        const parent = parentId
+          ? menu?.querySelector<HTMLElement>(`button[data-submenu-id="${parentId}"]`)
+          : null;
+        (parent ?? menu)?.focus();
         return;
       }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
         return;
       }
       e.preventDefault();
-      const enabled = getEnabledItems(menu);
+      const enabled = getMenuLevelItems(inSubmenu ? sub : menu);
       if (enabled.length === 0) return;
-      const active = document.activeElement as HTMLElement | null;
       const idx = active ? enabled.indexOf(active as HTMLButtonElement) : -1;
       let nextIdx: number;
       if (e.key === 'Home') nextIdx = 0;
@@ -181,10 +250,11 @@ export function DropdownMenu({
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
+      cancelSubClose();
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open, closeMenu]);
+  }, [open, closeMenu, cancelSubClose]);
 
   const setTriggerNode = useCallback((node: HTMLDivElement | null) => {
     triggerRef.current = node;
@@ -207,9 +277,12 @@ export function DropdownMenu({
               zIndex: 130,
             }}
             className={`${widthClass} overflow-y-auto r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in outline-none`}
+            onMouseLeave={scheduleSubClose}
           >
-            {items.map((item) => (
-              <div key={item.id} role="none">
+            {items.map((item) => {
+              const subOpen = Boolean(item.submenu && openSub?.id === item.id);
+              return (
+              <div key={item.id} role="none" className="relative">
                 {item.dividerBefore && (
                   <div
                     role="separator"
@@ -221,14 +294,33 @@ export function DropdownMenu({
                   role="menuitem"
                   tabIndex={-1}
                   disabled={item.disabled}
+                  data-submenu-id={item.submenu ? item.id : undefined}
+                  aria-haspopup={item.submenu ? 'menu' : undefined}
+                  aria-expanded={item.submenu ? subOpen : undefined}
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={(e) => {
+                    if (item.disabled) return;
                     // Keep real DOM focus on the hovered item so Enter/Space activate it.
-                    if (!item.disabled) e.currentTarget.focus();
+                    e.currentTarget.focus();
+                    cancelSubClose();
+                    if (item.submenu) {
+                      setOpenSub({ id: item.id, rect: e.currentTarget.getBoundingClientRect() });
+                    } else {
+                      scheduleSubClose();
+                    }
                   }}
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (item.submenu) {
+                      // Click toggles the flyout (touch, and keyboard Enter/Space).
+                      setOpenSub((cur) =>
+                        cur?.id === item.id
+                          ? null
+                          : { id: item.id, rect: e.currentTarget.getBoundingClientRect() }
+                      );
+                      return;
+                    }
                     setOpen(false);
-                    item.onClick();
+                    item.onClick?.();
                     requestAnimationFrame(focusTrigger);
                   }}
                   className={`w-full px-3 py-1.5 text-left flex ${
@@ -275,9 +367,31 @@ export function DropdownMenu({
                       ✓
                     </span>
                   ) : null}
+                  {item.submenu && (
+                    <ChevronRight
+                      className="w-3 h-3 text-ink-400 shrink-0 -ml-1"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
+                {item.submenu && subOpen && openSub && (
+                  <SubmenuPanel
+                    outerRef={subRef}
+                    items={item.submenu}
+                    anchorRect={openSub.rect}
+                    preventMouseDownFocus
+                    focusOnHover
+                    onMouseEnter={cancelSubClose}
+                    onSelect={(sub) => {
+                      setOpen(false);
+                      sub.onClick?.();
+                      requestAnimationFrame(focusTrigger);
+                    }}
+                  />
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>,
           document.body
         )

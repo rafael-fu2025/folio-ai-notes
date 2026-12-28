@@ -43,3 +43,52 @@ describe('consumeRateLimit', () => {
     }
   });
 });
+
+describe('rate limit store selection', () => {
+  it('isSharedRateLimitEnabled respects FOLIO_RATE_LIMIT_STORE and DATABASE_URL', async () => {
+    const { isSharedRateLimitEnabled } = await import('@/lib/rateLimit');
+    const prevStore = process.env.FOLIO_RATE_LIMIT_STORE;
+    const prevDb = process.env.DATABASE_URL;
+    try {
+      delete process.env.FOLIO_RATE_LIMIT_STORE;
+      delete process.env.DATABASE_URL;
+      expect(isSharedRateLimitEnabled()).toBe(false);
+
+      process.env.DATABASE_URL = 'postgresql://user:pass@localhost:5432/db';
+      expect(isSharedRateLimitEnabled()).toBe(true);
+
+      process.env.FOLIO_RATE_LIMIT_STORE = 'memory';
+      expect(isSharedRateLimitEnabled()).toBe(false);
+
+      process.env.FOLIO_RATE_LIMIT_STORE = 'postgres';
+      expect(isSharedRateLimitEnabled()).toBe(true);
+    } finally {
+      if (prevStore === undefined) delete process.env.FOLIO_RATE_LIMIT_STORE;
+      else process.env.FOLIO_RATE_LIMIT_STORE = prevStore;
+      if (prevDb === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDb;
+    }
+  });
+
+  it('enforceRateLimitKeyAsync falls back to memory when the shared store fails', async () => {
+    const { enforceRateLimitKeyAsync } = await import('@/lib/rateLimit');
+    const prevStore = process.env.FOLIO_RATE_LIMIT_STORE;
+    const prevDb = process.env.DATABASE_URL;
+    try {
+      process.env.FOLIO_RATE_LIMIT_STORE = 'postgres';
+      // Invalid/unreachable DB makes the shared path throw; fallback must still enforce.
+      process.env.DATABASE_URL = 'postgresql://user:pass@127.0.0.1:1/nope';
+      resetRateLimitStore();
+      const cfg = { max: 1, windowMs: 1000 };
+      await enforceRateLimitKeyAsync('fallback-key', cfg, 10_000);
+      await expect(enforceRateLimitKeyAsync('fallback-key', cfg, 10_010)).rejects.toBeInstanceOf(
+        TooManyRequestsError
+      );
+    } finally {
+      if (prevStore === undefined) delete process.env.FOLIO_RATE_LIMIT_STORE;
+      else process.env.FOLIO_RATE_LIMIT_STORE = prevStore;
+      if (prevDb === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDb;
+    }
+  }, 20000);
+});

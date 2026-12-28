@@ -8,7 +8,8 @@ import {
   openOpenAICompatibleStream,
   requestOpenAICompatible,
 } from '@/lib/ai/provider';
-import { retrieveRelevantChunks } from '@/lib/ai/rag';
+import { retrieveRelevantChunks, type NotebookFilter } from '@/lib/ai/rag';
+import { clearThread, getOrCreateThread, getOwnedThread, touchThread } from '@/lib/ai/chatThreads';
 import {
   AgentRunError,
   buildAgentMessages,
@@ -17,23 +18,32 @@ import {
   type AgentRunResult,
 } from '@/lib/ai/agentRunner';
 import { getActiveToolDefinitions } from '@/lib/ai/agentTools';
+import { getSerperEndpointOverride, getWebSearchConfig } from '@/lib/webSearchConfig';
+import {
+  createPendingApproval,
+  linkApprovalsToMessage,
+  toolRequiresApproval,
+} from '@/lib/ai/agentApprovals';
+import { prepareAgentApproval } from '@/lib/ai/approvalPreview';
 import type {
   AgentSseEvent,
   AgentToolCallInfo,
   AgentToolContext,
+  AgentWebSource,
 } from '@/lib/ai/agentTypes';
 import { requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import {
   apiError,
   assertSameOrigin,
+  parseUuidParam,
   readJson,
   ValidationError,
 } from '@/lib/api';
 import { aiChatSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContent, noteTitle } from '@/lib/ai/noteContext';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { loadOwnedChatAttachments } from '@/lib/chatAttachmentStore';
 import { applyRequestedModel } from '@/lib/modelOptions';
 import {
@@ -51,17 +61,22 @@ const TRUNCATED_AGENT_ERROR =
   'The assistant reached the tool-call limit before producing an answer. Please try again or ask a narrower question.';
 
 function buildSnippet(content: string): string {
+  // Citation excerpt only — an untitled or non-empty note must never be
+  // labelled "Empty note" from a display helper.
   const clean = content
     .replace(/^#{1,3}\s+/gm, '')
     .replace(/[`*>[\]]/g, '')
     .trim();
-  return clean.slice(0, 160) || 'Empty note';
+  return clean.slice(0, 160);
 }
 
 interface ContextSource {
+  /** Note id; empty for web sources. */
   noteId: string;
   title: string;
   snippet: string;
+  /** Set for web sources: the page URL the citation links to. */
+  url?: string;
 }
 
 function extractCitations(text: string, sources: ContextSource[]): AiCitation[] {
@@ -78,6 +93,7 @@ function extractCitations(text: string, sources: ContextSource[]): AiCitation[] 
       noteId: sources[num - 1].noteId,
       title: sources[num - 1].title,
       snippet: sources[num - 1].snippet,
+      ...(sources[num - 1].url ? { url: sources[num - 1].url } : {}),
     }));
 }
 
@@ -85,6 +101,7 @@ function extractCitations(text: string, sources: ContextSource[]): AiCitation[] 
 function publicToolCalls(calls: AgentToolCallInfo[]): AgentToolCallInfo[] {
   return calls.map((call) => {
     const isError = Boolean(call.error) || call.status === 'error';
+    const pending = call.status === 'pending_approval';
     return {
       id: call.id,
       name: call.name,
@@ -92,7 +109,15 @@ function publicToolCalls(calls: AgentToolCallInfo[]): AgentToolCallInfo[] {
       output: call.output,
       durationMs: call.durationMs,
       error: isError,
-      status: isError ? 'error' : 'complete',
+      status: pending ? 'pending_approval' : isError ? 'error' : 'complete',
+      ...(pending || call.approvalId
+        ? {
+            approvalId: call.approvalId,
+            approvalExpiresAt: call.approvalExpiresAt,
+            approvalStatus: call.approvalStatus,
+            ...(call.approvalPreview ? { approvalPreview: call.approvalPreview } : {}),
+          }
+        : {}),
     };
   });
 }
@@ -103,6 +128,7 @@ function sseFrame(event: AgentSseEvent): string {
 
 async function persistChatExchange(
   userId: string,
+  threadId: string,
   userQuestion: string,
   assistantText: string,
   citations: AiCitation[],
@@ -111,22 +137,25 @@ async function persistChatExchange(
   toolCalls?: AgentToolCallInfo[],
   thinking?: string,
   attachments?: ChatAttachmentMeta[]
-): Promise<void> {
+): Promise<string | null> {
   try {
     await ensureDatabaseReady();
     const pool = getPool();
     await pool.query(
-      `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error, attachments)
-       VALUES ($1, 'user', $2, '[]'::jsonb, NULL, false, $3::jsonb)`,
-      [userId, userQuestion, JSON.stringify(attachments ?? [])]
+      `INSERT INTO ai_chat_messages (user_id, thread_id, role, content, citations, insertable, is_error, attachments)
+       VALUES ($1, $2, 'user', $3, '[]'::jsonb, NULL, false, $4::jsonb)`,
+      [userId, threadId, userQuestion, JSON.stringify(attachments ?? [])]
     );
     const hasToolCalls = Boolean(toolCalls && toolCalls.length > 0);
+    let assistantMessageId: string | null = null;
     if (assistantText.trim() || hasToolCalls) {
-      await pool.query(
-        `INSERT INTO ai_chat_messages (user_id, role, content, citations, insertable, is_error, tool_calls, thinking)
-         VALUES ($1, 'assistant', $2, $3::jsonb, $4, false, $5::jsonb, $6)`,
+      const inserted = await pool.query<{ id: string }>(
+        `INSERT INTO ai_chat_messages (user_id, thread_id, role, content, citations, insertable, is_error, tool_calls, thinking)
+         VALUES ($1, $2, 'assistant', $3, $4::jsonb, $5, false, $6::jsonb, $7)
+         RETURNING id`,
         [
           userId,
+          threadId,
           assistantText,
           JSON.stringify(citations),
           insertable,
@@ -134,11 +163,15 @@ async function persistChatExchange(
           thinking ?? '',
         ]
       );
+      assistantMessageId = inserted.rows[0]?.id ?? null;
     }
+    await touchThread(pool, threadId);
     publishWorkspaceEvent(userId, { resource: 'workspace', clientId });
+    return assistantMessageId;
   } catch (err) {
     // Non-fatal if DB persistence fails during streaming
     console.error('[ai/chat] failed to persist chat exchange:', err instanceof Error ? err.message : err);
+    return null;
   }
 }
 
@@ -155,13 +188,21 @@ export async function DELETE(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-chat-delete', CHAT_RATE_LIMIT);
+    await enforceRateLimitAsync(req, 'ai-chat-delete', CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
     const clientId = req.headers.get('x-folio-client-id') || undefined;
     const pool = getPool();
-    await pool.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [user.id]);
-    await pool.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [user.id]);
-    await pool.query(`DELETE FROM chat_attachments WHERE user_id = $1`, [user.id]);
+    // With ?threadId= only that conversation is cleared; without it, everything.
+    const threadParam = new URL(req.url).searchParams.get('threadId');
+    if (threadParam) {
+      const threadId = parseUuidParam(threadParam, 'threadId');
+      await getOwnedThread(pool, user.id, threadId);
+      await clearThread(pool, user.id, threadId);
+    } else {
+      await pool.query(`DELETE FROM ai_chat_messages WHERE user_id = $1`, [user.id]);
+      await pool.query(`DELETE FROM ai_chat_sessions WHERE user_id = $1`, [user.id]);
+      await pool.query(`DELETE FROM chat_attachments WHERE user_id = $1`, [user.id]);
+    }
     publishWorkspaceEvent(user.id, { resource: 'workspace', clientId });
     return NextResponse.json({ ok: true });
   } catch (err) {
@@ -173,7 +214,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-chat', CHAT_RATE_LIMIT);
+    await enforceRateLimitAsync(req, 'ai-chat', CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
 
     const userId = user.id;
@@ -195,11 +236,22 @@ export async function POST(req: Request) {
     const activeAiConfig = applyRequestedModel(globalAiConfig, body.model);
     const pool = getPool();
 
+    // Which conversation this turn belongs to. Resolved server-side so a client
+    // can never write into another user's thread; omitted → "All notebooks".
+    const thread = body.threadId
+      ? await getOwnedThread(pool, userId, body.threadId)
+      : await getOrCreateThread(pool, userId, { kind: 'workspace' });
+    const threadId = thread.id;
+    const inNotebook = thread.kind !== 'workspace';
+
     // Resolve scope context from server-side data only (never trust client notes).
     let contextText = '';
     let sources: ContextSource[] = [];
     let retrievalMode: 'note' | 'rag' | 'none' = 'none';
 
+    if (scope === 'notebook' && !inNotebook) {
+      throw new ValidationError('Notebook scope is only available inside a notebook chat.');
+    }
     if (scope === 'note') {
       if (!body.noteId) {
         throw new ValidationError('noteId is required for note scope.');
@@ -216,12 +268,20 @@ export async function POST(req: Request) {
       ];
       retrievalMode = 'note';
     } else {
+      // "This notebook" restricts retrieval to the thread's notebook (or Unfiled).
+      const notebookFilter: NotebookFilter | undefined =
+        scope === 'notebook'
+          ? thread.notebook_id
+            ? { notebookId: thread.notebook_id }
+            : { unfiled: true }
+          : undefined;
       const chunks = await retrieveRelevantChunks(
         userId,
         question || attachmentCtx.text.slice(0, 500) || 'attachment',
         activeAiConfig,
         8,
-        scope === 'meetings'
+        scope === 'meetings',
+        notebookFilter
       );
       if (chunks.length > 0) {
         retrievalMode = 'rag';
@@ -238,18 +298,18 @@ export async function POST(req: Request) {
       }
     }
 
-    // Load persisted chat history & running compacted summary from PostgreSQL.
+    // Load this thread's persisted history & running compacted summary from PostgreSQL.
     const [sessRes, msgRes] = await Promise.all([
       pool.query<{ summary: string; compacted_count: number }>(
-        `SELECT summary, compacted_count FROM ai_chat_sessions WHERE user_id = $1`,
-        [userId]
+        `SELECT summary, compacted_count FROM ai_chat_sessions WHERE thread_id = $1 AND user_id = $2`,
+        [threadId, userId]
       ),
       pool.query<{ role: 'user' | 'assistant'; content: string }>(
         `SELECT role, content
          FROM ai_chat_messages
-         WHERE user_id = $1 AND is_error = false
+         WHERE thread_id = $1 AND user_id = $2 AND is_error = false
          ORDER BY created_at ASC`,
-        [userId]
+        [threadId, userId]
       ),
     ]);
 
@@ -277,8 +337,8 @@ export async function POST(req: Request) {
         await pool.query(
           `UPDATE ai_chat_sessions
            SET summary = '', compacted_count = 0, updated_at = now()
-           WHERE user_id = $1`,
-          [userId]
+           WHERE thread_id = $1 AND user_id = $2`,
+          [threadId, userId]
         );
       } catch (err) {
         console.error(
@@ -308,18 +368,18 @@ export async function POST(req: Request) {
         compactedNow = true;
         try {
           await withTransaction(async (client) => {
-            // Serialize compaction bookkeeping for this user across concurrent requests.
+            // Serialize compaction bookkeeping for this thread across concurrent requests.
             await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
-              `folio_chat:${userId}`,
+              `folio_chat:${threadId}`,
             ]);
             await client.query(
-              `INSERT INTO ai_chat_sessions (user_id, summary, compacted_count, updated_at)
-               VALUES ($1, $2, $3, now())
-               ON CONFLICT (user_id) DO UPDATE SET
+              `INSERT INTO ai_chat_sessions (user_id, thread_id, summary, compacted_count, updated_at)
+               VALUES ($1, $2, $3, $4, now())
+               ON CONFLICT (thread_id) DO UPDATE SET
                  summary = EXCLUDED.summary,
                  compacted_count = EXCLUDED.compacted_count,
                  updated_at = now()`,
-              [userId, conversationSummary, compactedCount]
+              [userId, threadId, conversationSummary, compactedCount]
             );
           });
         } catch (err) {
@@ -333,7 +393,27 @@ export async function POST(req: Request) {
 
     // Agentic path (default): tool-calling loop with streaming events.
     if (body.agentic !== false) {
-      const tools = getActiveToolDefinitions({ disabled: body.disabledTools });
+      // Web tools are only offered when a Serper key is configured (Admin
+      // Console or SERPER_API_KEY). Otherwise the model never sees them.
+      const webSearchCfg = await getWebSearchConfig().catch(() => ({ serperApiKey: '', serperApiKeys: [] as string[] }));
+      const webToolsEnabled =
+        Boolean(webSearchCfg.serperApiKey) || (webSearchCfg.serperApiKeys?.length ?? 0) > 0;
+      const tools = getActiveToolDefinitions({
+        disabled: body.disabledTools,
+        webTools: webToolsEnabled,
+      });
+      // Web results become numbered citation sources appended after note sources,
+      // deduplicated by URL so repeated searches keep stable numbers.
+      const webSourceByUrl = new Map<string, number>();
+      const registerWebSources = (incoming: AgentWebSource[]): number[] =>
+        incoming.map((src) => {
+          const existing = webSourceByUrl.get(src.url);
+          if (existing) return existing;
+          const num = sources.length + 1;
+          sources.push({ noteId: '', title: src.title, snippet: src.snippet, url: src.url });
+          webSourceByUrl.set(src.url, num);
+          return num;
+        });
       const agentMessages = buildAgentMessages({
         config: activeAiConfig,
         question,
@@ -342,15 +422,66 @@ export async function POST(req: Request) {
         conversationSummary,
         attachmentContext: attachmentCtx.text,
         imageDataUrls: attachmentCtx.images,
+        notebookName: inNotebook ? thread.title : undefined,
+        webTools: webToolsEnabled,
       });
-      const ctx: AgentToolContext = { userId, user };
+      // Inside a notebook chat the tools default to that notebook (or Unfiled).
+      const serperOverride = webToolsEnabled ? getSerperEndpointOverride() : null;
+      const ctx: AgentToolContext = {
+        userId,
+        user,
+        notebook: inNotebook ? { id: thread.notebook_id, name: thread.title } : null,
+        registerWebSources,
+        webSearch: webToolsEnabled
+          ? {
+              apiKey: webSearchCfg.serperApiKey,
+              apiKeys: webSearchCfg.serperApiKeys,
+              ...(serperOverride ? serperOverride : {}),
+            }
+          : null,
+      };
+      // Approval ids created during this run, linked to the persisted message below.
+      const createdApprovalIds: string[] = [];
+      const requestApproval = async (call: {
+        id: string;
+        name: string;
+        arguments: Record<string, unknown>;
+      }) => {
+        if (!toolRequiresApproval(call.name)) return null;
+        // Pre-approval check: an unconfirmed non-empty delete, a missing or
+        // private target, or an impossible find/replace is NOT turned into an
+        // approval card — the tool runs right away and returns its guard error
+        // to the model so it can correct itself.
+        let prepared: Awaited<ReturnType<typeof prepareAgentApproval>>;
+        try {
+          prepared = await prepareAgentApproval(call.name, call.arguments || {}, { userId, user });
+        } catch (err) {
+          console.warn(
+            '[ai/chat] approval precheck failed:',
+            err instanceof Error ? err.message : err
+          );
+          // Fail closed: never skip approval because the precheck crashed.
+          prepared = { kind: 'approval', preview: null };
+        }
+        if (prepared.kind === 'skip') return null;
+        const pending = await createPendingApproval({
+          userId,
+          toolCallId: call.id,
+          toolName: call.name,
+          args: call.arguments || {},
+          preview: prepared.preview,
+        });
+        createdApprovalIds.push(pending.approvalId);
+        return pending;
+      };
 
       const persistResult = async (result: AgentRunResult): Promise<void> => {
         if (!result.text.trim() && result.toolCalls.length === 0) return;
         const citations = extractCitations(result.text, sources);
         const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
-        await persistChatExchange(
+        const messageId = await persistChatExchange(
           userId,
+          threadId,
           question,
           result.text,
           citations,
@@ -360,6 +491,7 @@ export async function POST(req: Request) {
           result.thinking,
           attachmentMeta
         );
+        await linkApprovalsToMessage(userId, createdApprovalIds, messageId);
       };
 
       if (body.stream) {
@@ -376,6 +508,7 @@ export async function POST(req: Request) {
           tools,
           ctx,
           signal: runController.signal,
+          requestApproval,
         });
 
         let first: IteratorResult<AgentSseEvent, AgentRunResult>;
@@ -418,6 +551,7 @@ export async function POST(req: Request) {
           const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
           await persistChatExchange(
             userId,
+            threadId,
             question,
             result.text,
             citations,
@@ -521,8 +655,9 @@ export async function POST(req: Request) {
                   const citations = extractCitations(result.text, sources);
                   const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
                   const toolCalls = publicToolCalls(result.toolCalls);
-                  await persistChatExchange(
+                  const assistantMessageId = await persistChatExchange(
                     userId,
+                    threadId,
                     question,
                     result.text,
                     citations,
@@ -532,6 +667,7 @@ export async function POST(req: Request) {
                     result.thinking,
                     attachmentMeta
                   );
+                  await linkApprovalsToMessage(userId, createdApprovalIds, assistantMessageId);
                   safeEnqueue({
                     type: 'done',
                     text: result.text,
@@ -541,6 +677,7 @@ export async function POST(req: Request) {
                     compactedCount,
                     compactedNow,
                     toolCalls,
+                    assistantMessageId,
                     thinking: result.thinking,
                     ...(result.uiActions && result.uiActions.length > 0
                       ? { uiActions: result.uiActions }
@@ -584,6 +721,7 @@ export async function POST(req: Request) {
           tools,
           ctx,
           signal: req.signal,
+          requestApproval,
         });
         if (result.error) {
           await persistResult(result);
@@ -607,8 +745,9 @@ export async function POST(req: Request) {
         }
         const citations = extractCitations(result.text, sources);
         const insertable = result.text ? `\n\n## AI Note\n${result.text}` : null;
-        await persistChatExchange(
+        const assistantMessageId = await persistChatExchange(
           userId,
+          threadId,
           question,
           result.text,
           citations,
@@ -618,6 +757,7 @@ export async function POST(req: Request) {
           result.thinking,
           attachmentMeta
         );
+        await linkApprovalsToMessage(userId, createdApprovalIds, assistantMessageId);
         return NextResponse.json({
           text: result.text,
           citations,
@@ -626,6 +766,7 @@ export async function POST(req: Request) {
           compactedCount,
           compactedNow,
           toolCalls: publicToolCalls(result.toolCalls),
+          assistantMessageId,
           thinking: result.thinking,
           ...(result.uiActions && result.uiActions.length > 0
             ? { uiActions: result.uiActions }
@@ -694,6 +835,7 @@ export async function POST(req: Request) {
         const insertable = `\n\n## AI Note\n${fullText}`;
         await persistChatExchange(
           userId,
+          threadId,
           question,
           fullText,
           citations,
@@ -811,6 +953,7 @@ export async function POST(req: Request) {
                 const citations = extractCitations(fullText, sources);
                 await persistChatExchange(
                   userId,
+                  threadId,
                   question,
                   fullText,
                   citations,
@@ -828,6 +971,7 @@ export async function POST(req: Request) {
             const insertable = fullText ? `\n\n## AI Note\n${fullText}` : null;
             await persistChatExchange(
               userId,
+              threadId,
               question,
               fullText,
               citations,
@@ -904,6 +1048,7 @@ export async function POST(req: Request) {
     const insertable = `\n\n## AI Note\n${remote.text}`;
     await persistChatExchange(
       userId,
+      threadId,
       question,
       remote.text,
       citations,

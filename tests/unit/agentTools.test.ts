@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { HttpError } from '@/lib/api';
 import {
   TOOL_DEFINITIONS,
+  WEB_TOOL_NAMES,
+  ctxNotebookFilter,
   executeAgentTool,
   failFromNoteMutationError,
   getActiveToolDefinitions,
@@ -54,6 +56,37 @@ describe('getActiveToolDefinitions', () => {
   it('ignores unknown and blank disabled names', () => {
     const active = getActiveToolDefinitions({ disabled: ['not_a_tool', '  ', ''] });
     expect(active).toHaveLength(TOOL_DEFINITIONS.length);
+  });
+});
+
+describe('notebook scoping of note-reading tools', () => {
+  const paramsOf = (name: string) =>
+    (TOOL_DEFINITIONS.find((t) => t.function.name === name)!.function.parameters as {
+      properties: Record<string, { type?: string }>;
+    }).properties;
+
+  it('lets the model widen search_notes and list_notes to every notebook', () => {
+    for (const name of ['search_notes', 'list_notes']) {
+      expect(paramsOf(name).allNotebooks?.type).toBe('boolean');
+    }
+  });
+
+  it('says create_note defaults to the current notebook', () => {
+    expect(paramsOf('create_note').folder.type).toBe('string');
+    expect(
+      (TOOL_DEFINITIONS.find((t) => t.function.name === 'create_note')!.function.parameters as {
+        properties: { folder: { description?: string } };
+      }).properties.folder.description
+    ).toContain('Defaults to the current notebook');
+  });
+
+  it('restricts reads to the current notebook, or Unfiled, unless asked otherwise', () => {
+    expect(ctxNotebookFilter({ notebook: undefined }, false)).toBeUndefined();
+    expect(ctxNotebookFilter({ notebook: null }, false)).toBeUndefined();
+    expect(ctxNotebookFilter({ notebook: { id: 'nb-1', name: 'Alpha' } }, false)).toEqual({ notebookId: 'nb-1' });
+    expect(ctxNotebookFilter({ notebook: { id: null, name: 'Unfiled' } }, false)).toEqual({ unfiled: true });
+    expect(ctxNotebookFilter({ notebook: { id: 'nb-1', name: 'Alpha' } }, true)).toBeUndefined();
+    expect(ctxNotebookFilter({ notebook: { id: 'nb-1', name: 'Alpha' } }, undefined)).toEqual({ notebookId: 'nb-1' });
   });
 });
 
@@ -320,5 +353,188 @@ describe('failFromNoteMutationError', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('web tools (web_search / fetch_web_page)', () => {
+  it('are registered and are not write tools', () => {
+    expect(isKnownTool('web_search')).toBe(true);
+    expect(isKnownTool('fetch_web_page')).toBe(true);
+    expect(WRITE_TOOL_NAMES.has('web_search')).toBe(false);
+    expect(WRITE_TOOL_NAMES.has('fetch_web_page')).toBe(false);
+    expect(WEB_TOOL_NAMES.has('web_search')).toBe(true);
+    expect(WEB_TOOL_NAMES.has('fetch_web_page')).toBe(true);
+  });
+
+  it('are only offered when webTools is not disabled', () => {
+    const names = (opts?: { disabled?: string[]; webTools?: boolean }) =>
+      getActiveToolDefinitions(opts).map((t) => t.function.name);
+    expect(names()).toEqual(expect.arrayContaining(['web_search', 'fetch_web_page']));
+    expect(names({ webTools: true })).toEqual(expect.arrayContaining(['web_search', 'fetch_web_page']));
+    expect(names({ webTools: false })).not.toContain('web_search');
+    expect(names({ webTools: false })).not.toContain('fetch_web_page');
+    // A web tool can still be disabled explicitly while web tools are on.
+    expect(names({ disabled: ['web_search'] })).not.toContain('web_search');
+    expect(names({ disabled: ['web_search'] })).toContain('fetch_web_page');
+  });
+
+  it('web_search validates its arguments before any network access', async () => {
+    const empty = await executeAgentTool('web_search', { query: '   ' }, CTX);
+    expect(empty.error).toBe(true);
+    expect(JSON.parse(empty.output).error).toMatch(/query/);
+    const badLimit = await executeAgentTool('web_search', { query: 'x', limit: 50 }, CTX);
+    expect(badLimit.error).toBe(true);
+  });
+
+  it('fetch_web_page validates its arguments before any network access', async () => {
+    const missing = await executeAgentTool('fetch_web_page', {}, CTX);
+    expect(missing.error).toBe(true);
+    expect(JSON.parse(missing.output).error).toMatch(/url/);
+  });
+
+  it('web_search reports a clear error when no Serper key is configured', async () => {
+    const res = await executeAgentTool('web_search', { query: 'latest news' }, {
+      ...CTX,
+      webSearch: { apiKey: '' },
+    });
+    expect(res.error).toBe(true);
+    expect(JSON.parse(res.output).error).toMatch(/not configured/i);
+  });
+
+  it('fetch_web_page refuses non-public URLs by default', async () => {
+    const res = await executeAgentTool('fetch_web_page', { url: 'http://127.0.0.1:1/secret' }, {
+      ...CTX,
+      webSearch: { apiKey: 'k' },
+    });
+    expect(res.error).toBe(true);
+    expect(JSON.parse(res.output).error).toMatch(/cannot be opened/i);
+  });
+
+  it('web_search returns numbered results and registers them as sources (mock Serper server)', async () => {
+    const http = await import('node:http');
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            organic: [
+              { title: 'Alpha', link: 'https://alpha.example/1', snippet: 'First alpha result' },
+              { title: 'Beta', link: 'https://beta.example/2', snippet: 'Second beta result' },
+            ],
+          })
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const registered: Array<{ title: string; url: string }> = [];
+    try {
+      const res = await executeAgentTool(
+        'web_search',
+        { query: 'alpha beta', limit: 2 },
+        {
+          ...CTX,
+          webSearch: {
+            apiKey: 'mock-key',
+            endpointUrl: `http://127.0.0.1:${port}/serper`,
+            allowLocalEndpoint: true,
+          },
+          registerWebSources: (sources) => {
+            const nums = sources.map((s) => {
+              registered.push({ title: s.title, url: s.url });
+              return registered.length;
+            });
+            return nums;
+          },
+        }
+      );
+      expect(res.error).toBe(false);
+      const parsed = JSON.parse(res.output) as {
+        results: Array<{ title: string; url: string; snippet: string; citation?: string }>;
+      };
+      expect(parsed.results.map((r) => r.title)).toEqual(['Alpha', 'Beta']);
+      expect(parsed.results[0].citation).toBe('[1]');
+      expect(parsed.results[1].citation).toBe('[2]');
+      expect(registered.map((r) => r.url)).toEqual(['https://alpha.example/1', 'https://beta.example/2']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('web_search key rotation (tool level)', () => {
+  it('rotates from a rejected primary key to a backup key', async () => {
+    const http = await import('node:http');
+    const keysSeen: string[] = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const key = String(req.headers['x-api-key'] || '');
+        keysSeen.push(key);
+        if (key === 'bad-primary') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Unauthorized.' }));
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ organic: [{ title: 'From backup', link: 'https://backup.example/1', snippet: 'ok' }] }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const res = await executeAgentTool(
+        'web_search',
+        { query: 'anything' },
+        {
+          ...CTX,
+          webSearch: {
+            apiKey: 'bad-primary',
+            apiKeys: ['good-backup'],
+            endpointUrl: `http://127.0.0.1:${port}/serper`,
+            allowLocalEndpoint: true,
+          },
+        }
+      );
+      expect(res.error).toBe(false);
+      expect(JSON.parse(res.output).results[0].title).toBe('From backup');
+      expect(keysSeen).toEqual(['bad-primary', 'good-backup']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('empty-note awareness in tool definitions', () => {
+  const paramsOf = (name: string) =>
+    (TOOL_DEFINITIONS.find((t) => t.function.name === name)!.function.parameters as {
+      properties: Record<string, { type?: string; description?: string }>;
+    }).properties;
+
+  it('list_notes accepts emptyOnly and documents untitled != empty', () => {
+    expect(paramsOf('list_notes').emptyOnly?.type).toBe('boolean');
+    const desc = TOOL_DEFINITIONS.find((t) => t.function.name === 'list_notes')!.function.description;
+    expect(desc).toContain('isEmpty');
+    expect(desc).toContain('untitled');
+    expect(desc).toContain('NOT empty');
+  });
+
+  it('delete_note accepts confirmNonEmpty and expectedRevision', () => {
+    const props = paramsOf('delete_note');
+    expect(props.confirmNonEmpty?.type).toBe('boolean');
+    expect(props.expectedRevision?.type).toBe('string');
+    const desc = TOOL_DEFINITIONS.find((t) => t.function.name === 'delete_note')!.function.description;
+    expect(desc).toContain('Trash');
+    expect(desc).toContain('confirmNonEmpty');
+    expect(desc).toContain('expectedRevision');
+    expect(desc).toContain('Untitled');
+  });
+
+  it('get_note description mentions emptiness metadata', () => {
+    const desc = TOOL_DEFINITIONS.find((t) => t.function.name === 'get_note')!.function.description;
+    expect(desc.toLowerCase()).toContain('transcript');
   });
 });

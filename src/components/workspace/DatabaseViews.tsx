@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Columns3, Plus, Search, Table2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Columns3, MoreHorizontal, Plus, Search, Table2 } from 'lucide-react';
 import { Note, NoteType } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { formatRelativeTime } from '@/lib/parsers/noteParser';
@@ -12,6 +12,8 @@ interface DatabaseViewsProps {
   onOpenNote: (id: string) => void;
   onUpdateNote: (id: string, patch: Partial<Note>, immediate?: boolean) => void;
   onCreateNote: (opts?: Partial<Pick<Note, 'title' | 'type' | 'properties'>>) => Promise<Note | null>;
+  /** Opens the shared note menu (right-click / 3-dot) at the given viewport position. */
+  onNoteMenu?: (x: number, y: number, note: Note) => void;
 }
 
 const STATUSES = ['Inbox', 'In Progress', 'Review', 'Done'] as const;
@@ -32,12 +34,38 @@ export function DatabaseViews({
   onOpenNote,
   onUpdateNote,
   onCreateNote,
+  onNoteMenu,
 }: DatabaseViewsProps) {
   const [layout, setLayout] = useState<'table' | 'board'>('table');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
+
+  const openRowMenu = (e: React.MouseEvent, note: Note) => {
+    if (!onNoteMenu) return;
+    e.preventDefault();
+    onNoteMenu(e.clientX, e.clientY, note);
+  };
+
+  const openRowMenuFromButton = (e: React.MouseEvent<HTMLButtonElement>, note: Note) => {
+    if (!onNoteMenu) return;
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    onNoteMenu(r.right - 8, r.bottom + 4, note);
+  };
+
+  const rowMenuButton = (note: Note) =>
+    onNoteMenu ? (
+      <button
+        type="button"
+        aria-label={`Actions for ${note.title || 'Untitled'}`}
+        onClick={(e) => openRowMenuFromButton(e, note)}
+        className="p-1 r-tag text-ink-400 hover:text-ink-700 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shrink-0"
+      >
+        <MoreHorizontal className="w-3.5 h-3.5" />
+      </button>
+    ) : null;
 
   const activeNotes = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -206,12 +234,17 @@ export function DatabaseViews({
                   <th className="py-2.5 px-3 font-semibold w-40">Notebook</th>
                   <th className="py-2.5 px-3 font-semibold w-32">Owner</th>
                   <th className="py-2.5 px-3.5 font-semibold w-24 text-right">Updated</th>
+                  {onNoteMenu && (
+                    <th className="py-2.5 px-1.5 w-8">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800">
                 {pagedNotes.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-ink-400">
+                    <td colSpan={onNoteMenu ? 7 : 6} className="py-12 text-center text-ink-400">
                       <div className="space-y-2">
                         <div>
                           {hasFilters
@@ -239,7 +272,8 @@ export function DatabaseViews({
                     return (
                       <tr
                         key={note.id}
-                        className="hover:bg-paper-50/80 dark:hover:bg-ink-800/40 transition-colors"
+                        onContextMenu={(e) => openRowMenu(e, note)}
+                        className="group hover:bg-paper-50/80 dark:hover:bg-ink-800/40 transition-colors"
                       >
                         <td className="py-2.5 px-3.5">
                           <button
@@ -299,6 +333,9 @@ export function DatabaseViews({
                         <td className="py-2.5 px-3.5 text-[11px] text-ink-500 text-right tabular-nums whitespace-nowrap">
                           {formatRelativeTime(note.updatedAt)}
                         </td>
+                        {onNoteMenu && (
+                          <td className="py-2 px-1.5 text-right">{rowMenuButton(note)}</td>
+                        )}
                       </tr>
                     );
                   })
@@ -338,15 +375,19 @@ export function DatabaseViews({
                         return (
                           <div
                             key={note.id}
-                            className="p-3 r-control border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 shadow-sm space-y-2 hover:border-paper-300 dark:hover:border-ink-700 transition-colors"
+                            onContextMenu={(e) => openRowMenu(e, note)}
+                            className="group p-3 r-control border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 shadow-sm space-y-2 hover:border-paper-300 dark:hover:border-ink-700 transition-colors"
                           >
-                            <button
-                              type="button"
-                              onClick={() => onOpenNote(note.id)}
-                              className="text-xs font-semibold text-ink-900 dark:text-paper-50 text-left hover:text-accent-600 dark:hover:text-emerald-300 block w-full truncate"
-                            >
-                              {note.title || 'Untitled'}
-                            </button>
+                            <div className="flex items-start justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onOpenNote(note.id)}
+                                className="text-xs font-semibold text-ink-900 dark:text-paper-50 text-left hover:text-accent-600 dark:hover:text-emerald-300 block flex-1 min-w-0 truncate"
+                              >
+                                {note.title || 'Untitled'}
+                              </button>
+                              {rowMenuButton(note)}
+                            </div>
                             <div className="flex items-center justify-between gap-1 text-[10px] text-ink-500">
                               <span className="r-tag px-1.5 py-0.5 bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300">
                                 {note.type}

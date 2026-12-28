@@ -4,7 +4,7 @@ import { withTransaction } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { assertNoteCapacity } from '@/lib/tierGuards';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { apiError, assertSameOrigin, readJson, ValidationError } from '@/lib/api';
 import { importPayloadSchema, NOTE_TYPES } from '@/lib/validation';
@@ -271,7 +271,7 @@ export async function POST(req: Request) {
     const user = await requireUser();
     const userId = user.id;
     assertSameOrigin(req);
-    enforceRateLimit(req, 'import', { max: 20, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'import', { max: 20, windowMs: 60_000 });
 
     const body = await readJson(req, importPayloadSchema, MAX_IMPORT_BODY_BYTES);
 

@@ -27,7 +27,7 @@ describeDb('versioned database migrations', () => {
     g.folioSchemaReady = undefined;
   });
 
-  it('records migration versions 1-10 in schema_migrations', async () => {
+  it('records migration versions 1-20 in schema_migrations', async () => {
     const res = await pool.query<{ version: number; name: string }>(
       `SELECT version, name FROM schema_migrations ORDER BY version ASC`
     );
@@ -42,6 +42,16 @@ describeDb('versioned database migrations', () => {
     expect(byVersion.get(8)).toBe('chat-attachments');
     expect(byVersion.get(9)).toBe('ai-model-logo');
     expect(byVersion.get(10)).toBe('ai-model-options');
+    expect(byVersion.get(11)).toBe('rate-limit-buckets');
+    expect(byVersion.get(12)).toBe('agent-tool-approvals');
+    expect(byVersion.get(13)).toBe('notes-notebook-index');
+    expect(byVersion.get(14)).toBe('ai-chat-threads');
+    expect(byVersion.get(15)).toBe('web-search-settings');
+    expect(byVersion.get(16)).toBe('web-search-backup-keys');
+    expect(byVersion.get(17)).toBe('password-reset-tokens');
+    expect(byVersion.get(18)).toBe('note-trash');
+    expect(byVersion.get(19)).toBe('agent-approval-preview');
+    expect(byVersion.get(20)).toBe('ai-logo-library');
   });
 
   it('creates all expected tables', async () => {
@@ -64,12 +74,19 @@ describeDb('versioned database migrations', () => {
       'system_ai_settings',
       'system_ai_profiles',
       'system_transcription_settings',
+      'system_web_search_settings',
+      'ai_chat_threads',
       'ai_chat_sessions',
       'ai_chat_messages',
       'chat_attachments',
       'flashcards',
       'whiteboard_boards',
       'audit_logs',
+      'rate_limit_buckets',
+      'agent_tool_approvals',
+      'password_reset_tokens',
+      'note_trash',
+      'note_trash_blobs',
       'schema_migrations',
     ];
     const res = await pool.query<{ table_name: string }>(
@@ -135,6 +152,10 @@ describeDb('versioned database migrations', () => {
     expect(chatMessageCols.has('tool_calls')).toBe(true);
     expect(chatMessageCols.has('thinking')).toBe(true);
     expect(chatMessageCols.has('attachments')).toBe(true);
+    expect(chatMessageCols.has('thread_id')).toBe(true);
+
+    const chatSessionCols = await columns('ai_chat_sessions');
+    expect(chatSessionCols.has('thread_id')).toBe(true);
 
     const chatAttachmentCols = await columns('chat_attachments');
     expect(chatAttachmentCols.has('extracted_text')).toBe(true);
@@ -142,6 +163,32 @@ describeDb('versioned database migrations', () => {
 
     const transcriptionCols = await columns('system_transcription_settings');
     expect(transcriptionCols.has('gemini_api_keys_enc')).toBe(true);
+
+    const webSearchCols = await columns('system_web_search_settings');
+    expect(webSearchCols.has('serper_api_key_enc')).toBe(true);
+    expect(webSearchCols.has('serper_api_keys_enc')).toBe(true);
+
+    const resetTokenCols = await columns('password_reset_tokens');
+    expect(resetTokenCols.has('user_id')).toBe(true);
+    expect(resetTokenCols.has('token_hash')).toBe(true);
+    expect(resetTokenCols.has('expires_at')).toBe(true);
+    expect(resetTokenCols.has('used_at')).toBe(true);
+
+    const approvalCols = await columns('agent_tool_approvals');
+    expect(approvalCols.has('preview')).toBe(true);
+
+    const aiSettingsCols = await columns('system_ai_settings');
+    expect(aiSettingsCols.has('logo_library')).toBe(true);
+
+    const trashCols = await columns('note_trash');
+    for (const col of ['original_note_id', 'payload', 'preview', 'is_empty', 'deleted_via', 'expires_at']) {
+      expect(trashCols.has(col), col).toBe(true);
+    }
+
+    const trashBlobCols = await columns('note_trash_blobs');
+    for (const col of ['trash_id', 'kind', 'original_id', 'mime_type', 'data']) {
+      expect(trashBlobCols.has(col), col).toBe(true);
+    }
   });
 
   it('has unique note_chunks index and no fixed-dim HNSW index', async () => {
@@ -190,6 +237,7 @@ describeDb('versioned database migrations', () => {
       'note_snapshots',
       'ai_recipes',
       'action_proposals',
+      'ai_chat_threads',
       'ai_chat_sessions',
       'ai_chat_messages',
       'chat_attachments',
@@ -224,5 +272,52 @@ describeDb('versioned database migrations', () => {
       [ownerId]
     );
     expect(res.rows[0]?.role).toBe('owner');
+  });
+
+  it('scopes chat messages and compaction sessions to threads (migration 14)', async () => {
+    // The backfill must have given every pre-existing message and session a thread.
+    const orphans = await pool.query<{ messages: number; sessions: number }>(
+      `SELECT
+         (SELECT count(*) FROM ai_chat_messages WHERE thread_id IS NULL)::int AS messages,
+         (SELECT count(*) FROM ai_chat_sessions WHERE thread_id IS NULL)::int AS sessions`
+    );
+    expect(orphans.rows[0]).toEqual({ messages: 0, sessions: 0 });
+
+    // Each user's history sits on exactly one "All notebooks" thread.
+    const misplaced = await pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n
+       FROM ai_chat_messages m
+       JOIN ai_chat_threads t ON t.id = m.thread_id
+       WHERE t.kind <> 'workspace' AND t.user_id <> m.user_id`
+    );
+    expect(misplaced.rows[0]?.n).toBe(0);
+
+    // Compaction state is keyed per thread, not per user any more.
+    const pk = await pool.query<{ constraint_name: string }>(
+      `SELECT constraint_name FROM information_schema.table_constraints
+       WHERE table_schema = current_schema() AND table_name = 'ai_chat_sessions'
+         AND constraint_type = 'PRIMARY KEY'`
+    );
+    expect(pk.rows.length).toBe(0);
+    const idx = await pool.query<{ indexname: string; indexdef: string }>(
+      `SELECT indexname, indexdef FROM pg_indexes
+       WHERE schemaname = current_schema() AND tablename = 'ai_chat_sessions'`
+    );
+    const sessionIdx = idx.rows.find((r) => r.indexname === 'idx_ai_chat_sessions_thread');
+    expect(sessionIdx?.indexdef.toLowerCase()).toContain('unique');
+    expect(sessionIdx?.indexdef).toContain('(thread_id)');
+
+    // Deleting a thread takes its messages and session with it.
+    const cascades = await pool.query<{ table_name: string; delete_rule: string }>(
+      `SELECT tc.table_name, rc.delete_rule
+       FROM information_schema.table_constraints tc
+       JOIN information_schema.referential_constraints rc
+         ON rc.constraint_name = tc.constraint_name AND rc.constraint_schema = tc.constraint_schema
+       WHERE tc.table_schema = current_schema() AND tc.constraint_type = 'FOREIGN KEY'
+         AND tc.table_name IN ('ai_chat_messages', 'ai_chat_sessions')
+         AND tc.constraint_name LIKE '%thread%'`
+    );
+    expect(cascades.rows.map((r) => r.table_name).sort()).toEqual(['ai_chat_messages', 'ai_chat_sessions']);
+    for (const row of cascades.rows) expect(row.delete_rule).toBe('CASCADE');
   });
 });

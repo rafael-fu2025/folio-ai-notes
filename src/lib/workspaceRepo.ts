@@ -16,16 +16,23 @@ import {
 } from '@/lib/aiConfigMask';
 import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
 import { sanitizeModelOptions } from '@/lib/modelOptions';
+import {
+  activeModelLogo,
+  expandModelOptionsWithLibrary,
+  normalizeModelOptionsForStorage,
+  sanitizeLogoLibrary,
+} from '@/lib/logoLibrary';
 import { NotFoundError } from '@/lib/api';
 import { assertNotebookCapacityByUserId } from '@/lib/tierGuards';
+import { listThreads } from '@/lib/ai/chatThreads';
+import { listTrashSummaries } from '@/lib/noteTrash';
 import {
   ActionProposal,
-  AgentToolCall,
-  AiChatMessage,
-  AiCitation,
   AiConfig,
+  AiModelLogo,
   AiProviderProfile,
   AiRecipe,
+  AiThreadMeta,
   AuthUser,
   CalendarEvent,
   EMPTY_AI_CONFIG,
@@ -34,6 +41,7 @@ import {
   NoteSnapshot,
   NoteType,
   TranscriptSegment,
+  TrashNoteSummary,
 } from '@/lib/types';
 import { extractTasks, extractWikiLinks } from '@/lib/parsers/noteParser';
 
@@ -45,9 +53,10 @@ export interface WorkspacePayload {
   recipes: AiRecipe[];
   proposals: ActionProposal[];
   calendarEvents: CalendarEvent[];
-  aiMessages: AiChatMessage[];
-  aiChatSummary: string;
-  aiCompactedCount: number;
+  /** The user's chat threads (metadata only); messages load per thread on demand. */
+  aiThreads: AiThreadMeta[];
+  /** Deleted notes kept in Trash for 30 days (summary only). */
+  trash: TrashNoteSummary[];
   /** Masked global transcription availability (no secrets). */
   transcription: {
     geminiConfigured: boolean;
@@ -73,8 +82,6 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
     recipesRes,
     propRes,
     calRes,
-    chatMsgRes,
-    chatSessRes,
   ] = await Promise.all([
       pool.query<{ id: string; name: string; created_at: Date }>(
         `SELECT id, name, created_at FROM notebooks WHERE user_id = $1 ORDER BY created_at ASC`,
@@ -111,11 +118,10 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         note_id: string;
         reason: string;
         title: string;
-        content_md: string;
         metadata: Record<string, unknown> | null;
         created_at: Date;
       }>(
-        `SELECT id, note_id, reason, title, content_md, metadata, created_at
+        `SELECT id, note_id, reason, title, metadata, created_at
          FROM note_snapshots
          WHERE user_id = $1
          ORDER BY created_at DESC`,
@@ -139,7 +145,7 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
         [userId]
       ),
       getPool().query<AiSettingsRow>(
-        `SELECT provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+        `SELECT provider, base_url, model, model_display_name, model_logo, models, logo_library, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
          FROM system_ai_settings WHERE id = 1`
       ),
       pool.query<{ id: string; name: string; prompt: string }>(
@@ -176,34 +182,11 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
          ORDER BY start_time ASC`,
         [userId]
       ),
-      pool.query<{
-        id: string;
-        role: 'user' | 'assistant';
-        content: string;
-        citations: AiCitation[] | null;
-        insertable: string | null;
-        is_error: boolean;
-        tool_calls: AgentToolCall[] | null;
-        thinking: string | null;
-        attachments: AiChatMessage['attachments'] | null;
-      }>(
-        `SELECT id, role, content, citations, insertable, is_error, tool_calls, thinking, attachments
-         FROM ai_chat_messages
-         WHERE user_id = $1
-         ORDER BY created_at ASC`,
-        [userId]
-      ),
-      pool.query<{
-        summary: string;
-        compacted_count: number;
-      }>(
-        `SELECT summary, compacted_count
-         FROM ai_chat_sessions
-         WHERE user_id = $1`,
-        [userId]
-      ),
     ]);
 
+  // Workspace payload carries lightweight snapshot summaries only (id, reason,
+  // title, savedAt) — snapshot bodies can be large and are only needed when the
+  // Version History modal is opened, which fetches them on demand.
   const snapshotsByNote = new Map<string, NoteSnapshot[]>();
   for (const row of snapRes.rows) {
     const list = snapshotsByNote.get(row.note_id) ?? [];
@@ -212,8 +195,8 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
       reason: row.reason,
       savedAt: new Date(row.created_at).getTime(),
       title: row.title,
-      content: row.content_md,
-      metadata: (row.metadata as Record<string, unknown> | null) ?? null,
+      content: '',
+      metadata: null,
     });
     snapshotsByNote.set(row.note_id, list);
   }
@@ -258,6 +241,7 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
       hasAudio: notesWithAudio.has(r.id),
       transcript: segs,
       snapshots: snapshotsByNote.get(r.id) ?? [],
+      snapshotsLoaded: false,
       createdAt: new Date(r.created_at).getTime(),
       updatedAt: new Date(r.updated_at).getTime(),
       content: r.content_md,
@@ -300,25 +284,11 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
     linkedNoteId: r.linked_note_id,
   }));
 
-  const aiMessages: AiChatMessage[] = chatMsgRes.rows.map((r) => ({
-    role: r.role,
-    text: r.content,
-    citations: Array.isArray(r.citations) ? r.citations : [],
-    insertable: r.insertable ?? null,
-    error: Boolean(r.is_error),
-    toolCalls:
-      Array.isArray(r.tool_calls) && r.tool_calls.length
-        ? (r.tool_calls as AgentToolCall[])
-        : undefined,
-    thinking: r.thinking || undefined,
-    attachments:
-      Array.isArray(r.attachments) && r.attachments.length > 0
-        ? r.attachments
-        : undefined,
-  }));
-  const aiChatSummary = chatSessRes.rows[0]?.summary || '';
-  const aiCompactedCount = Number(chatSessRes.rows[0]?.compacted_count || 0);
+  // Chat threads are metadata only; each thread's messages load on demand from
+  // /api/ai/chat/threads/[id] so a workspace sync never ships whole conversations.
+  const aiThreads = await listThreads(pool, userId);
 
+  const trash = await listTrashSummaries(pool, userId);
   const transcriptionCfg = await getTranscriptionConfig();
   const geminiKeyCount = getGeminiApiKeys(transcriptionCfg).length;
   const transcription = {
@@ -336,9 +306,8 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
     recipes,
     proposals,
     calendarEvents,
-    aiMessages,
-    aiChatSummary,
-    aiCompactedCount,
+    aiThreads,
+    trash,
     transcription,
   };
 }
@@ -396,7 +365,7 @@ export interface SyncNoteDerivedOptions {
 
 async function loadAiConfigForClient(client: PoolClient): Promise<AiConfig> {
   const res = await client.query<AiSettingsRow>(
-    `SELECT provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+    `SELECT provider, base_url, model, model_display_name, model_logo, models, logo_library, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
      FROM system_ai_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -505,33 +474,46 @@ export async function resyncWikiLinksForTitle(
   }
 }
 
-export async function resolveNotebookIdByName(
+export async function resolveNotebookByName(
   client: PoolClient,
   folderName?: string | null,
   userIdOverride?: string
-): Promise<string | null> {
+): Promise<{ id: string; name: string } | null> {
   const clean = (folderName || '').trim();
-  if (!clean || clean === 'Unfiled') {
+  if (!clean || clean.toLowerCase() === 'unfiled') {
     return null;
   }
   const userId = userIdOverride || (await getCurrentUserId());
-  const existing = await client.query<{ id: string }>(
-    `SELECT id FROM notebooks WHERE user_id = $1 AND name = $2`,
+  const existing = await client.query<{ id: string; name: string }>(
+    `SELECT id, name
+     FROM notebooks
+     WHERE user_id = $1 AND lower(name) = lower($2)
+     ORDER BY created_at ASC
+     LIMIT 1`,
     [userId, clean]
   );
-  if (existing.rows[0]) return existing.rows[0].id;
+  if (existing.rows[0]) return existing.rows[0];
 
   // Implicit notebook creation must respect the same tier limits as the
   // explicit notebook endpoint.
   await assertNotebookCapacityByUserId(client, userId);
 
-  const created = await client.query<{ id: string }>(
+  const created = await client.query<{ id: string; name: string }>(
     `INSERT INTO notebooks (user_id, name) VALUES ($1, $2)
      ON CONFLICT (user_id, name) DO UPDATE SET name = EXCLUDED.name
-     RETURNING id`,
+     RETURNING id, name`,
     [userId, clean]
   );
-  return created.rows[0]?.id ?? null;
+  return created.rows[0] ?? null;
+}
+
+export async function resolveNotebookIdByName(
+  client: PoolClient,
+  folderName?: string | null,
+  userIdOverride?: string
+): Promise<string | null> {
+  const nb = await resolveNotebookByName(client, folderName, userIdOverride);
+  return nb?.id ?? null;
 }
 
 function parseBackupKeys(enc: string | null | undefined): string[] {
@@ -558,6 +540,7 @@ interface AiSettingsRow {
   model_display_name?: string | null;
   model_logo?: string | null;
   models?: unknown;
+  logo_library?: unknown;
   api_key_enc: string | null;
   api_keys_enc: string | null;
   temperature: number;
@@ -576,18 +559,49 @@ function normalizeTone(tone: string | null | undefined): AiConfig['tone'] {
   return tone === 'executive' || tone === 'detailed' ? tone : 'concise';
 }
 
-function rowToAiConfig(row: AiSettingsRow, activeProfileIdOverride?: string | null): AiConfig {
+async function loadLogoLibrary(): Promise<AiModelLogo[]> {
+  const res = await getPool().query<{ logo_library: unknown }>(
+    `SELECT logo_library FROM system_ai_settings WHERE id = 1`
+  );
+  return sanitizeLogoLibrary(res.rows[0]?.logo_library);
+}
+
+async function persistLogoLibrary(library: AiModelLogo[]): Promise<void> {
+  const json = JSON.stringify(library);
+  const res = await getPool().query(
+    `UPDATE system_ai_settings SET logo_library = $1::jsonb WHERE id = 1`,
+    [json]
+  );
+  if ((res.rowCount ?? 0) === 0) {
+    await getPool().query(
+      `INSERT INTO system_ai_settings (id, logo_library) VALUES (1, $1::jsonb)
+       ON CONFLICT (id) DO UPDATE SET logo_library = EXCLUDED.logo_library`,
+      [json]
+    );
+  }
+}
+
+function rowToAiConfig(
+  row: AiSettingsRow,
+  libraryInput?: unknown,
+  activeProfileIdOverride?: string | null
+): AiConfig {
+  const library = sanitizeLogoLibrary(libraryInput ?? row.logo_library);
+  const models = expandModelOptionsWithLibrary(row.models, library);
   const activeProfileId =
     activeProfileIdOverride !== undefined
       ? activeProfileIdOverride
       : row.active_profile_id ?? null;
+  const modelLogo =
+    models.length > 0 ? activeModelLogo(models, row.model) : row.model_logo || '';
   return {
     provider: row.provider === 'custom' ? 'custom' : 'local',
     endpointUrl: row.base_url || '',
     model: row.model || '',
     modelDisplayName: row.model_display_name || '',
-    modelLogo: row.model_logo || '',
-    models: sanitizeModelOptions(row.models),
+    modelLogo,
+    models,
+    logoLibrary: library,
     apiKey: decryptSecret(row.api_key_enc),
     apiKeys: parseBackupKeys(row.api_keys_enc),
     temperature: Number.isFinite(Number(row.temperature)) ? Number(row.temperature) : 0.3,
@@ -597,8 +611,8 @@ function rowToAiConfig(row: AiSettingsRow, activeProfileIdOverride?: string | nu
   };
 }
 
-function rowToAiProviderProfile(row: AiProfileRow): AiProviderProfile {
-  const config = rowToAiConfig(row);
+function rowToAiProviderProfile(row: AiProfileRow, libraryInput?: unknown): AiProviderProfile {
+  const config = rowToAiConfig(row, libraryInput);
   return {
     id: row.id,
     name: row.name,
@@ -655,11 +669,18 @@ function sanitizeAiConfigInput(input: AiConfigMergeInput): AiConfigMergeInput {
 async function persistSystemAiSettings(
   config: AiConfig,
   activeProfileId: string | null
-): Promise<ReturnType<typeof sealAiConfigSecrets>> {
+): Promise<{ stored: ReturnType<typeof sealAiConfigSecrets>; config: AiConfig }> {
+  const existingLibrary = await loadLogoLibrary();
+  const normalized = normalizeModelOptionsForStorage(config.models || [], existingLibrary);
+  const expandedModels = expandModelOptionsWithLibrary(normalized.models, normalized.library);
+  const resolvedModelLogo =
+    expandedModels.length > 0
+      ? activeModelLogo(expandedModels, config.model)
+      : config.modelLogo || '';
   const stored = sealAiConfigSecrets(config);
   await getPool().query(
-    `INSERT INTO system_ai_settings (id, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, now())
+    `INSERT INTO system_ai_settings (id, provider, base_url, model, model_display_name, model_logo, models, logo_library, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13, now())
      ON CONFLICT (id) DO UPDATE SET
        provider = EXCLUDED.provider,
        base_url = EXCLUDED.base_url,
@@ -667,6 +688,7 @@ async function persistSystemAiSettings(
        model_display_name = EXCLUDED.model_display_name,
        model_logo = EXCLUDED.model_logo,
        models = EXCLUDED.models,
+       logo_library = EXCLUDED.logo_library,
        api_key_enc = EXCLUDED.api_key_enc,
        api_keys_enc = EXCLUDED.api_keys_enc,
        temperature = EXCLUDED.temperature,
@@ -679,8 +701,9 @@ async function persistSystemAiSettings(
       config.endpointUrl,
       config.model,
       config.modelDisplayName || '',
-      config.modelLogo || '',
-      JSON.stringify(config.models || []),
+      expandedModels.length > 0 ? '' : config.modelLogo || '',
+      JSON.stringify(normalized.models),
+      JSON.stringify(normalized.library),
       stored.apiKeyEncrypted,
       stored.apiKeysEncrypted,
       config.temperature,
@@ -689,13 +712,20 @@ async function persistSystemAiSettings(
       activeProfileId,
     ]
   );
-  return stored;
+  const resolvedConfig: AiConfig = {
+    ...config,
+    modelLogo: resolvedModelLogo,
+    models: expandedModels,
+    logoLibrary: normalized.library,
+    activeProfileId,
+  };
+  return { stored, config: resolvedConfig };
 }
 
 export async function getAiConfigFromDb(_userIdOverride?: string): Promise<AiConfig> {
   await ensureDatabaseReady();
   const res = await getPool().query<AiSettingsRow>(
-    `SELECT provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
+    `SELECT provider, base_url, model, model_display_name, model_logo, models, logo_library, api_key_enc, api_keys_enc, temperature, tone, system_prompt, active_profile_id
      FROM system_ai_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -714,20 +744,12 @@ export async function saveGlobalAiConfig(body: AiConfigMergeInput): Promise<AiCo
   const merged = mergeAiConfigSecrets(sanitizeAiConfigInput(body), existing);
   const activeProfileId = merged.activeProfileId ?? null;
 
-  const stored = await persistSystemAiSettings(merged, activeProfileId);
+  const persisted = await persistSystemAiSettings(merged, activeProfileId);
 
   return {
-    provider: merged.provider,
-    endpointUrl: merged.endpointUrl,
-    model: merged.model,
-    modelDisplayName: merged.modelDisplayName || '',
-    modelLogo: merged.modelLogo || '',
-    models: merged.models || [],
-    apiKey: stored.apiKeyPlain,
-    apiKeys: stored.backupKeys,
-    temperature: merged.temperature,
-    tone: merged.tone,
-    systemPrompt: merged.systemPrompt,
+    ...persisted.config,
+    apiKey: persisted.stored.apiKeyPlain,
+    apiKeys: persisted.stored.backupKeys,
     activeProfileId,
   };
 }
@@ -737,13 +759,14 @@ export async function saveGlobalAiConfig(body: AiConfigMergeInput): Promise<AiCo
  */
 export async function listAiProviderProfiles(): Promise<AiProviderProfile[]> {
   await ensureDatabaseReady();
+  const library = await loadLogoLibrary();
   const res = await getPool().query<AiProfileRow>(
     `SELECT id, name, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
      FROM system_ai_profiles
      ORDER BY updated_at DESC`
   );
 
-  return res.rows.map(rowToAiProviderProfile);
+  return res.rows.map((row) => rowToAiProviderProfile(row, library));
 }
 
 export async function saveAiProviderProfile(input: {
@@ -751,7 +774,7 @@ export async function saveAiProviderProfile(input: {
   name: string;
   config: AiConfigMergeInput;
   activate?: boolean;
-}): Promise<{ profile: AiProviderProfile; aiConfig?: AiConfig }> {
+}): Promise<{ profile: AiProviderProfile; aiConfig?: AiConfig; logoLibrary: AiModelLogo[] }> {
   await ensureDatabaseReady();
   const cleanName = input.name.trim().slice(0, 80);
   if (!cleanName) {
@@ -773,10 +796,19 @@ export async function saveAiProviderProfile(input: {
     }
   }
 
+  const library = await loadLogoLibrary();
   const baseConfig: AiConfig = existingProfile
-    ? rowToAiConfig(existingProfile)
+    ? rowToAiConfig(existingProfile, library)
     : { ...EMPTY_AI_CONFIG, endpointUrl: '', model: '' };
   const merged = mergeAiConfigSecrets(sanitizeAiConfigInput(input.config), baseConfig);
+  const normalized = normalizeModelOptionsForStorage(merged.models || [], library);
+  const expandedModels = expandModelOptionsWithLibrary(normalized.models, normalized.library);
+  const resolvedModelLogo =
+    expandedModels.length > 0
+      ? activeModelLogo(expandedModels, merged.model)
+      : merged.modelLogo || '';
+  const storedModelLogo = expandedModels.length > 0 ? '' : merged.modelLogo || '';
+  await persistLogoLibrary(normalized.library);
   const stored = sealAiConfigSecrets(merged);
 
   let row: { id: string; updated_at: Date };
@@ -794,8 +826,8 @@ export async function saveAiProviderProfile(input: {
         merged.endpointUrl,
         merged.model,
         merged.modelDisplayName || '',
-        merged.modelLogo || '',
-        JSON.stringify(merged.models || []),
+        storedModelLogo,
+        JSON.stringify(normalized.models),
         stored.apiKeyEncrypted,
         stored.apiKeysEncrypted,
         merged.temperature,
@@ -819,8 +851,8 @@ export async function saveAiProviderProfile(input: {
         merged.endpointUrl,
         merged.model,
         merged.modelDisplayName || '',
-        merged.modelLogo || '',
-        JSON.stringify(merged.models || []),
+        storedModelLogo,
+        JSON.stringify(normalized.models),
         stored.apiKeyEncrypted,
         stored.apiKeysEncrypted,
         merged.temperature,
@@ -838,8 +870,8 @@ export async function saveAiProviderProfile(input: {
     endpointUrl: merged.endpointUrl,
     model: merged.model,
     modelDisplayName: merged.modelDisplayName || '',
-    modelLogo: merged.modelLogo || '',
-    models: merged.models || [],
+    modelLogo: resolvedModelLogo,
+    models: expandedModels,
     apiKey: stored.apiKeyPlain,
     apiKeys: stored.backupKeys,
     temperature: merged.temperature,
@@ -854,8 +886,9 @@ export async function saveAiProviderProfile(input: {
       endpointUrl: merged.endpointUrl,
       model: merged.model,
       modelDisplayName: merged.modelDisplayName || '',
-      modelLogo: merged.modelLogo || '',
-      models: merged.models || [],
+      modelLogo: resolvedModelLogo,
+      models: expandedModels,
+      logoLibrary: normalized.library,
       apiKey: stored.apiKeyPlain,
       apiKeys: stored.backupKeys,
       temperature: merged.temperature,
@@ -863,16 +896,26 @@ export async function saveAiProviderProfile(input: {
       systemPrompt: merged.systemPrompt,
       activeProfileId: profile.id,
     };
-    await persistSystemAiSettings(activeConfig, profile.id);
-    return { profile, aiConfig: activeConfig };
+    const persisted = await persistSystemAiSettings(activeConfig, profile.id);
+    return {
+      profile,
+      aiConfig: {
+        ...persisted.config,
+        apiKey: persisted.stored.apiKeyPlain,
+        apiKeys: persisted.stored.backupKeys,
+        activeProfileId: profile.id,
+      },
+      logoLibrary: persisted.config.logoLibrary ?? normalized.library,
+    };
   }
 
-  return { profile };
+  return { profile, logoLibrary: normalized.library };
 }
 
 export async function activateAiProviderProfile(profileId: string): Promise<AiConfig | null> {
   await ensureDatabaseReady();
   const pool = getPool();
+  const library = await loadLogoLibrary();
   const res = await pool.query<AiProfileRow>(
     `SELECT id, name, provider, base_url, model, model_display_name, model_logo, models, api_key_enc, api_keys_enc, temperature, tone, system_prompt, updated_at
      FROM system_ai_profiles
@@ -882,10 +925,15 @@ export async function activateAiProviderProfile(profileId: string): Promise<AiCo
   const row = res.rows[0];
   if (!row) return null;
 
-  const config = rowToAiConfig(row);
+  const config = rowToAiConfig(row, library);
   const activeConfig: AiConfig = { ...config, activeProfileId: row.id };
-  await persistSystemAiSettings(activeConfig, row.id);
-  return activeConfig;
+  const persisted = await persistSystemAiSettings(activeConfig, row.id);
+  return {
+    ...persisted.config,
+    apiKey: persisted.stored.apiKeyPlain,
+    apiKeys: persisted.stored.backupKeys,
+    activeProfileId: row.id,
+  };
 }
 
 export async function deleteAiProviderProfile(profileId: string): Promise<boolean> {
@@ -982,6 +1030,7 @@ export async function clearWorkspaceData(): Promise<void> {
   const userId = await getCurrentUserId();
   await withTransaction(async (client) => {
     const userTables = [
+      'password_reset_tokens',
       'action_proposals',
       'note_snapshots',
       'transcript_segments',
@@ -992,6 +1041,7 @@ export async function clearWorkspaceData(): Promise<void> {
       'note_links',
       'note_chunks',
       'flashcards',
+      'ai_chat_threads',
       'ai_chat_messages',
       'ai_chat_sessions',
       'chat_attachments',

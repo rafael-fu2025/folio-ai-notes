@@ -29,11 +29,33 @@ export const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
   password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
   name: z.string().trim().min(1).max(100).optional(),
+  /** Optional owner-bootstrap token for production deployments (FOLIO_BOOTSTRAP_TOKEN). */
+  bootstrapToken: z.string().trim().max(256).optional(),
 });
 
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().min(1).max(254),
   password: z.string().min(1).max(128),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().trim().min(20, 'This reset link is invalid or has expired.').max(200),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+});
+
+// ---------- Email ----------
+
+export const shareEmailSchema = z.object({
+  to: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
+  message: z.string().trim().max(1000).optional(),
+});
+
+export const adminEmailTestSchema = z.object({
+  to: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254).optional(),
 });
 
 // ---------- Notes / notebooks ----------
@@ -158,6 +180,8 @@ export const transcriptCorrectionsApplySchema = z.object({
 /** Request body for AI transcript correction suggestions (never writes). */
 export const aiTranscriptCorrectSchema = z.object({
   noteId: uuidSchema,
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 // ---------- Proposals / recipes ----------
@@ -176,6 +200,7 @@ export const recipeCreateSchema = z.object({
 export const aiModelOptionSchema = z.object({
   id: z.string().trim().min(1).max(200),
   displayName: z.string().trim().max(120).optional(),
+  logoId: z.string().trim().max(64).optional(),
   logo: z
     .string()
     .trim()
@@ -216,6 +241,13 @@ export const transcriptionConfigSchema = z.object({
   vocabulary: z.string().max(20_000).optional(),
 });
 
+export const webSearchConfigSchema = z.object({
+  serperApiKey: z.string().max(4000).optional(),
+  clearSerperApiKey: z.boolean().optional(),
+  serperApiKeys: z.array(z.string().max(4000)).max(20).optional(),
+  clearSerperApiKeys: z.boolean().optional(),
+});
+
 export const aiProfileSchema = z.object({
   id: uuidSchema.nullable().optional(),
   name: z.string().trim().min(1, 'Profile name is required.').max(80),
@@ -227,18 +259,43 @@ export const aiConfigUpdateSchema = aiConfigSchema;
 
 // ---------- AI requests ----------
 
-export const aiScopeSchema = z.enum(['note', 'meetings', 'all']);
+/** What the assistant may use as context. `notebook` = the chat thread's notebook only. */
+export const aiScopeSchema = z.enum(['note', 'notebook', 'meetings', 'all']);
 
 export const chatTurnSchema = z.object({
   role: z.enum(['user', 'assistant']),
   content: z.string().max(20_000),
 });
 
+/** Which conversation a chat request belongs to. */
+export const aiThreadKindSchema = z.enum(['workspace', 'unfiled', 'notebook']);
+
+export const aiThreadCreateSchema = z
+  .object({
+    kind: aiThreadKindSchema,
+    /** Required for `notebook` threads; ignored otherwise. */
+    notebookId: uuidSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.kind === 'notebook' && !value.notebookId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['notebookId'],
+        message: 'notebookId is required for a notebook thread.',
+      });
+    }
+  });
+
 export const aiChatSchema = z
   .object({
     question: z.string().trim().max(20_000).default(''),
     scope: aiScopeSchema.optional(),
     noteId: uuidSchema.nullable().optional(),
+    /**
+     * Conversation this turn belongs to. Omitted → the user's "All notebooks"
+     * thread, so older clients keep working.
+     */
+    threadId: uuidSchema.optional(),
     stream: z.boolean().optional(),
     history: z.array(chatTurnSchema).max(50).optional(),
   /** Chat attachments to include as model context (text + vision images). */
@@ -268,22 +325,30 @@ export const briefLayoutSchema = z.enum(['hybrid', 'checkin', 'lecture', 'interv
 export const aiBriefSchema = z.object({
   noteId: uuidSchema,
   layout: briefLayoutSchema.optional(),
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const aiLiveNoteSchema = z.object({
   noteId: uuidSchema,
   /** Current note draft (may include notes streamed in earlier live increments). */
   content: z.string().max(2_000_000).optional(),
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const aiNoteMetaSchema = z.object({
   noteId: uuidSchema,
   /** Current note content; falls back to the stored note server-side. */
   content: z.string().max(2_000_000).optional(),
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const aiEnhanceSchema = z.object({
   noteId: uuidSchema,
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const transformModeSchema = z.enum([
@@ -304,6 +369,8 @@ export const aiTransformSchema = z.object({
   selectedText: z.string().max(100_000).optional(),
   targetLanguage: z.string().trim().min(1).max(40).optional(),
   customPrompt: z.string().trim().max(5000).optional(),
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const aiStudySchema = z.object({
@@ -319,6 +386,8 @@ export const aiStudySchema = z.object({
     )
     .max(30)
     .optional(),
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const aiRecipeRunSchema = z.object({
@@ -327,10 +396,14 @@ export const aiRecipeRunSchema = z.object({
     name: z.string().trim().max(120).optional(),
     prompt: z.string().trim().min(1).max(10_000),
   }),
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 export const aiProposalsSchema = z.object({
   noteId: uuidSchema,
+  /** Optional model chosen in the AI chat (must be one of the configured models). */
+  model: z.string().trim().max(200).optional(),
 });
 
 // ---------- Web clip / media / import ----------

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { AiConfig } from '@/lib/types';
@@ -13,7 +13,24 @@ vi.mock('@/lib/ai/provider', async (importOriginal) => {
   };
 });
 
-import { chunkNoteText, formatVectorLiteral, syncNoteChunks } from '@/lib/ai/rag';
+// retrieveRelevantChunks reaches the database through the pool; capture its queries.
+const poolQueryMock = vi.fn();
+vi.mock('@/lib/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/db')>();
+  return {
+    ...actual,
+    ensureDatabaseReady: vi.fn(async () => undefined),
+    getPool: () => ({ query: poolQueryMock }),
+  };
+});
+
+import {
+  chunkNoteText,
+  formatVectorLiteral,
+  notebookFilterSql,
+  retrieveRelevantChunks,
+  syncNoteChunks,
+} from '@/lib/ai/rag';
 
 interface RecordedQuery {
   sql: string;
@@ -169,5 +186,58 @@ describe('syncNoteChunks', () => {
     expect(inserts[0][4]).toBeNull();
     expect(inserts[0][6]).toBeNull();
     expect(inserts[0][7]).toBeNull();
+  });
+});
+
+describe('notebook-scoped retrieval', () => {
+  const HIT = { note_id: 'n1', title: 'T', note_type: 'Note', folder: 'Alpha', content: 'c', score: 0.9 };
+  // LOCAL_CONFIG already has an endpoint, so embeddings are "configured".
+  const WITHOUT_EMBEDDINGS: AiConfig = { ...LOCAL_CONFIG, endpointUrl: '' };
+
+  beforeEach(() => {
+    poolQueryMock.mockReset();
+    poolQueryMock.mockResolvedValue({ rows: [HIT], rowCount: 1 });
+    generateEmbeddingMock.mockReset();
+    generateEmbeddingMock.mockResolvedValue([0.1, 0.2, 0.3]);
+  });
+
+  it('renders a notebook filter as SQL plus a trailing bind parameter', () => {
+    expect(notebookFilterSql(undefined, 9)).toEqual({ sql: '', params: [] });
+    expect(notebookFilterSql({ unfiled: true }, 9)).toEqual({ sql: 'AND n.notebook_id IS NULL', params: [] });
+    expect(notebookFilterSql({ notebookId: 'nb-1' }, 9)).toEqual({ sql: 'AND n.notebook_id = $9', params: ['nb-1'] });
+    expect(notebookFilterSql({ notebookId: 'nb-1' }, 6)).toEqual({ sql: 'AND n.notebook_id = $6', params: ['nb-1'] });
+  });
+
+  it('binds the notebook after the semantic query’s existing parameters ($9)', async () => {
+    const out = await retrieveRelevantChunks('u1', 'query', LOCAL_CONFIG, 8, false, { notebookId: 'nb-1' });
+    expect(out.map((c) => c.noteId)).toEqual(['n1']);
+    const [sql, params] = poolQueryMock.mock.calls[0];
+    expect(sql).toContain('AND n.notebook_id = $9');
+    expect(params).toHaveLength(9);
+    expect(params[8]).toBe('nb-1'); // appended after the 8 existing parameters
+  });
+
+  it('limits Unfiled chats to notes without a notebook, adding no parameter', async () => {
+    await retrieveRelevantChunks('u1', 'query', LOCAL_CONFIG, 8, false, { unfiled: true });
+    const [sql, params] = poolQueryMock.mock.calls[0];
+    expect(sql).toContain('AND n.notebook_id IS NULL');
+    expect(params).toHaveLength(8);
+  });
+
+  it('leaves the query untouched when no notebook filter is given', async () => {
+    await retrieveRelevantChunks('u1', 'query', LOCAL_CONFIG, 8, false);
+    const [sql, params] = poolQueryMock.mock.calls[0];
+    expect(sql).not.toContain('AND n.notebook_id'); // the join stays; no filter clause is added
+    expect(params).toHaveLength(8);
+  });
+
+  it('applies the same filter on the full-text fallback ($6 there)', async () => {
+    await retrieveRelevantChunks('u1', 'query', WITHOUT_EMBEDDINGS, 8, false, { notebookId: 'nb-1' });
+    expect(generateEmbeddingMock).not.toHaveBeenCalled();
+    const [sql, params] = poolQueryMock.mock.calls[0];
+    expect(sql).toContain("plainto_tsquery('english', $2)");
+    expect(sql).toContain('AND n.notebook_id = $6');
+    expect(params).toHaveLength(6);
+    expect(params[5]).toBe('nb-1');
   });
 });

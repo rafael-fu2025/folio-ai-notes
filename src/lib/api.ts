@@ -1,4 +1,5 @@
 import { ZodError, type ZodType } from 'zod';
+import { getClientIp } from './clientIp';
 
 export class HttpError extends Error {
   readonly status: number;
@@ -141,6 +142,13 @@ export async function readJson<T>(req: Request, schema: ZodType<T>, maxBytes = 1
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * Body limit for AI configuration payloads. Model logos are embedded as data
+ * URLs (up to ~700 KB each for legacy uploads), so several configured models
+ * can easily exceed the default 1 MB JSON limit.
+ */
+export const AI_CONFIG_MAX_REQUEST_BYTES = 16 * 1024 * 1024;
+
 export function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim());
 }
@@ -172,12 +180,7 @@ export function parseIntParam(
 }
 
 export function getRequestIp(req: Request): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
-  }
-  return req.headers.get('x-real-ip')?.trim() || 'unknown';
+  return getClientIp(req);
 }
 
 function getExtraAllowedOriginHosts(): Set<string> {

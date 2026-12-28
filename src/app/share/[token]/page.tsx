@@ -1,6 +1,13 @@
 import Link from 'next/link';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { FileText, ArrowLeft } from 'lucide-react';
+import {
+  remarkLineBreaks,
+  remarkShareAttachments,
+  remarkWikiLinks,
+} from '@/lib/shareMarkdown';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,7 +36,7 @@ export default async function SharedNotePage({ params }: { params: { token: stri
   const isExpired = hasExpiry && (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now());
   if (!note || note.is_private || isExpired) {
     return (
-      <div className="min-h-screen bg-paper-50 text-ink-900 flex items-center justify-center px-4">
+      <div className="h-full overflow-y-auto bg-paper-50 text-ink-900 flex items-center justify-center px-4">
         <div className="max-w-md w-full r-panel bg-white border border-paper-200 p-6 text-center space-y-3 shadow-sm">
           <FileText className="w-8 h-8 mx-auto text-ink-400" />
           <h1 className="text-base font-semibold">Shared Note Unavailable</h1>
@@ -48,10 +55,8 @@ export default async function SharedNotePage({ params }: { params: { token: stri
     );
   }
 
-  const lines = (note.content_md || '').split('\n');
-
   return (
-    <div className="min-h-screen bg-paper-50 text-ink-900 py-10 px-4">
+    <div className="h-full overflow-y-auto bg-paper-50 text-ink-900 py-10 px-4">
       <article className="max-w-3xl mx-auto r-panel bg-white border border-paper-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-paper-200 flex items-center justify-between bg-paper-50/70">
           <div className="flex items-center gap-2 text-xs text-ink-500">
@@ -95,63 +100,47 @@ export default async function SharedNotePage({ params }: { params: { token: stri
             </div>
           )}
 
-          <div className="pt-2 space-y-2.5 text-sm leading-relaxed text-ink-800">
-            {lines.map((line, i) => {
-              if (!line.trim()) return <div key={i} className="h-2" />;
-              if (line.startsWith('### ')) {
-                return (
-                  <h3 key={i} className="text-base font-semibold text-ink-950 pt-3">
-                    {line.slice(4)}
-                  </h3>
-                );
-              }
-              if (line.startsWith('## ')) {
-                return (
-                  <h2 key={i} className="text-lg font-semibold text-ink-950 pt-4">
-                    {line.slice(3)}
-                  </h2>
-                );
-              }
-              if (line.startsWith('# ')) {
-                return (
-                  <h1 key={i} className="text-xl font-semibold text-ink-950 pt-4">
-                    {line.slice(2)}
-                  </h1>
-                );
-              }
-              if (line.startsWith('- [x] ') || line.startsWith('- [X] ')) {
-                return (
-                  <div key={i} className="flex items-start gap-2 text-ink-500 line-through">
-                    <span className="mt-0.5">&#9745;</span>
-                    <span>{line.slice(6)}</span>
-                  </div>
-                );
-              }
-              if (line.startsWith('- [ ] ')) {
-                return (
-                  <div key={i} className="flex items-start gap-2">
-                    <span className="mt-0.5 text-ink-400">&#9744;</span>
-                    <span>{line.slice(6)}</span>
-                  </div>
-                );
-              }
-              if (line.startsWith('- ') || line.startsWith('* ')) {
-                return (
-                  <div key={i} className="flex items-start gap-2 pl-2">
-                    <span className="text-ink-400">&bull;</span>
-                    <span>{line.slice(2)}</span>
-                  </div>
-                );
-              }
-              if (line.startsWith('> ')) {
-                return (
-                  <blockquote key={i} className="border-l-2 border-paper-300 pl-3 italic text-ink-600">
-                    {line.slice(2)}
-                  </blockquote>
-                );
-              }
-              return <p key={i}>{line}</p>;
-            })}
+          <div className="markdown-body text-sm leading-7 text-ink-800 pt-2">
+            {note.content_md?.trim() ? (
+              <Markdown
+                remarkPlugins={[
+                  remarkGfm,
+                  remarkLineBreaks,
+                  remarkWikiLinks,
+                  [remarkShareAttachments, { shareToken: params.token }],
+                ]}
+                components={{
+                  a: ({ href, children }) => {
+                    const external = typeof href === 'string' && /^https?:\/\//i.test(href);
+                    return (
+                      <a
+                        href={href}
+                        target={external ? '_blank' : undefined}
+                        rel={external ? 'noopener noreferrer nofollow' : undefined}
+                      >
+                        {children}
+                      </a>
+                    );
+                  },
+                  img: ({ src, alt }) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={typeof src === 'string' ? src : ''}
+                      alt={alt || 'Attachment'}
+                    />
+                  ),
+                  table: ({ children }) => (
+                    <div className="overflow-x-auto">
+                      <table>{children}</table>
+                    </div>
+                  ),
+                }}
+              >
+                {note.content_md}
+              </Markdown>
+            ) : (
+              <p className="text-ink-400">This note is empty.</p>
+            )}
           </div>
         </div>
       </article>

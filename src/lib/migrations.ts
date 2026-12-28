@@ -607,6 +607,300 @@ const aiModelOptionsMigration: Migration = {
   },
 };
 
+/**
+ * Version 11: shared rate-limit buckets so limits are enforced across multiple
+ * app instances (atomic fixed-window counter keyed by scope + client IP).
+ */
+const rateLimitBucketsMigration: Migration = {
+  version: 11,
+  name: 'rate-limit-buckets',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+        key      TEXT PRIMARY KEY,
+        hits     INT NOT NULL DEFAULT 0,
+        reset_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_rate_limit_buckets_reset_at
+        ON rate_limit_buckets (reset_at);
+    `);
+  },
+};
+
+/**
+ * Version 12: pending approvals for gated agentic write tools. A row stores the
+ * exact tool name + arguments the model proposed; the action only executes when
+ * the user approves, so a prompt-injected model cannot silently mutate notes.
+ */
+const agentToolApprovalsMigration: Migration = {
+  version: 12,
+  name: 'agent-tool-approvals',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS agent_tool_approvals (
+        id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message_id    UUID REFERENCES ai_chat_messages(id) ON DELETE CASCADE,
+        tool_call_id  TEXT NOT NULL,
+        tool_name     TEXT NOT NULL,
+        arguments     JSONB NOT NULL DEFAULT '{}'::jsonb,
+        status        TEXT NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+        result_output TEXT,
+        result_error  BOOLEAN NOT NULL DEFAULT false,
+        expires_at    TIMESTAMPTZ NOT NULL,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        decided_at    TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_tool_approvals_user_status
+        ON agent_tool_approvals (user_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_tool_approvals_message
+        ON agent_tool_approvals (message_id);
+    `);
+  },
+};
+
+/**
+ * Version 13: index notes by (user_id, notebook_id) for fast notebook filtering
+ * and counts without altering any existing rows.
+ */
+const notesNotebookIndexMigration: Migration = {
+  version: 13,
+  name: 'notes-notebook-index',
+  up: async (client) => {
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_notes_user_notebook
+        ON notes (user_id, notebook_id);
+    `);
+  },
+};
+
+/**
+ * Version 14: notebook-scoped AI chats. Adds `ai_chat_threads`, links chat
+ * messages and compaction sessions to a thread, and moves every user's existing
+ * conversation (messages + summary) onto their "All notebooks" thread.
+ * Additive and idempotent: no chat rows are deleted or rewritten.
+ */
+const aiChatThreadsMigration: Migration = {
+  version: 14,
+  name: 'ai-chat-threads',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS ai_chat_threads (
+        id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id     UUID NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('workspace', 'unfiled', 'notebook')),
+        notebook_id UUID REFERENCES notebooks(id) ON DELETE SET NULL,
+        title       TEXT NOT NULL DEFAULT '',
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT fk_ai_chat_threads_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+    // One fixed thread per user for the workspace and for Unfiled. Notebook
+    // threads are unique per notebook; once a notebook is deleted its thread
+    // (notebook_id NULL) is exempt so it can be kept as a previous chat.
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_chat_threads_fixed
+        ON ai_chat_threads (user_id, kind)
+        WHERE kind IN ('workspace', 'unfiled');
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_chat_threads_notebook
+        ON ai_chat_threads (user_id, notebook_id)
+        WHERE notebook_id IS NOT NULL;
+    `);
+
+    await client.query(`
+      ALTER TABLE ai_chat_messages
+        ADD COLUMN IF NOT EXISTS thread_id UUID REFERENCES ai_chat_threads(id) ON DELETE CASCADE;
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_thread
+        ON ai_chat_messages (thread_id, created_at ASC);
+    `);
+    await client.query(`
+      ALTER TABLE ai_chat_sessions
+        ADD COLUMN IF NOT EXISTS thread_id UUID REFERENCES ai_chat_threads(id) ON DELETE CASCADE;
+    `);
+
+    // Backfill: each user's existing conversation becomes their "All notebooks" thread.
+    await client.query(`
+      INSERT INTO ai_chat_threads (user_id, kind, title)
+      SELECT DISTINCT user_id, 'workspace', 'All notebooks'
+      FROM (
+        SELECT user_id FROM ai_chat_messages
+        UNION
+        SELECT user_id FROM ai_chat_sessions
+      ) AS existing
+      ON CONFLICT DO NOTHING;
+    `);
+    await client.query(`
+      UPDATE ai_chat_messages AS m
+      SET thread_id = t.id
+      FROM ai_chat_threads AS t
+      WHERE t.user_id = m.user_id AND t.kind = 'workspace' AND m.thread_id IS NULL;
+    `);
+    await client.query(`
+      UPDATE ai_chat_sessions AS s
+      SET thread_id = t.id
+      FROM ai_chat_threads AS t
+      WHERE t.user_id = s.user_id AND t.kind = 'workspace' AND s.thread_id IS NULL;
+    `);
+
+    // Compaction state is per thread now: one summary per thread instead of per user.
+    await client.query(`ALTER TABLE ai_chat_sessions DROP CONSTRAINT IF EXISTS ai_chat_sessions_pkey;`);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_chat_sessions_thread
+        ON ai_chat_sessions (thread_id);
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_ai_chat_sessions_user
+        ON ai_chat_sessions (user_id);
+    `);
+  },
+};
+
+/**
+ * Version 15: web search settings (Serper API key, encrypted at rest) for the
+ * assistant's `web_search` / `fetch_web_page` tools. Additive: one singleton
+ * settings row, no existing rows touched.
+ */
+const webSearchSettingsMigration: Migration = {
+  version: 15,
+  name: 'web-search-settings',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS system_web_search_settings (
+        id             INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+        serper_api_key_enc TEXT,
+        updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      INSERT INTO system_web_search_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+    `);
+  },
+};
+
+/**
+ * Version 16: Serper backup API keys for web search rotation (primary +
+ * encrypted backup list, like the AI and transcription keys). Additive column.
+ */
+const webSearchBackupKeysMigration: Migration = {
+  version: 16,
+  name: 'web-search-backup-keys',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_web_search_settings
+        ADD COLUMN IF NOT EXISTS serper_api_keys_enc TEXT;
+    `);
+  },
+};
+
+/**
+ * Version 17: single-use password reset tokens (stored as SHA-256 hashes).
+ * Additive: new table only, no existing rows touched.
+ */
+const passwordResetTokensMigration: Migration = {
+  version: 17,
+  name: 'password-reset-tokens',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash  TEXT NOT NULL UNIQUE,
+        expires_at  TIMESTAMPTZ NOT NULL,
+        used_at     TIMESTAMPTZ,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user
+        ON password_reset_tokens (user_id);
+      CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires
+        ON password_reset_tokens (expires_at);
+    `);
+  },
+};
+
+/**
+ * Version 18: recoverable note deletion ("Trash"). A deleted note's body,
+ * transcript, snapshots, attachment/audio blobs and flashcard links are stored
+ * for 30 days so a wrong deletion can be undone. Additive: new tables only.
+ */
+const noteTrashMigration: Migration = {
+  version: 18,
+  name: 'note-trash',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS note_trash (
+        id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        original_note_id UUID NOT NULL,
+        title            TEXT NOT NULL DEFAULT '',
+        note_type        TEXT NOT NULL DEFAULT 'Note',
+        notebook_name    TEXT,
+        preview          TEXT NOT NULL DEFAULT '',
+        word_count       INT NOT NULL DEFAULT 0,
+        char_count       INT NOT NULL DEFAULT 0,
+        is_empty         BOOLEAN NOT NULL DEFAULT true,
+        deleted_via      TEXT NOT NULL DEFAULT 'user',
+        payload          JSONB NOT NULL,
+        deleted_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at       TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_note_trash_user_deleted
+        ON note_trash (user_id, deleted_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_note_trash_expires
+        ON note_trash (expires_at);
+
+      CREATE TABLE IF NOT EXISTS note_trash_blobs (
+        id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        trash_id     UUID NOT NULL REFERENCES note_trash(id) ON DELETE CASCADE,
+        kind         TEXT NOT NULL CHECK (kind IN ('attachment', 'audio')),
+        original_id  UUID NOT NULL,
+        filename     TEXT,
+        mime_type    TEXT NOT NULL,
+        size_bytes   INT NOT NULL,
+        duration_ms  INT,
+        data         BYTEA NOT NULL,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_note_trash_blobs_trash
+        ON note_trash_blobs (trash_id);
+    `);
+  },
+};
+
+/**
+ * Version 19: server-built preview stored with each pending write approval so
+ * the user sees the exact note/event being changed (title, preview, word
+ * count, flags, revision) and stale targets can be re-reviewed. Additive.
+ */
+const agentApprovalPreviewMigration: Migration = {
+  version: 19,
+  name: 'agent-approval-preview',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE agent_tool_approvals ADD COLUMN IF NOT EXISTS preview JSONB;
+    `);
+  },
+};
+
+/**
+ * Version 20: shared model logo library. Model options reference logos by id
+ * and the image data is stored once in system_ai_settings.logo_library so
+ * reusing a logo across models does not duplicate storage. Additive.
+ */
+const aiLogoLibraryMigration: Migration = {
+  version: 20,
+  name: 'ai-logo-library',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_ai_settings
+        ADD COLUMN IF NOT EXISTS logo_library JSONB NOT NULL DEFAULT '[]'::jsonb;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -618,6 +912,16 @@ export const MIGRATIONS: Migration[] = [
   chatAttachmentsMigration,
   aiModelLogoMigration,
   aiModelOptionsMigration,
+  rateLimitBucketsMigration,
+  agentToolApprovalsMigration,
+  notesNotebookIndexMigration,
+  aiChatThreadsMigration,
+  webSearchSettingsMigration,
+  webSearchBackupKeysMigration,
+  passwordResetTokensMigration,
+  noteTrashMigration,
+  agentApprovalPreviewMigration,
+  aiLogoLibraryMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

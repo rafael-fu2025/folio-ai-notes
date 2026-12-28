@@ -61,7 +61,32 @@ export function VersionHistoryModal({
   onDeleteSnapshot,
   onToast,
 }: VersionHistoryModalProps) {
-  const store = useWorkspaceStore();
+  // Narrow subscriptions: snapshot actions are stable, so unrelated store
+  // updates (notes, AI streaming, etc.) no longer re-render this modal.
+  const saveSnapshot = useWorkspaceStore((s) => s.saveSnapshot);
+  const renameSnapshot = useWorkspaceStore((s) => s.renameSnapshot);
+  const loadNoteSnapshots = useWorkspaceStore((s) => s.loadNoteSnapshots);
+
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
+
+  // The workspace payload only carries snapshot summaries. Load full snapshot
+  // bodies the first time the modal opens for a note.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (note.snapshotsLoaded) return;
+    let cancelled = false;
+    setSnapshotsLoading(true);
+    setSnapshotsError(null);
+    void loadNoteSnapshots(note.id).then((ok) => {
+      if (cancelled) return;
+      setSnapshotsLoading(false);
+      if (!ok) setSnapshotsError('Could not load version history.');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, note.id, note.snapshotsLoaded, loadNoteSnapshots]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('diff');
@@ -300,7 +325,7 @@ export function VersionHistoryModal({
     if (savingSnapshot) return;
     setSavingSnapshot(true);
     const label = newLabel.trim() || 'Manual snapshot';
-    const ok = await store.saveSnapshot(note.id, label, {
+    const ok = await saveSnapshot(note.id, label, {
       title: note.title,
       content: note.content,
     });
@@ -320,7 +345,7 @@ export function VersionHistoryModal({
       return;
     }
     setRenamingBusy(true);
-    const ok = await store.renameSnapshot(note.id, snapId, trimmed);
+    const ok = await renameSnapshot(note.id, snapId, trimmed);
     setRenamingBusy(false);
     setRenamingId(null);
     if (ok) {
@@ -475,7 +500,30 @@ export function VersionHistoryModal({
 
             {/* Snapshot Cards List */}
             <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-4">
-              {snapshots.length === 0 ? (
+              {snapshotsLoading ? (
+                <div className="py-12 text-center text-ink-400 space-y-2">
+                  <Loader2 className="w-5 h-5 mx-auto animate-spin" />
+                  <p>Loading version history…</p>
+                </div>
+              ) : snapshotsError ? (
+                <div className="py-12 text-center text-ink-400 space-y-2">
+                  <p>{snapshotsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSnapshotsError(null);
+                      setSnapshotsLoading(true);
+                      void loadNoteSnapshots(note.id).then((ok) => {
+                        setSnapshotsLoading(false);
+                        if (!ok) setSnapshotsError('Could not load version history.');
+                      });
+                    }}
+                    className="text-[11px] text-accent-600 dark:text-emerald-400 font-medium hover:underline"
+                  >
+                    Try again
+                  </button>
+                </div>
+              ) : snapshots.length === 0 ? (
                 <div className="py-12 text-center text-ink-400 space-y-2">
                   <Clock className="w-6 h-6 mx-auto stroke-1" />
                   <p>No snapshots saved yet.</p>

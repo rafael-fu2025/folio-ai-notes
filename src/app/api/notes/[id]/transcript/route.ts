@@ -13,7 +13,7 @@ import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } from '@/lib/db';
 import { assertNoteOwned } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { safeFetchBuffer, validateAiEndpoint } from '@/lib/safeFetch';
 import { transcriptBodySchema, transcriptCorrectionsApplySchema } from '@/lib/validation';
 import { appendTranscriptSegments, getAiConfigFromDb } from '@/lib/workspaceRepo';
@@ -465,7 +465,7 @@ export async function POST(
 
     // 1. JSON payload: single segment or array of segments
     if (contentType.includes('application/json')) {
-      enforceRateLimit(req, 'transcript:append', { max: 120, windowMs: 60_000 });
+      await enforceRateLimitAsync(req, 'transcript:append', { max: 120, windowMs: 60_000 });
       const body = await readJson(req, transcriptBodySchema, 2 * 1024 * 1024);
       const rawSegments = body.segments
         ? body.segments
@@ -500,7 +500,7 @@ export async function POST(
 
     // 2. Multipart form upload: transcript text file OR audio transcription
     if (contentType.includes('multipart/form-data')) {
-      enforceRateLimit(req, 'transcript:upload', { max: 20, windowMs: 5 * 60_000 });
+      await enforceRateLimitAsync(req, 'transcript:upload', { max: 20, windowMs: 5 * 60_000 });
       requireContentLength(req, MAX_MULTIPART_BYTES);
 
       let form: FormData;
@@ -660,7 +660,7 @@ export async function PATCH(
       );
     }
 
-    enforceRateLimit(req, 'transcript:patch', { max: 30, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'transcript:patch', { max: 30, windowMs: 60_000 });
     const body = await readJson(req, transcriptCorrectionsApplySchema, 2 * 1024 * 1024);
 
     const result = await withTransaction(async (client) => {

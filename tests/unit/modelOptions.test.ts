@@ -3,6 +3,9 @@ import {
   MAX_MODEL_OPTIONS,
   applyRequestedModel,
   getAvailableModelOptions,
+  modelDisplayLabel,
+  modelOptionLabel,
+  moveModelOption,
   resolveModelSelection,
   sanitizeModelOptions,
 } from '@/lib/modelOptions';
@@ -86,6 +89,20 @@ describe('model options helpers', () => {
     expect(applyRequestedModel(config, undefined).model).toBe('a');
   });
 
+  it('reorders model options without mutating the input', () => {
+    const models = [
+      { id: 'a', displayName: 'A', logo: '' },
+      { id: 'b', displayName: 'B', logo: '' },
+      { id: 'c', displayName: 'C', logo: '' },
+    ];
+    expect(moveModelOption(models, 2, 0).map((m) => m.id)).toEqual(['c', 'a', 'b']);
+    expect(moveModelOption(models, 0, 2).map((m) => m.id)).toEqual(['b', 'c', 'a']);
+    expect(moveModelOption(models, 1, 1).map((m) => m.id)).toEqual(['a', 'b', 'c']);
+    expect(moveModelOption(models, -1, 1).map((m) => m.id)).toEqual(['a', 'b', 'c']);
+    expect(moveModelOption(models, 0, 9).map((m) => m.id)).toEqual(['a', 'b', 'c']);
+    expect(models.map((m) => m.id)).toEqual(['a', 'b', 'c']);
+  });
+
   it('validates models in aiConfigSchema and optional model in chat schema', () => {
     expect(
       aiConfigSchema.safeParse({
@@ -121,5 +138,29 @@ describe('model options helpers', () => {
     expect(merged.model).toBe('b');
     expect(merged.modelDisplayName).toBe('Bee');
     expect(merged.modelLogo).toBe(PNG_LOGO);
+  });
+});
+
+describe('model display labels (never the raw model id)', () => {
+  const options = [
+    { id: 'cbai/deepseek-v4.1-flash', displayName: 'DeepSeek Flash', logo: '' },
+    { id: 'anthropic/claude-sonnet-4', displayName: '', logo: '' },
+  ];
+
+  it('uses the display name when present and "Model N" otherwise', () => {
+    expect(modelDisplayLabel(options, 'cbai/deepseek-v4.1-flash')).toBe('DeepSeek Flash');
+    expect(modelDisplayLabel(options, 'anthropic/claude-sonnet-4')).toBe('Model 2');
+    expect(modelOptionLabel(options[0], 0)).toBe('DeepSeek Flash');
+    expect(modelOptionLabel(options[1], 1)).toBe('Model 2');
+  });
+
+  it('never returns the raw id, even for an unknown model', () => {
+    expect(modelDisplayLabel(options, 'some/unknown-model')).toBe('Default model');
+    expect(modelDisplayLabel(options, 'some/unknown-model', 'Fallback')).toBe('Fallback');
+    expect(modelDisplayLabel([], 'x')).toBe('Default model');
+    expect(modelDisplayLabel(options, '')).toBe('Default model');
+    for (const id of ['cbai/deepseek-v4.1-flash', 'anthropic/claude-sonnet-4', 'unknown/id']) {
+      expect(modelDisplayLabel(options, id)).not.toContain('/');
+    }
   });
 });

@@ -3,10 +3,11 @@ import { NextResponse } from 'next/server';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { mergeAiConfigSecrets, AiConfigMergeInput } from '@/lib/aiConfigMask';
-import { apiError, assertSameOrigin, readJson } from '@/lib/api';
+import { getAvailableModelOptions, modelDisplayLabel } from '@/lib/modelOptions';
+import { AI_CONFIG_MAX_REQUEST_BYTES, apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiConfigSchema } from '@/lib/validation';
 import { validateAiEndpoint, UnsafeUrlError } from '@/lib/safeFetch';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { z } from 'zod';
 
 const testBodySchema = z
@@ -17,9 +18,9 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     await requireAdminUser();
-    enforceRateLimit(req, 'ai-test', { max: 30, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-test', { max: 30, windowMs: 60_000 });
 
-    const parsedBody = await readJson(req, testBodySchema, 100_000);
+    const parsedBody = await readJson(req, testBodySchema, AI_CONFIG_MAX_REQUEST_BYTES);
     const existing = await getAiConfigFromDb();
     const incoming = (parsedBody.aiConfig || parsedBody) as AiConfigMergeInput;
     const merged = mergeAiConfigSecrets(incoming, existing);
@@ -54,9 +55,12 @@ export async function POST(req: Request) {
       { timeoutMs: 45_000 }
     );
     if (res.ok) {
+      // Never echo the raw model id back to the admin UI — use its display name.
+      const options = getAvailableModelOptions(merged);
+      const label = modelDisplayLabel(options, merged.model, 'the model');
       return NextResponse.json({
         ok: true,
-        message: `Connected to ${merged.model || 'endpoint'}: "${(res.text || 'OK').slice(0, 80)}"`,
+        message: `Connected to ${label}: "${(res.text || 'OK').slice(0, 80)}"`,
       });
     }
     return NextResponse.json({
