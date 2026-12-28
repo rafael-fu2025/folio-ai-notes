@@ -1,4 +1,5 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
 import { requireUser } from '@/lib/auth';
@@ -7,7 +8,7 @@ import { aiBriefSchema, type briefLayoutSchema } from '@/lib/validation';
 import type { z } from 'zod';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 
 type SummaryLayout = z.infer<typeof briefLayoutSchema>;
 
@@ -43,14 +44,14 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-brief', { max: 60, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-brief', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiBriefSchema, 100_000);
     const layout: SummaryLayout = body.layout || 'executive';
     const spec = LAYOUT_INSTRUCTIONS[layout] || LAYOUT_INSTRUCTIONS.executive;
 
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
 
     const res = await requestOpenAICompatible(
       aiConfig,

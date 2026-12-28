@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { getCurrentUserId, requireUser } from '@/lib/auth';
-import { resyncWikiLinksForTitle, resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import { resyncWikiLinksForTitle, resolveNotebookByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { assertNoteCapacity } from '@/lib/tierGuards';
 import { apiError, parseIntParam, readJson, assertSameOrigin } from '@/lib/api';
 import { noteCreateSchema } from '@/lib/validation';
@@ -169,7 +169,8 @@ export async function POST(req: Request) {
 
     const created = await withTransaction<Note>(async (client) => {
       await assertNoteCapacity(client, user);
-      const notebookId = await resolveNotebookIdByName(client, body.folder, userId);
+      const notebook = await resolveNotebookByName(client, body.folder, userId);
+      const notebookId = notebook?.id ?? null;
       const res = await client.query<{
         id: string;
         notebook_id: string | null;
@@ -208,7 +209,7 @@ export async function POST(req: Request) {
         id: row.id,
         title: row.title,
         notebookId: row.notebook_id,
-        folder: body.folder && body.folder.trim() ? body.folder.trim() : 'Unfiled',
+        folder: notebook?.name ?? 'Unfiled',
         type: row.note_type,
         properties: (row.properties ?? {}) as Record<string, string>,
         tags: row.tags ?? [],

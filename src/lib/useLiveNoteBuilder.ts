@@ -12,6 +12,8 @@ interface LiveNoteBuilderOptions {
   recordingNoteId: string | null;
   /** Effective enable flag (user toggle + AI not busy with another action). */
   enabled: boolean;
+  /** Model chosen in the AI chat; live note building uses it when set. */
+  model?: string;
   onToast: (message: string) => void;
   /** Called once per recording session before the first streamed write. */
   onBeforeFirstWrite: (noteId: string) => void;
@@ -54,6 +56,7 @@ export function useLiveNoteBuilder({
   isRecording,
   recordingNoteId,
   enabled,
+  model,
   onToast,
   onBeforeFirstWrite,
   onContentUpdate,
@@ -62,6 +65,10 @@ export function useLiveNoteBuilder({
 }: LiveNoteBuilderOptions): { writing: boolean } {
   const [writing, setWriting] = useState(false);
   const notes = useWorkspaceStore((s) => s.notes);
+  // Keep the latest selected model in a ref so a change mid-recording applies
+  // to the next build without re-creating the session effect.
+  const modelRef = useRef(model);
+  modelRef.current = model;
 
   const callbacksRef = useRef({
     onToast,
@@ -182,7 +189,11 @@ export function useLiveNoteBuilder({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ noteId, content: existingContent }),
+        body: JSON.stringify({
+          noteId,
+          content: existingContent,
+          ...(modelRef.current ? { model: modelRef.current } : {}),
+        }),
       });
 
       if (!res.ok) {

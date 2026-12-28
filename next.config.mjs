@@ -6,6 +6,12 @@ const extraOrigins = (process.env.ALLOWED_DEV_ORIGINS || '')
 
 const nextConfig = {
   reactStrictMode: true,
+  experimental: {
+    // undici is a native Node module (bundled with Node's fetch); nodemailer
+    // opens raw TCP/TLS sockets. Keep both external so Next.js does not try to
+    // bundle their Node-specific internals.
+    serverComponentsExternalPackages: ['undici', 'nodemailer'],
+  },
   allowedDevOrigins: [
     'localhost',
     '127.0.0.1',

@@ -11,8 +11,19 @@ import {
   resyncWikiLinksForTitle,
   syncNoteDerivedTables,
 } from '@/lib/workspaceRepo';
-import { retrieveRelevantChunks } from '@/lib/ai/rag';
+import { notebookFilterSql, retrieveRelevantChunks, type NotebookFilter } from '@/lib/ai/rag';
 import { buildNoteContent, noteTitle } from '@/lib/ai/noteContext';
+import {
+  deleteGuardSummary,
+  emptyArtifactCounts,
+  evaluateDeleteGuard,
+  fetchNoteArtifactCounts,
+  loadNoteSafetySnapshot,
+} from '@/lib/ai/noteMetrics';
+import { computeNoteRevision, displayNoteTitle, noteContentStats, stripMarkdownToText } from '@/lib/noteContent';
+import { moveNoteToTrash } from '@/lib/noteTrash';
+import { fetchWebPage, searchWeb, WebSearchError } from '@/lib/ai/webSearch';
+import { getWebSearchConfig } from '@/lib/webSearchConfig';
 import { NOTE_TYPES, noteTypeSchema } from '@/lib/validation';
 import type {
   AgentToolCallInfo,
@@ -36,6 +47,9 @@ export const WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'delete_calendar_event',
   'add_flashcards',
 ]);
+
+/** Tools that reach out to the public web; only offered when web search is configured. */
+export const WEB_TOOL_NAMES: ReadonlySet<string> = new Set(['web_search', 'fetch_web_page']);
 
 function ok(payload: unknown, uiAction?: AgentToolExecution['uiAction']): AgentToolExecution {
   return { output: JSON.stringify(payload), error: false, ...(uiAction ? { uiAction } : {}) };
@@ -77,12 +91,12 @@ export function replaceNoteText(
 }
 
 function snippet(text: string, max = MAX_SNIPPET_CHARS): string {
-  return (text || '')
-    .replace(/^#{1,3}\s+/gm, '')
-    .replace(/[`*>[\]]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max) || 'Empty note';
+  // Display excerpt only — never the literal "Empty note". Emptiness is reported
+  // separately from stored rows via `isEmpty` (see noteContentStats).
+  const visible = stripMarkdownToText(text || '');
+  const raw = visible || (text || '').trim();
+  if (!raw) return '';
+  return raw.length > max ? `${raw.slice(0, max).trimEnd()}…` : raw;
 }
 
 function isUuidString(v: unknown): v is string {
@@ -124,7 +138,7 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
     function: {
       name: 'search_notes',
       description:
-        "Semantic + keyword search across the user's non-private notes and meeting transcripts. Returns matching note ids, titles, folders, and snippets. Use this first for questions about the user's notes.",
+        "Semantic + keyword search across the user's non-private notes and meeting transcripts. Returns matching note ids, titles, folders, and snippets. Use this first for questions about the user's notes. Inside a notebook chat it covers only that notebook unless allNotebooks is true.",
       parameters: {
         type: 'object',
         properties: {
@@ -133,6 +147,11 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
             type: 'string',
             enum: ['all', 'meetings'],
             description: 'Search everything (default) or only meeting notes/transcripts.',
+          },
+          allNotebooks: {
+            type: 'boolean',
+            description:
+              'Set true to search across every notebook. When the chat runs inside a notebook, only that notebook is searched by default.',
           },
           limit: { type: 'integer', description: 'Maximum results (1-12, default 6).' },
         },
@@ -160,13 +179,26 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
     function: {
       name: 'list_notes',
       description:
-        "List the user's recent non-private notes (id, title, type, folder, tags, updated time). Optionally filter by folder/notebook or tag.",
+        "List the user's recent non-private notes with id, title, folder, tags, updated time, and real emptiness/content info: `isEmpty` is true ONLY when the note has no title, no body, no transcript, no audio, no attachments, and no flashcards. `untitled` means the title is missing — an untitled note with content is NOT empty. Use `emptyOnly: true` to find genuinely empty notes; if it returns none, there are no empty notes. Optionally filter by folder/notebook or tag. Inside a notebook chat it lists only that notebook unless allNotebooks is true.",
       parameters: {
         type: 'object',
         properties: {
-          folder: { type: 'string', description: 'Notebook/folder name to filter by.' },
+          folder: {
+            type: 'string',
+            description: 'Notebook/folder name to filter by ("Unfiled" for notes without a notebook).',
+          },
+          allNotebooks: {
+            type: 'boolean',
+            description:
+              'Set true to list notes from every notebook. When the chat runs inside a notebook, only that notebook is listed by default.',
+          },
           tag: { type: 'string', description: 'Tag to filter by.' },
           archived: { type: 'boolean', description: 'Include archived notes (default false).' },
+          emptyOnly: {
+            type: 'boolean',
+            description:
+              'Only return notes that are truly empty (no title, no body, no transcript, no audio, no attachments, no flashcards).',
+          },
           limit: { type: 'integer', description: 'Maximum notes (1-50, default 20).' },
         },
         required: [],
@@ -248,7 +280,11 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
         properties: {
           title: { type: 'string', description: 'Note title.' },
           content: { type: 'string', description: 'Note body in Markdown.' },
-          folder: { type: 'string', description: 'Optional notebook/folder name (created if missing).' },
+          folder: {
+            type: 'string',
+            description:
+              'Optional notebook/folder name (created if missing). Defaults to the current notebook when the chat runs inside one.',
+          },
           type: {
             type: 'string',
             enum: [...NOTE_TYPES],
@@ -348,11 +384,21 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
     function: {
       name: 'delete_note',
       description:
-        'Permanently delete a note by id. ONLY call this when the user explicitly asks to delete or remove a note. This cannot be undone.',
+        'Move a note to Trash (recoverable for 30 days). ONLY call this when the user explicitly asks to delete or remove a specific note. Empty notes can be deleted directly. A non-empty note (any title, body, transcript, audio, attachment, or flashcards) requires reading it with get_note first, then calling again with confirmNonEmpty: true and the note\'s current expectedRevision. "Untitled" never means empty.',
       parameters: {
         type: 'object',
         properties: {
           noteId: { type: 'string', description: 'The note UUID to delete.' },
+          confirmNonEmpty: {
+            type: 'boolean',
+            description:
+              'Set true only after reading a non-empty note with get_note and confirming with the user that this exact note should be deleted.',
+          },
+          expectedRevision: {
+            type: 'string',
+            description:
+              'The revision returned by get_note / list_notes for the note the user reviewed. Required for non-empty notes.',
+          },
         },
         required: ['noteId'],
       },
@@ -475,11 +521,51 @@ export const TOOL_DEFINITIONS: AgentToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description:
+        'Search the public web (Serper) for current information, news, facts, or anything not in the user\'s notes. Returns numbered results with titles, links, and snippets. Cite the results you use with [n] so the user can click them.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'The search query.' },
+          limit: { type: 'integer', description: 'Maximum results (1-10, default 6).' },
+          gl: { type: 'string', description: 'Optional two-letter country code (e.g. "us", "ph") for regional results.' },
+          hl: { type: 'string', description: 'Optional two-letter language code (e.g. "en").' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_web_page',
+      description:
+        'Fetch a public web page and read its text. Use it after web_search when snippets are not enough (long articles, documentation). Cite the page with [n] if you rely on it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'The http(s) URL to read.' },
+        },
+        required: ['url'],
+      },
+    },
+  },
 ];
 
-export function getActiveToolDefinitions(opts: { disabled?: string[] } = {}): AgentToolDefinition[] {
+export function getActiveToolDefinitions(opts: { disabled?: string[]; webTools?: boolean } = {}): AgentToolDefinition[] {
   const disabled = new Set((opts.disabled || []).map((n) => n.trim()).filter(Boolean));
-  return TOOL_DEFINITIONS.filter((t) => !disabled.has(t.function.name));
+  // Web tools are included unless explicitly turned off (e.g. no Serper key configured).
+  const includeWebTools = opts.webTools !== false;
+  return TOOL_DEFINITIONS.filter((t) => {
+    const name = t.function.name;
+    if (disabled.has(name)) return false;
+    if (!includeWebTools && WEB_TOOL_NAMES.has(name)) return false;
+    return true;
+  });
 }
 
 export function isKnownTool(name: string): boolean {
@@ -491,6 +577,7 @@ export function isKnownTool(name: string): boolean {
 const searchNotesArgs = z.object({
   query: z.string().trim().min(1).max(1000),
   scope: z.enum(['all', 'meetings']).optional(),
+  allNotebooks: z.boolean().optional(),
   limit: z.number().int().min(1).max(12).optional(),
 });
 
@@ -498,8 +585,10 @@ const getNoteArgs = z.object({ noteId: z.string() });
 
 const listNotesArgs = z.object({
   folder: z.string().trim().max(120).optional(),
+  allNotebooks: z.boolean().optional(),
   tag: z.string().trim().max(80).optional(),
   archived: z.boolean().optional(),
+  emptyOnly: z.boolean().optional(),
   limit: z.number().int().min(1).max(50).optional(),
 });
 
@@ -550,7 +639,11 @@ const updateNoteArgs = z.object({
   replaceAll: z.boolean().optional(),
 });
 
-const deleteNoteArgs = z.object({ noteId: z.string() });
+const deleteNoteArgs = z.object({
+  noteId: z.string(),
+  confirmNonEmpty: z.boolean().optional(),
+  expectedRevision: z.string().trim().max(64).optional(),
+});
 
 const createEventArgs = z.object({
   title: z.string().trim().min(1).max(200),
@@ -579,6 +672,17 @@ const addFlashcardsArgs = z.object({
     .max(30),
 });
 
+const webSearchArgs = z.object({
+  query: z.string().trim().min(1).max(400),
+  limit: z.number().int().min(1).max(10).optional(),
+  gl: z.string().trim().max(8).optional(),
+  hl: z.string().trim().max(8).optional(),
+});
+
+const fetchWebPageArgs = z.object({
+  url: z.string().trim().min(1).max(2048),
+});
+
 function parseArgs<T>(schema: z.ZodType<T>, args: Record<string, unknown>): { data?: T; error?: string } {
   const res = schema.safeParse(args || {});
   if (!res.success) {
@@ -598,46 +702,167 @@ function parseDateArg(value: string | undefined, name: string): { date?: Date; e
 
 // ---------- Tool handlers ----------
 
+/**
+ * Notebook restriction implied by the chat's scope. Inside a notebook chat,
+ * reads cover only that notebook (or Unfiled) unless the model explicitly
+ * asks for every notebook.
+ */
+export function ctxNotebookFilter(
+  ctx: Pick<AgentToolContext, 'notebook'>,
+  allNotebooks: boolean | undefined
+): NotebookFilter | undefined {
+  if (allNotebooks || !ctx.notebook) return undefined;
+  return ctx.notebook.id ? { notebookId: ctx.notebook.id } : { unfiled: true };
+}
+
+/** Human-readable description of the notebooks a read covered, for the model. */
+function coveredNotebooks(ctx: Pick<AgentToolContext, 'notebook'>, filter: NotebookFilter | undefined): string {
+  if (!filter) return 'all notebooks';
+  return ctx.notebook?.name || 'Unfiled';
+}
+
+/** Per-note identity/content block shared by search_notes and list_notes. */
+function noteIdentityFields(input: {
+  noteId: string;
+  title: string;
+  content: string;
+  updatedAt: Date | string;
+  counts: { transcriptCount: number; attachmentCount: number; hasAudio: boolean; flashcardCount: number };
+}): {
+  title: string;
+  displayTitle: string;
+  untitled: boolean;
+  isEmpty: boolean;
+  preview: string;
+  wordCount: number;
+  contentLength: number;
+  revision: string;
+  hasTranscript: boolean;
+  attachmentCount: number;
+  hasAudio: boolean;
+  flashcardCount: number;
+} {
+  const stats = noteContentStats({ title: input.title, content: input.content, ...input.counts });
+  const updatedAtMs = new Date(input.updatedAt).getTime();
+  return {
+    title: input.title || '',
+    displayTitle: displayNoteTitle(input.title),
+    untitled: !stats.hasTitle,
+    isEmpty: stats.isEmpty,
+    preview: stats.preview,
+    wordCount: stats.wordCount,
+    contentLength: stats.charCount,
+    revision: computeNoteRevision({
+      title: input.title,
+      content: input.content,
+      updatedAtMs,
+      ...input.counts,
+    }),
+    hasTranscript: input.counts.transcriptCount > 0,
+    attachmentCount: input.counts.attachmentCount,
+    hasAudio: input.counts.hasAudio,
+    flashcardCount: input.counts.flashcardCount,
+  };
+}
+
 async function handleSearchNotes(args: Record<string, unknown>, ctx: AgentToolContext): Promise<AgentToolExecution> {
   const parsed = parseArgs(searchNotesArgs, args);
   if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
-  const { query, scope = 'all', limit = 6 } = parsed.data;
+  const { query, scope = 'all', limit = 6, allNotebooks = false } = parsed.data;
+  const notebook = ctxNotebookFilter(ctx, allNotebooks);
+  const covered = coveredNotebooks(ctx, notebook);
   const aiConfig = await getAiConfigFromDb();
-  const chunks = await retrieveRelevantChunks(ctx.userId, query, aiConfig, limit, scope === 'meetings');
+  const chunks = await retrieveRelevantChunks(ctx.userId, query, aiConfig, limit, scope === 'meetings', notebook);
   if (chunks.length > 0) {
+    const countsByNote = await fetchNoteArtifactCounts(
+      getPool(),
+      ctx.userId,
+      chunks.map((c) => c.noteId)
+    );
+    const metaRes = await getPool().query<{
+      id: string;
+      title: string;
+      content_md: string;
+      updated_at: Date;
+    }>(
+      `SELECT id, title, content_md, updated_at FROM notes WHERE user_id = $1 AND id = ANY($2::uuid[])`,
+      [ctx.userId, Array.from(new Set(chunks.map((c) => c.noteId)))]
+    );
+    const metaById = new Map(metaRes.rows.map((r) => [r.id, r]));
     return ok({
       query,
-      results: chunks.map((c) => ({
-        noteId: c.noteId,
-        title: c.title,
-        noteType: c.noteType,
-        folder: c.folder,
-        snippet: snippet(c.content, 400),
-        score: Number.isFinite(c.score) ? Number(c.score.toFixed(4)) : undefined,
-      })),
+      searchedNotebooks: covered,
+      results: chunks.map((c) => {
+        const meta = metaById.get(c.noteId);
+        const counts = countsByNote.get(c.noteId) ?? emptyArtifactCounts();
+        const identity = meta
+          ? noteIdentityFields({
+              noteId: c.noteId,
+              title: meta.title,
+              content: meta.content_md,
+              updatedAt: meta.updated_at,
+              counts,
+            })
+          : null;
+        return {
+          noteId: c.noteId,
+          noteType: c.noteType,
+          folder: c.folder,
+          snippet: snippet(c.content, 400),
+          ...(identity ?? {
+            title: c.title || '',
+            displayTitle: displayNoteTitle(c.title),
+            untitled: !(c.title || '').trim(),
+            isEmpty: false,
+          }),
+          score: Number.isFinite(c.score) ? Number(c.score.toFixed(4)) : undefined,
+        };
+      }),
     });
   }
   // Fallback: plain keyword match on title/content when embeddings are unavailable.
   const pool = getPool();
   const like = `%${query.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
-  const res = await pool.query<{ id: string; title: string; note_type: string; folder: string | null; content_md: string }>(
-    `SELECT n.id, n.title, n.note_type, nb.name AS folder, n.content_md
+  // Existing parameters occupy $1..$3; the notebook filter (if any) binds $4.
+  const scopeSql = notebookFilterSql(notebook, 4);
+  const res = await pool.query<{
+    id: string;
+    title: string;
+    note_type: string;
+    folder: string | null;
+    content_md: string;
+    updated_at: Date;
+  }>(
+    `SELECT n.id, n.title, n.note_type, nb.name AS folder, n.content_md, n.updated_at
      FROM notes n
      LEFT JOIN notebooks nb ON nb.id = n.notebook_id
      WHERE n.user_id = $1 AND n.is_private = false AND n.is_archived = false
        AND (n.title ILIKE $2 OR n.content_md ILIKE $2)
+       ${scopeSql.sql}
      ORDER BY n.updated_at DESC
      LIMIT $3`,
-    [ctx.userId, like, limit]
+    [ctx.userId, like, limit, ...scopeSql.params]
+  );
+  const countsByNote = await fetchNoteArtifactCounts(
+    pool,
+    ctx.userId,
+    res.rows.map((r) => r.id)
   );
   return ok({
     query,
+    searchedNotebooks: covered,
     results: res.rows.map((r) => ({
       noteId: r.id,
-      title: r.title || 'Untitled',
       noteType: r.note_type,
       folder: r.folder || 'Unfiled',
       snippet: snippet(r.content_md, 400),
+      ...noteIdentityFields({
+        noteId: r.id,
+        title: r.title,
+        content: r.content_md,
+        updatedAt: r.updated_at,
+        counts: countsByNote.get(r.id) ?? emptyArtifactCounts(),
+      }),
     })),
   });
 }
@@ -650,7 +875,8 @@ async function handleGetNote(args: Record<string, unknown>, ctx: AgentToolContex
   }
   try {
     await ensureDatabaseReady();
-    const note = await getOwnedNote(getPool(), ctx.userId, parsed.data.noteId);
+    const snapshot = await loadNoteSafetySnapshot(getPool(), ctx.userId, parsed.data.noteId);
+    const note = snapshot.note;
     if (note.is_private) {
       return fail('This note is privacy-locked and cannot be read by the AI.');
     }
@@ -662,22 +888,27 @@ async function handleGetNote(args: Record<string, unknown>, ctx: AgentToolContex
     const transcript = segRes.rows
       .map((s) => `[${formatMsToTimestamp(Number(s.start_ms) || 0)}] ${s.speaker || 'Speaker'}: ${s.text}`)
       .join('\n');
-    const nbRes = note.notebook_id
-      ? await getPool().query<{ name: string }>(`SELECT name FROM notebooks WHERE id = $1 AND user_id = $2`, [
-          note.notebook_id,
-          ctx.userId,
-        ])
-      : null;
     const content = `${note.content_md || ''}`.slice(0, MAX_NOTE_CONTENT_CHARS);
     const transcriptText = transcript.slice(0, MAX_NOTE_CONTENT_CHARS);
     return ok({
       noteId: note.id,
-      title: note.title || 'Untitled',
+      title: snapshot.title,
+      displayTitle: snapshot.displayTitle,
+      untitled: snapshot.untitled,
+      isEmpty: snapshot.stats.isEmpty,
+      preview: snapshot.stats.preview,
+      wordCount: snapshot.stats.wordCount,
+      contentLength: snapshot.stats.charCount,
+      revision: snapshot.revision,
       noteType: note.note_type,
-      folder: nbRes?.rows[0]?.name || 'Unfiled',
+      folder: snapshot.folder,
       tags: note.tags || [],
       pinned: note.is_pinned,
       archived: note.is_archived,
+      hasTranscript: snapshot.transcriptCount > 0,
+      attachmentCount: snapshot.attachmentCount,
+      hasAudio: snapshot.hasAudio,
+      flashcardCount: snapshot.flashcardCount,
       updatedAt: new Date(note.updated_at).toISOString(),
       content,
       contentTruncated: (note.content_md || '').length > content.length,
@@ -692,18 +923,50 @@ async function handleGetNote(args: Record<string, unknown>, ctx: AgentToolContex
 async function handleListNotes(args: Record<string, unknown>, ctx: AgentToolContext): Promise<AgentToolExecution> {
   const parsed = parseArgs(listNotesArgs, args);
   if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
-  const { folder, tag, archived = false, limit = 20 } = parsed.data;
+  const {
+    folder,
+    tag,
+    archived = false,
+    limit = 20,
+    allNotebooks = false,
+    emptyOnly = false,
+  } = parsed.data;
   const pool = getPool();
   const cond: string[] = ['n.user_id = $1', 'n.is_private = false', 'n.is_archived = $2'];
   const params: unknown[] = [ctx.userId, archived];
   let idx = 3;
+  let listedNotebooks = 'all notebooks';
   if (folder) {
-    cond.push(`nb.name = $${idx++}`);
-    params.push(folder);
+    if (folder.trim().toLowerCase() === 'unfiled') {
+      cond.push('n.notebook_id IS NULL');
+    } else {
+      cond.push(`lower(nb.name) = lower($${idx++})`);
+      params.push(folder);
+    }
+    listedNotebooks = folder;
+  } else {
+    // Inside a notebook chat, list that notebook only unless asked otherwise.
+    const scope = notebookFilterSql(ctxNotebookFilter(ctx, allNotebooks), idx);
+    if (scope.sql) {
+      cond.push(scope.sql);
+      params.push(...scope.params);
+      idx += scope.params.length;
+      listedNotebooks = coveredNotebooks(ctx, ctxNotebookFilter(ctx, allNotebooks));
+    }
   }
   if (tag) {
     cond.push(`$${idx++} = ANY(n.tags)`);
     params.push(tag);
+  }
+  if (emptyOnly) {
+    // Exact SQL definition of empty: no title, no body, and no attached artifacts.
+    cond.push(`btrim(n.title) = ''`, `btrim(n.content_md) = ''`);
+    cond.push(
+      `NOT EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.note_id = n.id AND ts.user_id = n.user_id)`
+    );
+    cond.push(`NOT EXISTS (SELECT 1 FROM attachments a WHERE a.note_id = n.id AND a.user_id = n.user_id)`);
+    cond.push(`NOT EXISTS (SELECT 1 FROM audio_recordings ar WHERE ar.note_id = n.id AND ar.user_id = n.user_id)`);
+    cond.push(`NOT EXISTS (SELECT 1 FROM flashcards f WHERE f.note_id = n.id AND f.user_id = n.user_id)`);
   }
   params.push(limit);
   const res = await pool.query<{
@@ -723,16 +986,35 @@ async function handleListNotes(args: Record<string, unknown>, ctx: AgentToolCont
      LIMIT $${idx}`,
     params
   );
-  return ok({
-    notes: res.rows.map((r) => ({
+  const countsByNote = await fetchNoteArtifactCounts(
+    pool,
+    ctx.userId,
+    res.rows.map((r) => r.id)
+  );
+  const notes = res.rows.map((r) => {
+    const counts = countsByNote.get(r.id) ?? emptyArtifactCounts();
+    const identity = noteIdentityFields({
       noteId: r.id,
-      title: r.title || 'Untitled',
+      title: r.title,
+      content: r.content_md,
+      updatedAt: r.updated_at,
+      counts,
+    });
+    return {
+      noteId: r.id,
       noteType: r.note_type,
       folder: r.folder || 'Unfiled',
       tags: r.tags || [],
       updatedAt: new Date(r.updated_at).toISOString(),
       snippet: snippet(r.content_md),
-    })),
+      ...identity,
+    };
+  });
+  return ok({
+    listedNotebooks,
+    emptyOnly,
+    notes,
+    ...(emptyOnly ? { emptyNotes: notes } : {}),
   });
 }
 
@@ -920,7 +1202,12 @@ async function handleCreateNote(args: Record<string, unknown>, ctx: AgentToolCon
   const { title, content, folder, type = 'Note', tags = [] } = parsed.data;
   const created = await withTransaction(async (client) => {
     await assertNoteCapacity(client, ctx.user);
-    const notebookId = await resolveNotebookIdByName(client, folder, ctx.userId);
+    // Inside a notebook chat, new notes go to that notebook unless another one
+    // is named. Using its id directly also avoids creating a notebook by typo.
+    const notebookId = folder
+      ? await resolveNotebookIdByName(client, folder, ctx.userId)
+      : (ctx.notebook?.id ?? null);
+    const targetFolder = folder || ctx.notebook?.name || 'Unfiled';
     const res = await client.query<{ id: string; title: string; created_at: Date }>(
       `INSERT INTO notes (user_id, notebook_id, title, note_type, content_md, tags)
        VALUES ($1, $2, $3, $4, $5, $6::text[])
@@ -929,15 +1216,15 @@ async function handleCreateNote(args: Record<string, unknown>, ctx: AgentToolCon
     );
     const row = res.rows[0];
     await syncNoteDerivedTables(client, row.id, content, title, ctx.userId);
-    return { id: row.id, title: row.title };
+    return { id: row.id, title: row.title, folder: targetFolder };
   });
   publishWorkspaceEvent(ctx.userId, { resource: 'note', id: created.id });
-  await audit(ctx, 'agent.create_note', 'note', created.id, { title: created.title, folder: folder || null });
+  await audit(ctx, 'agent.create_note', 'note', created.id, { title: created.title, folder: created.folder });
   return ok({
     created: true,
     noteId: created.id,
     title: created.title,
-    folder: folder || 'Unfiled',
+    folder: created.folder,
     message: 'Note created and added to the workspace.',
   });
 }
@@ -1208,27 +1495,56 @@ async function handleDeleteNote(
   if (!isUuidString(parsed.data.noteId)) {
     return fail('noteId must be a valid UUID. Use search_notes or list_notes to find note ids.');
   }
-  const { noteId } = parsed.data;
+  const { noteId, confirmNonEmpty, expectedRevision } = parsed.data;
   try {
-    const deleted = await withTransaction(async (client) => {
-      const existing = await getOwnedNote(client, ctx.userId, noteId);
-      if (existing.is_private) throw new Error('PRIVATE');
-      // Snapshots cascade with the note, so the deletion cannot be restored from
-      // Version History; still record an audit trail of what was removed.
-      await client.query(`DELETE FROM attachments WHERE note_id = $1 AND user_id = $2`, [
+    const outcome = await withTransaction(async (client) => {
+      // Lock the note row while we measure it, so content cannot change between
+      // the emptiness check and the move to Trash.
+      await client.query(`SELECT id FROM notes WHERE id = $1 AND user_id = $2 FOR UPDATE`, [
         noteId,
         ctx.userId,
       ]);
-      await client.query(`DELETE FROM notes WHERE id = $1 AND user_id = $2`, [noteId, ctx.userId]);
-      return { title: existing.title || 'Untitled' };
+      const snapshot = await loadNoteSafetySnapshot(client, ctx.userId, noteId);
+      if (snapshot.note.is_private) throw new Error('PRIVATE');
+
+      const guard = evaluateDeleteGuard(snapshot, { confirmNonEmpty, expectedRevision });
+      if (!guard.allowed) {
+        return { blocked: true as const, guard };
+      }
+
+      const trashed = await moveNoteToTrash(client, ctx.userId, noteId, 'agent', snapshot.stats);
+      return {
+        blocked: false as const,
+        trashed,
+        wasEmpty: snapshot.stats.isEmpty,
+        summary: deleteGuardSummary(snapshot),
+      };
     });
+
+    if (outcome.blocked) {
+      return fail(outcome.guard.message, {
+        error_code: outcome.guard.code,
+        note: outcome.guard.summary,
+      });
+    }
+
     publishWorkspaceEvent(ctx.userId, { resource: 'note', id: noteId });
-    await audit(ctx, 'agent.delete_note', 'note', noteId, { title: deleted.title });
+    await audit(ctx, 'agent.delete_note', 'note', noteId, {
+      title: outcome.trashed.summary.title,
+      trashId: outcome.trashed.trashId,
+      wasEmpty: outcome.wasEmpty,
+    });
     return ok({
       deleted: true,
+      trashed: true,
+      trashId: outcome.trashed.trashId,
       noteId,
-      title: deleted.title,
-      message: 'Note deleted.',
+      title: outcome.summary.title,
+      displayTitle: outcome.summary.displayTitle,
+      wasEmpty: outcome.wasEmpty,
+      message: outcome.wasEmpty
+        ? 'Empty note moved to Trash (recoverable for 30 days).'
+        : 'Note moved to Trash (recoverable for 30 days from the Trash view).',
     });
   } catch (err) {
     return failFromNoteMutationError(
@@ -1458,6 +1774,87 @@ async function handleAddFlashcards(args: Record<string, unknown>, ctx: AgentTool
   return ok({ created: true, noteId, count: cards.length });
 }
 
+/**
+ * Resolve the Serper settings for a tool call: the route passes them in on the
+ * context (so the keys are read once per chat turn); otherwise load them here.
+ */
+async function resolveWebSettings(ctx: AgentToolContext): Promise<{
+  apiKey: string;
+  apiKeys?: string[];
+  endpointUrl?: string;
+  allowLocalEndpoint?: boolean;
+}> {
+  if (ctx.webSearch) return ctx.webSearch;
+  const cfg = await getWebSearchConfig();
+  return { apiKey: cfg.serperApiKey, apiKeys: cfg.serperApiKeys };
+}
+
+async function handleWebSearch(args: Record<string, unknown>, ctx: AgentToolContext): Promise<AgentToolExecution> {
+  const parsed = parseArgs(webSearchArgs, args);
+  if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
+  const { query, limit = 6, gl, hl } = parsed.data;
+  const settings = await resolveWebSettings(ctx);
+  try {
+    const res = await searchWeb(query, limit, { ...settings, gl, hl });
+    if (res.results.length === 0) {
+      return ok({ query, results: [], message: 'No web results found for that query.' });
+    }
+    const results = res.results.map((r) => ({ title: r.title, url: r.url, snippet: r.snippet }));
+    const nums =
+      ctx.registerWebSources?.(results.map((r) => ({ ...r, via: 'search' as const }))) ?? [];
+    return ok({
+      query: res.query,
+      ...(res.answerBox ? { answerBox: res.answerBox } : {}),
+      ...(res.relatedQuestions?.length ? { relatedQuestions: res.relatedQuestions } : {}),
+      results: res.results.map((r, i) => ({
+        ...(nums[i] ? { citation: `[${nums[i]}]` } : {}),
+        title: r.title,
+        url: r.url,
+        snippet: r.snippet,
+        ...(r.meta ? { meta: r.meta } : {}),
+      })),
+    });
+  } catch (err) {
+    if (err instanceof WebSearchError) {
+      // Auth/config failures won't fix themselves by retrying: tell the model
+      // to stop calling web_search and report it to the user instead.
+      const fatal = err.status === 401 || err.status === 403 || /not configured/i.test(err.message);
+      return fail(
+        fatal
+          ? `${err.message} Do not retry web search in this turn — tell the user an admin needs to fix the Serper API key in Admin Console → Web Search.`
+          : err.message
+      );
+    }
+    throw err;
+  }
+}
+
+async function handleFetchWebPage(args: Record<string, unknown>, ctx: AgentToolContext): Promise<AgentToolExecution> {
+  const parsed = parseArgs(fetchWebPageArgs, args);
+  if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
+  try {
+    // Page reads target public URLs. Local URLs are permitted only when an
+    // explicit loopback Serper endpoint override is configured (dev/tests).
+    const allowLocal = Boolean(ctx.webSearch?.allowLocalEndpoint);
+    const page = await fetchWebPage(parsed.data.url, { allowLocal });
+    const num = ctx.registerWebSources?.([
+      { title: page.title, url: page.url, snippet: page.content.slice(0, 240), via: 'page' as const },
+    ])?.[0];
+    return ok({
+      ...(num ? { citation: `[${num}]` } : {}),
+      url: page.url,
+      title: page.title,
+      contentType: page.contentType,
+      truncated: page.truncated,
+      content: page.content,
+      ...(page.truncated ? { note: 'The page was truncated; it is longer than shown.' } : {}),
+    });
+  } catch (err) {
+    if (err instanceof WebSearchError) return fail(err.message);
+    throw err;
+  }
+}
+
 export async function executeAgentTool(
   name: string,
   args: Record<string, unknown>,
@@ -1512,6 +1909,10 @@ export async function executeAgentTool(
         return await handleDeleteEvent(args, ctx);
       case 'add_flashcards':
         return await handleAddFlashcards(args, ctx);
+      case 'web_search':
+        return await handleWebSearch(args, ctx);
+      case 'fetch_web_page':
+        return await handleFetchWebPage(args, ctx);
       default:
         return fail(`Unknown tool: ${name}. Available tools: ${TOOL_DEFINITIONS.map((t) => t.function.name).join(', ')}`);
     }

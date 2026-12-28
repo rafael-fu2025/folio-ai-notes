@@ -80,10 +80,20 @@ function normalizeItem(raw: unknown): QueuedItem | null {
   return null;
 }
 
-function readQueue(): QueuedItem[] {
-  if (typeof window === 'undefined') return [];
+function getStorage(storageOverride?: Storage): Storage | null {
+  if (storageOverride) return storageOverride;
+  if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+  if (typeof globalThis !== 'undefined' && (globalThis as { localStorage?: Storage }).localStorage) {
+    return (globalThis as { localStorage: Storage }).localStorage;
+  }
+  return null;
+}
+
+function readQueue(storageOverride?: Storage): QueuedItem[] {
+  const storage = getStorage(storageOverride);
+  if (!storage) return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -93,10 +103,11 @@ function readQueue(): QueuedItem[] {
   }
 }
 
-function writeQueue(items: QueuedItem[]) {
-  if (typeof window === 'undefined') return;
+function writeQueue(items: QueuedItem[], storageOverride?: Storage) {
+  const storage = getStorage(storageOverride);
+  if (!storage) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    storage.setItem(STORAGE_KEY, JSON.stringify(items));
   } catch {
     // ignore quota errors
   }
@@ -159,6 +170,50 @@ export function getQueuedNoteIds(): string[] {
 
 export function getOfflineQueueCount(): number {
   return readQueue().length;
+}
+
+/**
+ * Rewrite `patch.folder` (and optional `notebookId`) on queued note patches
+ * when a notebook is renamed or deleted, preserving all queued note content
+ * and metadata edits intact. Returns the number of rewritten entries.
+ */
+export function rewriteQueuedNoteFolder(
+  oldFolder: string,
+  newFolder: string,
+  opts?: {
+    noteIds?: ReadonlySet<string>;
+    notebookId?: string | null;
+    storage?: Storage;
+  }
+): number {
+  const queue = readQueue(opts?.storage);
+  if (queue.length === 0) return 0;
+
+  let updated = 0;
+  const next = queue.map((item) => {
+    if (item.type !== 'patch') return item;
+    if (opts?.noteIds && !opts.noteIds.has(item.noteId)) {
+      return item;
+    }
+    const matches = opts?.noteIds
+      ? item.patch.folder === oldFolder || item.patch.folder === undefined
+      : item.patch.folder === oldFolder;
+    if (!matches) return item;
+    updated += 1;
+    return {
+      ...item,
+      patch: {
+        ...item.patch,
+        folder: newFolder,
+        ...(opts?.notebookId !== undefined ? { notebookId: opts.notebookId } : {}),
+      },
+    };
+  });
+
+  if (updated > 0) {
+    writeQueue(next, opts?.storage);
+  }
+  return updated;
 }
 
 /**

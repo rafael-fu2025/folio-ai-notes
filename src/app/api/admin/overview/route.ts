@@ -5,6 +5,8 @@ import { normalizeTier } from '@/lib/tiers';
 import { getAiConfigFromDb, listAiProviderProfiles } from '@/lib/workspaceRepo';
 import { maskAiConfig, maskAiProviderProfile } from '@/lib/aiConfigMask';
 import { getTranscriptionConfig, maskTranscriptionConfig } from '@/lib/transcriptionConfig';
+import { getStoredWebSearchConfig, maskWebSearchConfig } from '@/lib/webSearchConfig';
+import { getEmailConfig, maskEmailConfig } from '@/lib/email/config';
 import { apiError } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -16,7 +18,7 @@ export async function GET() {
     await ensureDatabaseReady();
     const pool = getPool();
 
-    const [realAiConfig, realAiProfiles, countsRes, usersRes, transcriptionCfg] = await Promise.all([
+    const [realAiConfig, realAiProfiles, countsRes, usersRes, transcriptionCfg, webSearchCfg] = await Promise.all([
       getAiConfigFromDb(),
       listAiProviderProfiles(),
       pool.query<{
@@ -56,16 +58,20 @@ export async function GET() {
         ORDER BY u.created_at ASC
       `),
       getTranscriptionConfig(),
+      getStoredWebSearchConfig(),
     ]);
 
     const c = countsRes.rows[0];
     return NextResponse.json({
       admin,
-      aiConfig: maskAiConfig(realAiConfig, { includeEndpointUrl: true }),
+      aiConfig: maskAiConfig(realAiConfig, { includeEndpointUrl: true, includeLogoLibrary: true }),
+      logoLibrary: realAiConfig.logoLibrary ?? [],
       aiProfiles: realAiProfiles.map((profile) =>
         maskAiProviderProfile(profile, { includeEndpointUrl: true })
       ),
       transcription: maskTranscriptionConfig(transcriptionCfg),
+      webSearch: maskWebSearchConfig(webSearchCfg),
+      email: maskEmailConfig(getEmailConfig()),
       stats: {
         totalUsers: Number(c?.total_users || 0),
         totalNotes: Number(c?.total_notes || 0),

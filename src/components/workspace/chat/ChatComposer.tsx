@@ -30,14 +30,17 @@ import {
   type ChatAttachmentKind,
   type ChatAttachmentMeta,
 } from '@/lib/chatAttachments';
-import type { AiModelOption } from '@/lib/types';
+import { modelDisplayLabel, modelOptionLabel } from '@/lib/modelOptions';
+import type { AiModelOption, AiScope } from '@/lib/types';
 
-export type ChatScope = 'note' | 'meetings' | 'all';
+/** What the assistant may use as context for the next message. */
+export type ChatScope = AiScope;
 
 const SCOPE_LABELS: Record<ChatScope, string> = {
   note: 'This note',
+  notebook: 'This notebook',
   meetings: 'Meetings',
-  all: 'All notes',
+  all: 'All notebooks',
 };
 
 export interface ChatDictationControls {
@@ -57,6 +60,8 @@ interface ChatComposerProps {
   onStop: () => void;
   dictation: ChatDictationControls;
   scope: ChatScope;
+  /** Scope choices offered for the current chat (depends on its notebook). */
+  scopeOptions?: ChatScope[];
   onScopeChange: (scope: ChatScope) => void;
   model: string;
   /** Optional friendly name shown instead of the raw model id. */
@@ -123,6 +128,7 @@ export function ChatComposer({
   onStop,
   dictation,
   scope,
+  scopeOptions,
   onScopeChange,
   model,
   modelDisplayName = '',
@@ -171,7 +177,7 @@ export function ChatComposer({
   };
 
   const canSend = (value.trim().length > 0 || attachments.length > 0) && !loading;
-  const scopeMenuItems = (['note', 'meetings', 'all'] as const).map((sc) => ({
+  const scopeMenuItems = (scopeOptions ?? (['note', 'meetings', 'all'] as ChatScope[])).map((sc) => ({
     id: `scope-${sc}`,
     label: SCOPE_LABELS[sc],
     onClick: () => onScopeChange(sc),
@@ -187,13 +193,18 @@ export function ChatComposer({
       ? dictation.audioLevels
       : [0, 0, 0, 0, 0, 0, 0];
   const activeOption = modelOptions.find((opt) => opt.id === model);
-  const activeDisplayName = activeOption?.displayName || modelDisplayName;
+  // Never show the raw model id: prefer the option's display name, then the
+  // explicit display name prop, then a generic label.
+  const activeDisplayName =
+    (activeOption?.displayName || '').trim() ||
+    modelDisplayName.trim() ||
+    modelDisplayLabel(modelOptions, model, 'Default model');
   const activeLogo = activeOption?.logo || modelLogo;
   const modelMenuItems = [
     ...(modelOptions.length > 0
-      ? modelOptions.map((opt) => ({
+      ? modelOptions.map((opt, idx) => ({
           id: `model-option-${opt.id}`,
-          label: opt.displayName || opt.id,
+          label: modelOptionLabel(opt, idx),
           icon: opt.logo ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -210,7 +221,7 @@ export function ChatComposer({
       : [
           {
             id: 'model-current',
-            label: model ? modelDisplayName || model : 'No model configured',
+            label: model ? activeDisplayName : 'No model configured',
             disabled: true,
             onClick: () => undefined,
           },
@@ -420,11 +431,7 @@ export function ChatComposer({
                 triggerClassName="min-w-0 flex-1"
                 trigger={
                   <Tooltip
-                    label={
-                      activeDisplayName && model
-                        ? `${activeDisplayName} (${model})`
-                        : model || 'Configure AI'
-                    }
+                    label={activeDisplayName}
                     side="top"
                     className="inline-flex items-center min-w-0 max-w-full"
                   >
@@ -441,7 +448,7 @@ export function ChatComposer({
                         <Sparkles className="w-3 h-3 shrink-0 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
                       )}
                       <span className="truncate min-w-0">
-                        {activeDisplayName || model || 'AI model'}
+                        {model ? activeDisplayName : 'AI model'}
                       </span>
                       <ChevronDown className="w-3 h-3 shrink-0 opacity-60" aria-hidden="true" />
                     </span>

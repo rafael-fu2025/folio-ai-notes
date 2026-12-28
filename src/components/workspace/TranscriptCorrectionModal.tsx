@@ -8,6 +8,8 @@ import { TranscriptCorrection, TranscriptSegment } from '@/lib/types';
 interface TranscriptCorrectionModalProps {
   open: boolean;
   noteId: string | null;
+  /** Model chosen in the AI chat; correction uses it when set. */
+  model?: string;
   /** Current transcript rows, used to show the speaker/time beside each suggestion. */
   transcript: TranscriptSegment[];
   onClose: () => void;
@@ -96,6 +98,7 @@ function CorrectedPreview({ original, corrected }: { original: string; corrected
 export function TranscriptCorrectionModal({
   open,
   noteId,
+  model,
   transcript,
   onClose,
   onApplied,
@@ -125,7 +128,7 @@ export function TranscriptCorrectionModal({
       const res = await fetch('/api/ai/transcript-correct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId }),
+        body: JSON.stringify({ noteId, ...(model ? { model } : {}) }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         corrections?: TranscriptCorrection[];
@@ -159,7 +162,7 @@ export function TranscriptCorrectionModal({
     } finally {
       if (seq === requestSeqRef.current) setLoading(false);
     }
-  }, [noteId]);
+  }, [noteId, model]);
 
   useEffect(() => {
     if (open && noteId) {

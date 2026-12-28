@@ -1,4 +1,5 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { AiConfig, EnhanceBlock } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
@@ -13,7 +14,7 @@ import {
 import { aiTransformSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 
 type TransformMode =
   | 'summarize'
@@ -181,13 +182,13 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-transform', { max: 60, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-transform', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiTransformSchema, 1_000_000);
     const { mode, selectedText, targetLanguage, customPrompt } = body;
 
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
 
     let systemPrompt = '';
     let userPrompt = '';

@@ -7,6 +7,7 @@ export type WorkspaceView =
   | 'calendar'
   | 'database'
   | 'all'
+  | 'unfiled'
   | 'pinned'
   | 'tasks'
   | 'transcripts'
@@ -19,6 +20,7 @@ export type WorkspaceView =
   | 'smart:clips'
   | 'smart:private'
   | 'archive'
+  | 'trash'
   | `folder:${string}`;
 
 export type UserRole = 'owner' | 'admin' | 'member';
@@ -87,6 +89,12 @@ export interface Note {
   hasAudio?: boolean;
   transcript: TranscriptSegment[];
   snapshots: NoteSnapshot[];
+  /**
+   * False when `snapshots` only contains lightweight summaries (no `content`),
+   * as returned by the initial workspace payload. Version History loads the
+   * full snapshot bodies on demand and flips this to true.
+   */
+  snapshotsLoaded?: boolean;
   createdAt: number;
   updatedAt: number;
   content: string;
@@ -102,6 +110,50 @@ export interface CalendarEvent {
   linkedNoteId?: string | null;
 }
 
+/** Lightweight summary of a deleted note waiting in Trash. */
+export interface TrashNoteSummary {
+  id: string;
+  originalNoteId: string;
+  title: string;
+  displayTitle: string;
+  noteType: NoteType;
+  notebookName: string | null;
+  preview: string;
+  wordCount: number;
+  charCount: number;
+  isEmpty: boolean;
+  deletedVia: 'user' | 'agent' | string;
+  deletedAt: number;
+  expiresAt: number;
+}
+
+/**
+ * Server-built preview of the exact target a pending write approval will act
+ * on. Shown on the approval card so the user never approves a bare id.
+ */
+export interface ApprovalPreview {
+  kind: 'note' | 'calendar_event' | 'unknown';
+  action: string;
+  targetId: string;
+  title: string;
+  displayTitle?: string;
+  untitled?: boolean;
+  isEmpty?: boolean;
+  preview?: string;
+  wordCount?: number;
+  charCount?: number;
+  folder?: string;
+  updatedAt?: number;
+  flags?: string[];
+  revision?: string;
+  summary?: string;
+  changes?: string[];
+  replacementPreview?: string;
+  replacementWordCount?: number;
+  missing?: boolean;
+  blockedReason?: string;
+}
+
 export interface ParsedTask {
   lineIndex: number;
   done: boolean;
@@ -114,8 +166,19 @@ export interface AiModelOption {
   id: string;
   /** Friendly label for this model (falls back to the id). */
   displayName?: string;
-  /** Data URL logo for this model. */
+  /** Data URL logo for this model (resolved from the logo library for display). */
   logo?: string;
+  /** Reference to a reusable entry in the shared model logo library. */
+  logoId?: string;
+}
+
+/** Reusable, deduplicated model logo stored once in the admin logo library. */
+export interface AiModelLogo {
+  id: string;
+  name: string;
+  /** Data URL (raster image only). */
+  logo: string;
+  createdAt?: number;
 }
 
 export interface AiConfig {
@@ -128,6 +191,8 @@ export interface AiConfig {
   modelLogo?: string;
   /** Selectable models for this provider, each with optional display name + logo. */
   models?: AiModelOption[];
+  /** Shared logo library (admin responses only; omitted for regular workspace clients). */
+  logoLibrary?: AiModelLogo[];
   apiKey: string;
   apiKeys?: string[];
   temperature: number;
@@ -188,9 +253,12 @@ export interface AiRecipe {
 
 export interface AiCitation {
   num: number;
+  /** Note id for note sources; empty string for web sources. */
   noteId: string;
   title: string;
   snippet: string;
+  /** Set for web sources: the page URL the citation links to. */
+  url?: string;
 }
 
 export interface AgentToolCall {
@@ -200,7 +268,19 @@ export interface AgentToolCall {
   output?: string;
   durationMs?: number;
   error?: boolean;
-  status?: 'running' | 'complete' | 'error';
+  status?: 'running' | 'complete' | 'error' | 'pending_approval';
+  /** Server-side approval id for write tools awaiting user confirmation. */
+  approvalId?: string;
+  /** Epoch ms after which a pending approval can no longer be executed. */
+  approvalExpiresAt?: number;
+  /** Approval outcome for pending/decided write calls. */
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'expired';
+  /** Server-built preview of the exact target the approval will change. */
+  approvalPreview?: ApprovalPreview | null;
+  /** Transient server notice shown on the approval card (e.g. stale re-review). */
+  approvalNotice?: string | null;
+  /** Chat message id that owns this tool call (used when approving later). */
+  messageId?: string;
 }
 
 export interface AiChatMessage {
@@ -214,6 +294,36 @@ export interface AiChatMessage {
   thinking?: string;
   /** File attachments uploaded with this message (user messages). */
   attachments?: ChatAttachmentMeta[];
+}
+
+/** Which scope an AI chat thread belongs to. */
+export type AiThreadKind = 'workspace' | 'unfiled' | 'notebook';
+
+/** What the assistant may use as context for a chat turn. */
+export type AiScope = 'note' | 'notebook' | 'meetings' | 'all';
+
+/** A conversation attached to a scope (metadata only; messages load on demand). */
+export interface AiThreadMeta {
+  id: string;
+  kind: AiThreadKind;
+  /**
+   * Notebook this chat belongs to. Null for the workspace and Unfiled threads,
+   * and for a notebook thread whose notebook has been deleted (archived).
+   */
+  notebookId: string | null;
+  /** Last known notebook name ("All notebooks" / "Unfiled" for the fixed threads). */
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+}
+
+/** A loaded conversation: its messages plus its compaction ("session memory") state. */
+export interface AiThreadState {
+  loaded: boolean;
+  messages: AiChatMessage[];
+  summary: string;
+  compactedCount: number;
 }
 
 export interface EnhanceBlock {

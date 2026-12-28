@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson } from '@/lib/api';
@@ -11,7 +12,7 @@ import {
   sanitizeSuggestedTags,
   sanitizeSuggestedTitle,
 } from '@/lib/noteMeta';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,7 +37,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-note-meta', { max: 60, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-note-meta', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiNoteMetaSchema, 8_500_000);
     // Ownership + privacy lock enforced; foreign/missing -> 404, private -> 403.
@@ -60,7 +61,7 @@ export async function POST(req: Request) {
       .filter(Boolean)
       .join('\n\n');
 
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
     const res = await requestOpenAICompatible(
       { ...aiConfig, temperature: 0.2 },
       'Suggest a concise, specific title and 2 to 5 tags for this note.',

@@ -11,22 +11,39 @@ import {
 } from '@/lib/auth';
 import { assertSameOrigin, apiError, HttpError, readJson } from '@/lib/api';
 import { registerSchema } from '@/lib/validation';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { normalizeTier } from '@/lib/tiers';
+import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
+import { sendEmail, EmailError } from '@/lib/email/transport';
+import { welcomeEmail } from '@/lib/email/templates';
+import {
+  decideInitialOwnerRole,
+  hasWeakBootstrapToken,
+  isRegistrationEnabled,
+} from '@/lib/registrationPolicy';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    if (process.env.FOLIO_ALLOW_REGISTRATION === 'false') {
+    if (!isRegistrationEnabled()) {
       throw new HttpError(403, 'Registration is disabled.');
     }
-    enforceRateLimit(req, 'auth:register:ip', { max: 5, windowMs: 60 * 60 * 1000 });
+    await enforceRateLimitAsync(req, 'auth:register:ip', { max: 5, windowMs: 60 * 60 * 1000 });
 
-    const { email, password, name: inputName } = await readJson(req, registerSchema);
+    const { email, password, name: inputName, bootstrapToken } = await readJson(req, registerSchema);
     const name = inputName?.trim() || email.split('@')[0] || 'User';
     const passwordHash = hashPassword(password);
+
+    if (hasWeakBootstrapToken()) {
+      console.warn(
+        '[auth/register] FOLIO_BOOTSTRAP_TOKEN is shorter than 16 characters and will be ignored.'
+      );
+    }
+
+    const adminEmail = (process.env.FOLIO_ADMIN_EMAIL || '').trim().toLowerCase();
+    const adminEmailMatch = Boolean(adminEmail) && email.trim().toLowerCase() === adminEmail;
 
     const created = await withTransaction(async (client) => {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('folio_register'))`);
@@ -41,11 +58,28 @@ export async function POST(req: Request) {
 
       // Disabled placeholder rows (local owner / orphaned users created by migrations)
       // must not count as real accounts for first-user owner assignment.
-      const countRes = await client.query<{ total: string }>(
-        `SELECT COUNT(*)::text AS total FROM users WHERE password_hash <> '!disabled'`
+      const countRes = await client.query<{ total: string; privileged: string }>(
+        `SELECT COUNT(*)::text AS total,
+                COUNT(*) FILTER (WHERE role IN ('owner', 'admin'))::text AS privileged
+         FROM users WHERE password_hash <> '!disabled'`
       );
-      const isFirstUser = Number(countRes.rows[0]?.total || 0) === 0;
-      const initialRole = normalizeRole(isFirstUser ? 'owner' : 'member', email);
+      const totalRealUsers = Number(countRes.rows[0]?.total || 0);
+      const existingPrivileged = Number(countRes.rows[0]?.privileged || 0);
+      const decision = decideInitialOwnerRole({
+        hasPrivilegedUser: existingPrivileged > 0,
+        isFirstRealUser: totalRealUsers === 0,
+        adminEmailMatch,
+        providedToken: bootstrapToken,
+      });
+
+      if (decision.ownerClaimDenied) {
+        console.warn(
+          `[auth/register] Owner role not granted to ${email}: set FOLIO_BOOTSTRAP_TOKEN ` +
+            'and supply it, or sign in as an admin to promote the account.'
+        );
+      }
+
+      const initialRole = normalizeRole(decision.grantOwner ? 'owner' : 'member', email);
 
       const inserted = await client.query<{
         id: string;
@@ -86,6 +120,27 @@ export async function POST(req: Request) {
       },
     });
     res.cookies.set(SESSION_COOKIE, token, sessionCookieOptions());
+
+    // Welcome email is best-effort: a mail failure must never block sign-up.
+    if (isEmailConfigured()) {
+      try {
+        const origin = getAppOrigin(req);
+        const rendered = welcomeEmail({ name: created.name, appUrl: origin });
+        await sendEmail({
+          to: created.email,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          attachments: rendered.attachments,
+        });
+      } catch (mailErr) {
+        console.warn(
+          '[auth/register] Failed to send welcome email:',
+          mailErr instanceof EmailError ? mailErr.safeMessage : mailErr instanceof Error ? mailErr.message : mailErr
+        );
+      }
+    }
+
     return res;
   } catch (err) {
     if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {

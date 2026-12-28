@@ -12,7 +12,7 @@ import {
 } from '@/lib/auth';
 import { assertSameOrigin, AuthError, apiError, readJson } from '@/lib/api';
 import { loginSchema } from '@/lib/validation';
-import { enforceRateLimit, enforceRateLimitKey } from '@/lib/rateLimit';
+import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { normalizeTier } from '@/lib/tiers';
 
 export const dynamic = 'force-dynamic';
@@ -20,9 +20,9 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    enforceRateLimit(req, 'auth:login:ip', { max: 10, windowMs: 5 * 60 * 1000 });
+    await enforceRateLimitAsync(req, 'auth:login:ip', { max: 10, windowMs: 5 * 60 * 1000 });
     const { email, password } = await readJson(req, loginSchema);
-    enforceRateLimitKey(`auth:login:email:${email}`, { max: 5, windowMs: 15 * 60 * 1000 });
+    await enforceRateLimitKeyAsync(`auth:login:email:${email}`, { max: 5, windowMs: 15 * 60 * 1000 });
 
     await ensureDatabaseReady();
     const pool = getPool();

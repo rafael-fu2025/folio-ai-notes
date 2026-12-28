@@ -1,4 +1,5 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { EnhanceBlock } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
@@ -7,17 +8,17 @@ import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiEnhanceSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-enhance', { max: 60, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-enhance', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiEnhanceSchema, 100_000);
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
 
     const systemOverride =
       'You are Folio Enhance, a Granola-style note enhancer. Given a user note (and optional transcript), produce concise Markdown additions that organize key decisions, fill missing context from the transcript, and list concrete action items as `- [ ] Task @Owner due:YYYY-MM-DD`. Return ONLY the Markdown additions to append—do not repeat the entire original note verbatim.';

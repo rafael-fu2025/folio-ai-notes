@@ -22,7 +22,8 @@ export async function POST(req: Request, context: { params: { id: string } }) {
     const profiles = await listAiProviderProfiles();
     return NextResponse.json({
       ok: true,
-      aiConfig: maskAiConfig(aiConfig, { includeEndpointUrl: true }),
+      aiConfig: maskAiConfig(aiConfig, { includeEndpointUrl: true, includeLogoLibrary: true }),
+      logoLibrary: aiConfig.logoLibrary ?? [],
       profiles: profiles.map((profile) =>
         maskAiProviderProfile(profile, { includeEndpointUrl: true })
       ),

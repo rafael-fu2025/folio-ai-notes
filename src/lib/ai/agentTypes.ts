@@ -1,4 +1,4 @@
-import type { AuthUser } from '@/lib/types';
+import type { ApprovalPreview, AuthUser } from '@/lib/types';
 import type { ChatContentPart } from '@/lib/ai/contentParts';
 
 /**
@@ -35,12 +35,63 @@ export interface AgentToolCallInfo {
   output?: string;
   durationMs?: number;
   error?: boolean;
-  status?: 'running' | 'complete' | 'error';
+  status?: 'running' | 'complete' | 'error' | 'pending_approval';
+  /** Server-side approval id for write tools awaiting user confirmation. */
+  approvalId?: string;
+  approvalExpiresAt?: number;
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'expired';
+  /** Server-built preview of the exact target this approval will change. */
+  approvalPreview?: ApprovalPreview | null;
+  /** Transient server notice shown on the approval card (e.g. stale re-review). */
+  approvalNotice?: string | null;
+}
+
+/**
+ * The notebook a chat is scoped to. `id: null` means Unfiled (notes that belong
+ * to no notebook). Tools default to it instead of the whole workspace.
+ */
+export interface AgentNotebookScope {
+  id: string | null;
+  name: string;
 }
 
 export interface AgentToolContext {
   userId: string;
   user: AuthUser;
+  /** Current notebook when the chat runs inside one (or Unfiled); absent for the workspace chat. */
+  notebook?: AgentNotebookScope | null;
+  /**
+   * Called by web tools with each result/page they surface so the chat route
+   * can turn cited web sources into clickable citations. Returns the citation
+   * number assigned to each source (deduplicated by URL), which the tool echoes
+   * back to the model so it can cite `[n]`. Absent outside a chat (e.g. tests).
+   */
+  registerWebSources?: (sources: AgentWebSource[]) => number[];
+  /**
+   * Resolved web search settings for this run. The route resolves them once
+   * (Admin Console key, SERPER_API_KEY fallback) and passes them in; tests may
+   * inject a mock endpoint here.
+   */
+  webSearch?: AgentWebSearchSettings | null;
+}
+
+export interface AgentWebSearchSettings {
+  apiKey: string;
+  /** Backup Serper keys tried in order after the primary when a key fails. */
+  apiKeys?: string[];
+  /** Override the Serper endpoint (tests use a local mock server). */
+  endpointUrl?: string;
+  /** Allow a loopback endpoint (mock server). */
+  allowLocalEndpoint?: boolean;
+}
+
+/** A web page the assistant surfaced (search hit or fetched page). */
+export interface AgentWebSource {
+  title: string;
+  url: string;
+  snippet: string;
+  /** Where the source came from. */
+  via: 'search' | 'page';
 }
 
 export interface AgentUiAction {
@@ -67,6 +118,26 @@ export type AgentSseEvent =
       output: string;
       durationMs: number;
       error: boolean;
+    }
+  | {
+      /** Write tool needs explicit user confirmation before it executes. */
+      type: 'tool_approval_required';
+      id: string;
+      name: string;
+      arguments: Record<string, unknown>;
+      approvalId: string;
+      expiresAt: number;
+      preview?: ApprovalPreview | null;
+    }
+  | {
+      /** Outcome of a previously pending approval (after the user approved/rejected). */
+      type: 'tool_approval_resolved';
+      id: string;
+      name: string;
+      approvalId: string;
+      approved: boolean;
+      output?: string;
+      error?: boolean;
     }
   | { type: 'ui_action'; action: AgentUiAction }
   | { type: 'done'; [key: string]: unknown }

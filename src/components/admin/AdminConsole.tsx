@@ -4,16 +4,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   Bookmark,
   CheckCircle2,
   Cpu,
   Database,
   FileText,
+  Globe,
   KeyRound,
   LayoutDashboard,
   Loader2,
   Lock,
+  Mail,
   Mic,
   Moon,
   Plus,
@@ -27,8 +30,10 @@ import {
   X,
 } from 'lucide-react';
 import { getAvailableModelOptions, sanitizeModelOptions } from '@/lib/modelOptions';
+import { makeLogoId } from '@/lib/logoLibrary';
 import {
   AiConfig,
+  AiModelLogo,
   AiModelOption,
   AiProviderProfile,
   AuthUser,
@@ -62,7 +67,7 @@ interface AdminUserRow {
   createdAt: number;
 }
 
-type AdminSection = 'overview' | 'ai' | 'transcription' | 'users' | 'system';
+type AdminSection = 'overview' | 'ai' | 'transcription' | 'websearch' | 'email' | 'users' | 'system';
 
 const MODELS_CACHE_KEY = 'folio:fetched-models:v1';
 const ADMIN_THEME_KEY = 'folio-admin-theme';
@@ -125,6 +130,38 @@ function extractError(data: unknown, fallback: string): string {
  * returns plaintext keys; blanks are always shown so leaving them untouched
  * preserves stored secrets on save.
  */
+/**
+ * Make logos already attached to configured models (legacy inline uploads or
+ * profile models) immediately reusable in the library before the next save.
+ */
+function seedLogoLibrary(
+  library: AiModelLogo[],
+  models: AiModelOption[] | undefined
+): AiModelLogo[] {
+  const entries = Array.isArray(library) ? [...library] : [];
+  const seenLogos = new Set(entries.map((entry) => entry.logo));
+  const seenIds = new Set(entries.map((entry) => entry.id));
+  const takenNames = new Set(entries.map((entry) => entry.name.toLowerCase()));
+  for (const model of models || []) {
+    const logo = (model.logo || '').trim();
+    if (!logo || seenLogos.has(logo)) continue;
+    let id = model.logoId && !seenIds.has(model.logoId) ? model.logoId : makeLogoId();
+    while (seenIds.has(id)) id = makeLogoId();
+    const baseName = (model.displayName || model.id || 'Logo').trim().slice(0, 72) || 'Logo';
+    let name = baseName;
+    let suffix = 2;
+    while (takenNames.has(name.toLowerCase())) {
+      name = `${baseName} ${suffix}`.slice(0, 80);
+      suffix += 1;
+    }
+    entries.push({ id, name, logo, createdAt: Date.now() });
+    seenLogos.add(logo);
+    seenIds.add(id);
+    takenNames.add(name.toLowerCase());
+  }
+  return entries;
+}
+
 function toMaskedDraft(config: AiConfig): AiConfig {
   const endpointUrl = typeof config.endpointUrl === 'string' ? config.endpointUrl : '';
   const temperature =
@@ -230,7 +267,7 @@ export function AdminConsole() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [section, setSection] = useState<AdminSection>('overview');
   const [darkMode, setDarkMode] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
 
   const [adminUser, setAdminUser] = useState<AuthUser | null>(null);
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -239,6 +276,7 @@ export function AdminConsole() {
   // Global AI configuration state (draft never holds stored plaintext keys)
   const [draft, setDraft] = useState<AiConfig>({ ...EMPTY_AI_CONFIG });
   const [savedAi, setSavedAi] = useState<AiConfig>({ ...EMPTY_AI_CONFIG });
+  const [logoLibrary, setLogoLibrary] = useState<AiModelLogo[]>([]);
   const [clearPrimaryKey, setClearPrimaryKey] = useState(false);
   const [clearBackupKeys, setClearBackupKeys] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
@@ -284,6 +322,61 @@ export function AdminConsole() {
   const [clearGeminiBackupKeys, setClearGeminiBackupKeys] = useState(false);
   const [savingTranscription, setSavingTranscription] = useState(false);
 
+  // Web search settings (Serper) for the assistant's web tools
+  const [wsDraft, setWsDraft] = useState<{
+    serperApiKey: string;
+    /** New backup keys being typed (one input per key); blank keeps stored backups. */
+    serperApiKeys: string[];
+    hasSerperApiKey: boolean;
+    serperApiKeyHint: string | null;
+    backupKeyCount: number;
+    keyCount: number;
+    configured: boolean;
+    source: 'admin' | 'env' | 'none';
+    keyWarning: string | null;
+  }>({
+    serperApiKey: '',
+    serperApiKeys: [],
+    hasSerperApiKey: false,
+    serperApiKeyHint: null,
+    backupKeyCount: 0,
+    keyCount: 0,
+    configured: false,
+    source: 'none',
+    keyWarning: null,
+  });
+  const [clearSerperKey, setClearSerperKey] = useState(false);
+  const [clearSerperBackupKeys, setClearSerperBackupKeys] = useState(false);
+  const [savingWebSearch, setSavingWebSearch] = useState(false);
+  const [testingWebSearch, setTestingWebSearch] = useState(false);
+  const [webSearchTest, setWebSearchTest] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Email (Google SMTP) status — credentials come from .env.local
+  const [emailDraft, setEmailDraft] = useState<{
+    configured: boolean;
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    from: string;
+    appUrl: string;
+    hasPassword: boolean;
+    missing: string[];
+  }>({
+    configured: false,
+    host: '',
+    port: 465,
+    secure: true,
+    user: '',
+    from: '',
+    appUrl: '',
+    hasPassword: false,
+    missing: [],
+  });
+  const [emailTestTo, setEmailTestTo] = useState('');
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [emailTest, setEmailTest] = useState<{ ok: boolean; msg: string } | null>(null);
+
   // User provisioning state
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -301,10 +394,10 @@ export function AdminConsole() {
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((msg: string, ok = true) => {
+    setToast({ msg, ok });
     setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
+      setToast((curr) => (curr && curr.msg === msg && curr.ok === ok ? null : curr));
     }, 3200);
   }, []);
 
@@ -319,11 +412,15 @@ export function AdminConsole() {
   const handleModelsChange = useCallback((models: AiModelOption[], activeModel: string) => {
     // Keep display names untrimmed while the user is typing; payload
     // sanitization trims and validates everything on save.
-    const next = models.map((m) => ({
-      id: m.id.trim().slice(0, 200),
-      displayName: (m.displayName || '').slice(0, 120),
-      logo: m.logo || '',
-    }));
+    const next = models.map((m) => {
+      const option: AiModelOption = {
+        id: m.id.trim().slice(0, 200),
+        displayName: (m.displayName || '').slice(0, 120),
+        logo: m.logo || '',
+      };
+      if (m.logoId) option.logoId = m.logoId;
+      return option;
+    });
     const active = next.find((m) => m.id === activeModel) ?? next[0];
     setDraft((prev) => ({
       ...prev,
@@ -351,6 +448,7 @@ export function AdminConsole() {
         admin: AuthUser;
         aiConfig: AiConfig;
         aiProfiles?: AiProviderProfile[];
+        logoLibrary?: AiModelLogo[];
         transcription?: {
           configured?: boolean;
           hasGeminiApiKey?: boolean;
@@ -359,6 +457,26 @@ export function AdminConsole() {
           keyCount?: number;
           geminiModel?: string;
           vocabulary?: string;
+        };
+        webSearch?: {
+          configured?: boolean;
+          hasSerperApiKey?: boolean;
+          serperApiKeyHint?: string | null;
+          backupKeyCount?: number;
+          keyCount?: number;
+          source?: 'admin' | 'env' | 'none';
+          keyWarning?: string | null;
+        };
+        email?: {
+          configured?: boolean;
+          host?: string;
+          port?: number;
+          secure?: boolean;
+          user?: string;
+          from?: string;
+          appUrl?: string;
+          hasPassword?: boolean;
+          missing?: string[];
         };
         stats: AdminStats;
         users: AdminUserRow[];
@@ -375,6 +493,16 @@ export function AdminConsole() {
       setUsers(Array.isArray(data.users) ? data.users : []);
       const profiles = Array.isArray(data.aiProfiles) ? data.aiProfiles : [];
       setAiProfiles(profiles);
+      setLogoLibrary(
+        seedLogoLibrary(
+          Array.isArray(data.logoLibrary)
+            ? data.logoLibrary
+            : Array.isArray(data.aiConfig?.logoLibrary)
+            ? data.aiConfig.logoLibrary
+            : [],
+          data.aiConfig?.models
+        )
+      );
       const maskedConfig = toMaskedDraft(data.aiConfig || EMPTY_AI_CONFIG);
       if (maskedConfig.activeProfileId) {
         const activeProf = profiles.find((pr) => pr.id === maskedConfig.activeProfileId);
@@ -411,12 +539,162 @@ export function AdminConsole() {
       });
       setClearGeminiKey(false);
       setClearGeminiBackupKeys(false);
+      const ws = data.webSearch;
+      setWsDraft({
+        serperApiKey: '',
+        serperApiKeys: [],
+        hasSerperApiKey: Boolean(ws?.hasSerperApiKey),
+        serperApiKeyHint: ws?.serperApiKeyHint ?? null,
+        backupKeyCount: typeof ws?.backupKeyCount === 'number' ? ws.backupKeyCount : 0,
+        keyCount: typeof ws?.keyCount === 'number' ? ws.keyCount : 0,
+        configured: Boolean(ws?.configured),
+        source: ws?.source === 'admin' || ws?.source === 'env' ? ws.source : 'none',
+        keyWarning: typeof ws?.keyWarning === 'string' ? ws.keyWarning : null,
+      });
+      setClearSerperKey(false);
+      setClearSerperBackupKeys(false);
+      const em = data.email;
+      setEmailDraft({
+        configured: Boolean(em?.configured),
+        host: typeof em?.host === 'string' ? em.host : '',
+        port: typeof em?.port === 'number' ? em.port : 465,
+        secure: em?.secure !== false,
+        user: typeof em?.user === 'string' ? em.user : '',
+        from: typeof em?.from === 'string' ? em.from : '',
+        appUrl: typeof em?.appUrl === 'string' ? em.appUrl : '',
+        hasPassword: Boolean(em?.hasPassword),
+        missing: Array.isArray(em?.missing) ? em.missing : [],
+      });
+      setEmailTest(null);
+      setEmailTestTo((prev) => prev || data.admin?.email || '');
     } catch {
       setLoadError('Network error while loading admin dashboard.');
     } finally {
       if (!silent) setLoading(false);
     }
   }, []);
+
+  const handleSaveWebSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWebSearch(true);
+    setWebSearchTest(null);
+    try {
+      const payload: Record<string, unknown> = {};
+      const typedKey = wsDraft.serperApiKey.trim();
+      if (typedKey) {
+        payload.serperApiKey = typedKey;
+      } else if (clearSerperKey) {
+        payload.clearSerperApiKey = true;
+      }
+      const typedBackups = wsDraft.serperApiKeys.map((k) => k.trim()).filter(Boolean);
+      if (typedBackups.length > 0) {
+        payload.serperApiKeys = typedBackups;
+      } else if (clearSerperBackupKeys) {
+        payload.clearSerperApiKeys = true;
+      }
+      const res = await fetch('/api/admin/web-search', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+      if (checkAuthFailure(res)) return;
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        webSearch?: {
+          configured?: boolean;
+          hasSerperApiKey?: boolean;
+          serperApiKeyHint?: string | null;
+          backupKeyCount?: number;
+          keyCount?: number;
+          source?: 'admin' | 'env' | 'none';
+          keyWarning?: string | null;
+        };
+        error?: string;
+        message?: string;
+      }>(res);
+      if (res.ok && data?.webSearch) {
+        const ws = data.webSearch;
+        setWsDraft({
+          serperApiKey: '',
+          serperApiKeys: [],
+          hasSerperApiKey: Boolean(ws.hasSerperApiKey),
+          serperApiKeyHint: ws.serperApiKeyHint ?? null,
+          backupKeyCount: typeof ws.backupKeyCount === 'number' ? ws.backupKeyCount : 0,
+          keyCount: typeof ws.keyCount === 'number' ? ws.keyCount : 0,
+          configured: Boolean(ws.configured),
+          source: ws.source === 'admin' || ws.source === 'env' ? ws.source : 'none',
+          keyWarning: typeof ws.keyWarning === 'string' ? ws.keyWarning : null,
+        });
+        setClearSerperKey(false);
+        setClearSerperBackupKeys(false);
+        showToast('Web search settings saved.');
+      } else {
+        showToast(extractError(data, 'Failed to save web search settings.'), false);
+      }
+    } catch {
+      showToast('Network error while saving web search settings.', false);
+    } finally {
+      setSavingWebSearch(false);
+    }
+  };
+
+  /** Try the typed key(s) (or the stored ones when the fields are blank) with a live search. */
+  const handleTestWebSearch = async () => {
+    setTestingWebSearch(true);
+    setWebSearchTest(null);
+    try {
+      const typedKey = wsDraft.serperApiKey.trim();
+      const typedBackups = wsDraft.serperApiKeys.map((k) => k.trim()).filter(Boolean);
+      const body: Record<string, unknown> = {};
+      if (typedKey) body.serperApiKey = typedKey;
+      if (typedBackups.length > 0) body.serperApiKeys = typedBackups;
+      const res = await fetch('/api/admin/web-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body),
+      });
+      if (checkAuthFailure(res)) return;
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      const ok = Boolean(data?.ok);
+      const msg = ok
+        ? data?.message || 'Serper key works.'
+        : extractError(data, 'The Serper key was rejected.');
+      setWebSearchTest({ ok, msg });
+    } catch {
+      setWebSearchTest({ ok: false, msg: 'Could not reach the server to test the key.' });
+    } finally {
+      setTestingWebSearch(false);
+    }
+  };
+
+  /** Send a test email using the SMTP settings from .env.local. */
+  const handleTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTestingEmail(true);
+    setEmailTest(null);
+    try {
+      const target = emailTestTo.trim();
+      const res = await fetch('/api/admin/email/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(target ? { to: target } : {}),
+      });
+      if (checkAuthFailure(res)) return;
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      const ok = Boolean(data?.ok);
+      const msg = ok
+        ? data?.message || 'Test email sent.'
+        : extractError(data, 'Could not send the test email.');
+      setEmailTest({ ok, msg });
+    } catch {
+      setEmailTest({ ok: false, msg: 'Could not reach the server to send the test email.' });
+    } finally {
+      setTestingEmail(false);
+    }
+  };
 
   const handleSaveTranscription = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -476,10 +754,10 @@ export function AdminConsole() {
         setClearGeminiBackupKeys(false);
         showToast('Transcription settings saved.');
       } else {
-        showToast(extractError(data, 'Failed to save transcription settings.'));
+        showToast(extractError(data, 'Failed to save transcription settings.'), false);
       }
     } catch {
-      showToast('Network error while saving transcription settings.');
+      showToast('Network error while saving transcription settings.', false);
     } finally {
       setSavingTranscription(false);
     }
@@ -682,11 +960,11 @@ export function AdminConsole() {
   const handleSaveAi = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft.endpointUrl.trim()) {
-      showToast('Enter a chat completions endpoint URL.');
+      showToast('Enter a chat completions endpoint URL.', false);
       return;
     }
     if (!draft.model.trim()) {
-      showToast('Enter a model name.');
+      showToast('Enter a model name.', false);
       return;
     }
     setSavingAi(true);
@@ -711,6 +989,9 @@ export function AdminConsole() {
       }>(res);
       if (res.ok && data?.aiConfig) {
         const masked = toMaskedDraft(data.aiConfig);
+        if (Array.isArray(data.aiConfig.logoLibrary)) {
+          setLogoLibrary(data.aiConfig.logoLibrary);
+        }
         // Build the profile sync payload before resetting flags/draft so newly
         // typed keys and explicit clears also reach the named profile.
         const profilePayload =
@@ -745,6 +1026,7 @@ export function AdminConsole() {
             if (checkAuthFailure(profRes)) return;
             const profData = await readJsonSafe<{
               profiles?: AiProviderProfile[];
+              logoLibrary?: AiModelLogo[];
               error?: string;
               message?: string;
             }>(profRes);
@@ -753,6 +1035,7 @@ export function AdminConsole() {
               profileSyncError = 'The saved profile no longer exists and was removed from the list.';
             } else if (profRes.ok && Array.isArray(profData?.profiles)) {
               setAiProfiles(profData!.profiles);
+              if (Array.isArray(profData!.logoLibrary)) setLogoLibrary(profData!.logoLibrary);
               profileSynced = true;
             } else {
               profileSyncError = extractError(profData, 'Could not sync the saved profile.');
@@ -767,17 +1050,17 @@ export function AdminConsole() {
             'Global AI configuration saved. Enter a profile name to update the saved profile.'
           );
         } else if (profileSyncError) {
-          showToast(`Global AI saved, but profile sync failed: ${profileSyncError}`);
+          showToast(`Global AI saved, but profile sync failed: ${profileSyncError}`, false);
         } else if (profileSynced) {
           showToast('Global AI configuration and saved profile updated.');
         } else {
           showToast('Global AI configuration saved for all accounts.');
         }
       } else {
-        showToast(extractError(data, 'Failed to save global AI settings.'));
+        showToast(extractError(data, 'Failed to save global AI settings.'), false);
       }
     } catch {
-      showToast('Network error while saving AI settings.');
+      showToast('Network error while saving AI settings.', false);
     } finally {
       setSavingAi(false);
     }
@@ -788,15 +1071,15 @@ export function AdminConsole() {
     if (!cleanName) {
       const msg = 'Enter a profile name to save profile.';
       setProfileNameError(msg);
-      showToast(msg);
+      showToast(msg, false);
       return;
     }
     if (!draft.endpointUrl.trim()) {
-      showToast('Enter a chat completions endpoint URL first.');
+      showToast('Enter a chat completions endpoint URL first.', false);
       return;
     }
     if (!draft.model.trim()) {
-      showToast('Enter a model name first.');
+      showToast('Enter a model name first.', false);
       return;
     }
     setProfileNameError(null);
@@ -824,11 +1107,13 @@ export function AdminConsole() {
         profile?: AiProviderProfile;
         aiConfig?: AiConfig;
         profiles?: AiProviderProfile[];
+        logoLibrary?: AiModelLogo[];
         error?: string;
         message?: string;
       }>(res);
       if (res.ok && data?.profile) {
         if (Array.isArray(data.profiles)) setAiProfiles(data.profiles);
+        if (Array.isArray(data.logoLibrary)) setLogoLibrary(data.logoLibrary);
         setEditingProfileId(data.profile.id);
         setProfileName(data.profile.name);
         setProfileNameError(null);
@@ -849,10 +1134,10 @@ export function AdminConsole() {
             : `Saved provider profile "${data.profile.name}".`
         );
       } else {
-        showToast(extractError(data, 'Failed to save provider profile.'));
+        showToast(extractError(data, 'Failed to save provider profile.'), false);
       }
     } catch {
-      showToast('Network error while saving provider profile.');
+      showToast('Network error while saving provider profile.', false);
     } finally {
       setSavingProfile(false);
     }
@@ -877,16 +1162,22 @@ export function AdminConsole() {
         ok?: boolean;
         aiConfig?: AiConfig;
         profiles?: AiProviderProfile[];
+        logoLibrary?: AiModelLogo[];
         error?: string;
         message?: string;
       }>(res);
       if (res.status === 404) {
         await loadOverview({ silent: true });
-        showToast(extractError(data, 'That saved provider no longer exists.'));
+        showToast(extractError(data, 'That saved provider no longer exists.'), false);
         return;
       }
       if (res.ok && data?.aiConfig) {
         const masked = toMaskedDraft(data.aiConfig);
+        if (Array.isArray(data.aiConfig.logoLibrary)) {
+          setLogoLibrary(data.aiConfig.logoLibrary);
+        } else if (Array.isArray(data.logoLibrary)) {
+          setLogoLibrary(data.logoLibrary);
+        }
         setSavedAi(masked);
         setDraft(masked);
         setEditingProfileId(profile.id);
@@ -897,16 +1188,17 @@ export function AdminConsole() {
         if (Array.isArray(data.profiles)) setAiProfiles(data.profiles);
         showToast(`Switched active provider to "${profile.name}".`);
       } else {
-        showToast(extractError(data, 'Failed to switch provider.'));
+        showToast(extractError(data, 'Failed to switch provider.'), false);
       }
     } catch {
-      showToast('Network error while switching provider.');
+      showToast('Network error while switching provider.', false);
     } finally {
       setSwitchingProfileId(null);
     }
   };
 
   const handleLoadProfileIntoEditor = (profile: AiProviderProfile) => {
+    setLogoLibrary((prev) => seedLogoLibrary(prev, profile.models));
     setDraft(profileToDraft(profile, profile.id));
     setEditingProfileId(profile.id);
     setProfileName(profile.name);
@@ -955,7 +1247,7 @@ export function AdminConsole() {
       }>(res);
       if (res.status === 404) {
         await loadOverview({ silent: true });
-        showToast(extractError(data, 'That saved provider no longer exists.'));
+        showToast(extractError(data, 'That saved provider no longer exists.'), false);
         return;
       }
       if (res.ok) {
@@ -986,10 +1278,10 @@ export function AdminConsole() {
           showToast(`Deleted saved provider "${profile.name}".`);
         }
       } else {
-        showToast(extractError(data, 'Failed to delete provider profile.'));
+        showToast(extractError(data, 'Failed to delete provider profile.'), false);
       }
     } catch {
-      showToast('Network error while deleting provider profile.');
+      showToast('Network error while deleting provider profile.', false);
     }
   };
 
@@ -1062,12 +1354,12 @@ export function AdminConsole() {
       } else {
         const msg = extractError(data, 'Could not create user.');
         setCreateUserErr(msg);
-        showToast(msg);
+        showToast(msg, false);
       }
     } catch {
       const msg = 'Network error while creating user.';
       setCreateUserErr(msg);
-      showToast(msg);
+      showToast(msg, false);
     } finally {
       setCreatingUser(false);
     }
@@ -1095,12 +1387,12 @@ export function AdminConsole() {
       } else {
         const msg = extractError(data, 'Could not update role.');
         setUsersError(msg);
-        showToast(msg);
+        showToast(msg, false);
       }
     } catch {
       const msg = 'Network error while updating role.';
       setUsersError(msg);
-      showToast(msg);
+      showToast(msg, false);
     }
   };
 
@@ -1126,12 +1418,12 @@ export function AdminConsole() {
       } else {
         const msg = extractError(data, 'Could not update tier.');
         setUsersError(msg);
-        showToast(msg);
+        showToast(msg, false);
       }
     } catch {
       const msg = 'Network error while updating tier.';
       setUsersError(msg);
-      showToast(msg);
+      showToast(msg, false);
     }
   };
 
@@ -1152,12 +1444,12 @@ export function AdminConsole() {
       } else {
         const msg = extractError(data, 'Could not delete account.');
         setUsersError(msg);
-        showToast(msg);
+        showToast(msg, false);
       }
     } catch {
       const msg = 'Network error while deleting account.';
       setUsersError(msg);
-      showToast(msg);
+      showToast(msg, false);
     }
   };
 
@@ -1204,7 +1496,7 @@ export function AdminConsole() {
       await navigator.clipboard.writeText(json);
       showToast('MCP JSON copied');
     } catch {
-      showToast('Could not copy MCP JSON. Copy it manually.');
+      showToast('Could not copy MCP JSON. Copy it manually.', false);
     }
   };
 
@@ -1402,6 +1694,8 @@ export function AdminConsole() {
             ['overview', 'Overview', LayoutDashboard],
             ['ai', 'AI Configuration', Cpu],
             ['transcription', 'Transcription', Mic],
+            ['websearch', 'Web Search', Globe],
+            ['email', 'Email', Mail],
             ['users', 'Users & Roles', Users],
             ['system', 'System & Security', ShieldCheck],
           ] as const).map(([key, label, Icon]) => (
@@ -1885,6 +2179,8 @@ export function AdminConsole() {
                     <ModelOptionsEditor
                       models={draft.models || []}
                       activeModel={draft.model || ''}
+                      logoLibrary={logoLibrary}
+                      onLogoLibraryChange={setLogoLibrary}
                       fetchedModels={fetchedModels}
                       manualInput={manualModelInput}
                       fetchingModels={fetchingModels}
@@ -2616,6 +2912,367 @@ export function AdminConsole() {
             </div>
           )}
 
+          {section === 'email' && (
+            <div className="max-w-3xl space-y-5 text-xs">
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight">Email</h1>
+                <p className="text-xs text-ink-500 dark:text-ink-400">
+                  Outgoing email for password resets, welcome messages, and share links. Uses Google SMTP
+                  (<code className="font-mono">smtp.gmail.com</code>) with a Gmail App Password — no third-party email
+                  service. Credentials live only in <code className="font-mono">.env.local</code> and are never stored in
+                  the database or sent to browsers.
+                </p>
+              </div>
+
+              <div
+                className={`p-4 r-panel border shadow-sm flex items-start gap-3 ${
+                  emailDraft.configured
+                    ? 'bg-accent-50/70 dark:bg-accent-900/25 border-accent-600/30'
+                    : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+                }`}
+              >
+                {emailDraft.configured ? (
+                  <CheckCircle2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                )}
+                <div className="min-w-0 space-y-1">
+                  <div className="font-semibold text-ink-950 dark:text-paper-50">
+                    {emailDraft.configured ? 'SMTP email is configured' : 'SMTP email is not configured'}
+                  </div>
+                  <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
+                    {emailDraft.configured
+                      ? 'Password resets, welcome emails, and “Email Share Link” are available. Send a test email below to confirm delivery.'
+                      : `Set the missing variables in .env.local and restart the server: ${emailDraft.missing.join(', ') || 'SMTP_USER, SMTP_PASS'}.`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 shadow-sm">
+                <div className="font-semibold">SMTP connection (.env.local)</div>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+                  {[
+                    ['SMTP_HOST', emailDraft.host || '—'],
+                    ['SMTP_PORT', String(emailDraft.port)],
+                    ['SMTP_SECURE', emailDraft.secure ? 'true (TLS on connect)' : 'false (STARTTLS)'],
+                    ['SMTP_USER', emailDraft.user || '—'],
+                    ['SMTP_PASS', emailDraft.hasPassword ? '•••••••• (set)' : 'Not set'],
+                    ['SMTP_FROM', emailDraft.from || '—'],
+                    ['FOLIO_APP_URL', emailDraft.appUrl || '(uses request origin)'],
+                  ].map(([label, value]) => (
+                    <div key={label} className="flex items-baseline justify-between gap-3 border-b border-paper-200/70 dark:border-ink-800 pb-1.5">
+                      <dt className="font-mono text-[11px] text-ink-500 dark:text-ink-400">{label}</dt>
+                      <dd className="font-mono text-[11px] text-ink-900 dark:text-paper-100 truncate text-right">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="text-[11px] text-ink-500 dark:text-ink-400 leading-relaxed">
+                  Google requires 2-Step Verification for App Passwords: Google Account → Security → App Passwords → create
+                  one for “Folio”. Put your full Gmail address in <code className="font-mono">SMTP_USER</code> and the
+                  16-character App Password in <code className="font-mono">SMTP_PASS</code>. Restart the server after
+                  changing <code className="font-mono">.env.local</code>.
+                </p>
+              </div>
+
+              <form
+                onSubmit={handleTestEmail}
+                className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 shadow-sm"
+              >
+                <div className="font-semibold flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span>Send test email</span>
+                </div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="flex-1 min-w-[220px]">
+                    <label htmlFor="admin-email-test-to" className="block font-semibold mb-1">
+                      Recipient
+                    </label>
+                    <input
+                      id="admin-email-test-to"
+                      type="email"
+                      value={emailTestTo}
+                      onChange={(e) => {
+                        setEmailTestTo(e.target.value);
+                        if (emailTest) setEmailTest(null);
+                      }}
+                      placeholder="you@example.com"
+                      className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={testingEmail || !emailDraft.configured}
+                    aria-busy={testingEmail}
+                    className="h-8 px-3.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+                  >
+                    {testingEmail ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{testingEmail ? 'Sending…' : 'Send test email'}</span>
+                  </button>
+                </div>
+                {emailTest && (
+                  <div
+                    role={emailTest.ok ? 'status' : 'alert'}
+                    className={`p-2.5 r-control border text-[11px] ${
+                      emailTest.ok
+                        ? 'border-accent-600/30 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
+                        : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {emailTest.msg}
+                  </div>
+                )}
+                <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                  Sends a test message with the current SMTP settings so you can verify delivery and the Folio template
+                  styling in your inbox.
+                </p>
+              </form>
+            </div>
+          )}
+
+          {section === 'websearch' && (
+            <div className="max-w-3xl space-y-5 text-xs">
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight">Web Search</h1>
+                <p className="text-xs text-ink-500 dark:text-ink-400">
+                  Lets the AI assistant search the public web (<code className="font-mono">web_search</code>) and read
+                  pages (<code className="font-mono">fetch_web_page</code>) when a question needs current or outside
+                  information. Powered by <span className="font-medium">Serper</span> (Google search API). When no key is
+                  saved here, the tools are hidden from the assistant unless the <code className="font-mono">SERPER_API_KEY</code>{' '}
+                  environment variable is set. Keys are encrypted at rest and never sent to browsers.
+                </p>
+              </div>
+
+              <form
+                onSubmit={handleSaveWebSearch}
+                className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-4 shadow-sm"
+              >
+                <div>
+                  <label htmlFor="admin-serper-key" className="block font-semibold mb-1">
+                    Serper API Key
+                  </label>
+                  <input
+                    id="admin-serper-key"
+                    type="password"
+                    autoComplete="new-password"
+                    value={wsDraft.serperApiKey}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setWsDraft((prev) => ({ ...prev, serperApiKey: value }));
+                      if (value.trim()) setClearSerperKey(false);
+                    }}
+                    placeholder={
+                      wsDraft.hasSerperApiKey
+                        ? `Stored key${wsDraft.serperApiKeyHint ? ` (${wsDraft.serperApiKeyHint})` : ''} — leave blank to keep`
+                        : 'Paste a key from serper.dev'
+                    }
+                    className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                  />
+                  <div className="mt-1.5 space-y-1">
+                    {wsDraft.hasSerperApiKey && !wsDraft.serperApiKey.trim() && (
+                      <label
+                        htmlFor="admin-clear-serper-key"
+                        className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
+                      >
+                        <input
+                          id="admin-clear-serper-key"
+                          type="checkbox"
+                          checked={clearSerperKey}
+                          onChange={(e) => setClearSerperKey(e.target.checked)}
+                          className="accent-[#2F5D50]"
+                        />
+                        <span>Clear stored Serper key</span>
+                      </label>
+                    )}
+                    {clearSerperKey && !wsDraft.serperApiKey.trim() && wsDraft.hasSerperApiKey && (
+                      <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
+                        The stored Serper key will be removed when you save.
+                      </p>
+                    )}
+                    {wsDraft.source === 'env' && !wsDraft.serperApiKey.trim() && (
+                      <p role="status" className="text-[11px] text-ink-500 dark:text-ink-400">
+                        Currently using the <code className="font-mono">SERPER_API_KEY</code> environment variable. Saving a key
+                        here takes precedence.
+                      </p>
+                    )}
+                    <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                      Create a key at <span className="font-mono">serper.dev</span>. Free tier includes 2,500 searches.
+                      Serper keys are 40-character strings — do not paste a key from another provider (OpenAI, Groq, Gemini, …).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="font-semibold">
+                      Backup API Keys <span className="font-normal text-ink-500">(optional)</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      {wsDraft.backupKeyCount > 0 && (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20">
+                          {wsDraft.backupKeyCount} stored
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setWsDraft((prev) => ({
+                            ...prev,
+                            serperApiKeys: [...prev.serperApiKeys, ''],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 r-tag px-2 py-1 text-[11px] font-medium bg-paper-100 dark:bg-ink-800 hover:bg-paper-200 dark:hover:bg-ink-700 text-ink-700 dark:text-paper-200"
+                      >
+                        <Plus className="w-3 h-3" aria-hidden="true" />
+                        <span>Add Backup Key</span>
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-2">
+                    Tried in order after the primary key when it is rejected, rate-limited, or out of credits (HTTP 401 / 402 / 403 / 429).
+                  </p>
+                  {wsDraft.backupKeyCount > 0 && (
+                    <p className="text-[11px] text-ink-600 dark:text-paper-300 mb-1">
+                      {wsDraft.backupKeyCount} backup key{wsDraft.backupKeyCount === 1 ? '' : 's'} stored — leave blank to keep; enter new keys to replace {wsDraft.backupKeyCount === 1 ? 'it' : 'them'}.
+                    </p>
+                  )}
+                  {wsDraft.backupKeyCount > 0 && wsDraft.serperApiKeys.length === 0 && (
+                    <label
+                      htmlFor="admin-clear-serper-backup-keys"
+                      className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer mb-1"
+                    >
+                      <input
+                        id="admin-clear-serper-backup-keys"
+                        type="checkbox"
+                        checked={clearSerperBackupKeys}
+                        onChange={(e) => setClearSerperBackupKeys(e.target.checked)}
+                        className="accent-[#2F5D50]"
+                      />
+                      <span>Clear stored backup keys</span>
+                    </label>
+                  )}
+                  {clearSerperBackupKeys && wsDraft.serperApiKeys.length === 0 && wsDraft.backupKeyCount > 0 && (
+                    <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
+                      All {wsDraft.backupKeyCount} stored backup key{wsDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.
+                    </p>
+                  )}
+                  {wsDraft.serperApiKeys.length > 0 && (
+                    <div className="space-y-2 mt-1">
+                      {wsDraft.serperApiKeys.map((key, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <label
+                            htmlFor={`admin-serper-backup-key-${idx}`}
+                            className="shrink-0 w-16 text-[10px] font-mono text-ink-500 dark:text-ink-400"
+                          >
+                            Backup #{idx + 1}
+                          </label>
+                          <input
+                            id={`admin-serper-backup-key-${idx}`}
+                            type="password"
+                            autoComplete="new-password"
+                            value={key}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setWsDraft((prev) => {
+                                const next = [...prev.serperApiKeys];
+                                next[idx] = val;
+                                return { ...prev, serperApiKeys: next };
+                              });
+                              if (val.trim()) setClearSerperBackupKeys(false);
+                            }}
+                            placeholder="Paste a Serper backup key"
+                            className="flex-1 h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWsDraft((prev) => ({
+                                ...prev,
+                                serperApiKeys: prev.serperApiKeys.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            aria-label={`Remove backup key #${idx + 1}`}
+                            className="h-9 w-9 shrink-0 inline-flex items-center justify-center r-control border border-paper-300 dark:border-ink-700 text-ink-500 hover:text-red-600 hover:border-red-300 dark:hover:border-red-800 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {wsDraft.keyWarning && !wsDraft.serperApiKey.trim() && (
+                  <p
+                    role="alert"
+                    className="text-[11px] px-2.5 py-1.5 r-control border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200"
+                  >
+                    The stored key will not work: {wsDraft.keyWarning}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-paper-200 dark:border-ink-800">
+                  <span className="text-[11px] text-ink-500 dark:text-ink-400">
+                    {wsDraft.configured
+                      ? wsDraft.source === 'env' && !wsDraft.hasSerperApiKey
+                        ? 'Web search is active via the SERPER_API_KEY environment variable.'
+                        : wsDraft.keyWarning && !wsDraft.serperApiKey.trim()
+                        ? `Web search is configured${wsDraft.serperApiKeyHint ? ` (key ${wsDraft.serperApiKeyHint})` : ''} — but the stored key looks invalid.`
+                        : `Web search is active${wsDraft.serperApiKeyHint ? ` (key ${wsDraft.serperApiKeyHint})` : ''}${
+                            wsDraft.keyCount > 1
+                              ? ` + ${wsDraft.keyCount - 1} backup${wsDraft.keyCount - 1 === 1 ? '' : 's'}`
+                              : ''
+                          }.`
+                      : 'Web search is off — the assistant cannot search the web yet.'}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleTestWebSearch()}
+                      disabled={
+                        testingWebSearch ||
+                        savingWebSearch ||
+                        (!wsDraft.serperApiKey.trim() &&
+                          wsDraft.serperApiKeys.every((k) => !k.trim()) &&
+                          !wsDraft.hasSerperApiKey &&
+                          wsDraft.source !== 'env')
+                      }
+                      aria-busy={testingWebSearch}
+                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {testingWebSearch && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{testingWebSearch ? 'Testing' : 'Test Key'}</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingWebSearch}
+                      aria-busy={savingWebSearch}
+                      className="h-8 px-4 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60 shrink-0"
+                    >
+                      {savingWebSearch && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{savingWebSearch ? 'Saving' : 'Save Web Search Settings'}</span>
+                    </button>
+                  </div>
+                </div>
+                {webSearchTest && (
+                  <p
+                    role={webSearchTest.ok ? 'status' : 'alert'}
+                    className={`text-[11px] px-2.5 py-1.5 r-control border ${
+                      webSearchTest.ok
+                        ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                        : 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {webSearchTest.msg}
+                  </p>
+                )}
+              </form>
+            </div>
+          )}
+
           {section === 'system' && (
             <div className="max-w-3xl space-y-5 text-xs">
               <div>
@@ -2673,12 +3330,20 @@ export function AdminConsole() {
 
       {toast && (
         <div
-          role="status"
+          role={toast.ok ? 'status' : 'alert'}
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 px-3.5 py-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium shadow-lg inline-flex items-center gap-2 animate-menu-in"
+          className={`fixed bottom-5 right-5 z-50 px-3.5 py-2 r-control text-xs font-medium shadow-lg inline-flex items-center gap-2 animate-menu-in ${
+            toast.ok
+              ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
+              : 'bg-amber-50 dark:bg-amber-950 border border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100'
+          }`}
         >
-          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 dark:text-accent-600" aria-hidden="true" />
-          <span>{toast}</span>
+          {toast.ok ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 dark:text-accent-600" aria-hidden="true" />
+          ) : (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+          )}
+          <span>{toast.msg}</span>
         </div>
       )}
 

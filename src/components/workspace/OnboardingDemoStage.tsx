@@ -26,7 +26,7 @@ import { sampleLiquidTransition, type PillRect } from '@/lib/liquidPillPath';
 type TargetKey =
   | 'audioTab'
   | 'transcribeBtn'
-  | 'modeSplit'
+  | 'formatBold'
   | 'modelTrigger'
   | 'modelOption'
   | 'agentTrigger'
@@ -42,7 +42,7 @@ interface DemoStep {
 const DEMO_STEPS: DemoStep[] = [
   { id: 'audio', label: 'Audio Input' },
   { id: 'transcribe', label: 'Live Transcript' },
-  { id: 'view', label: 'Editor Mode' },
+  { id: 'view', label: 'Formatted Editor' },
   { id: 'model', label: 'Model Selector' },
   { id: 'voice', label: 'Voice & Agent' },
 ];
@@ -111,7 +111,7 @@ export function OnboardingDemoStage() {
   const targetRefs = useRef<Record<TargetKey, HTMLElement | null>>({
     audioTab: null,
     transcribeBtn: null,
-    modeSplit: null,
+    formatBold: null,
     modelTrigger: null,
     modelOption: null,
     agentTrigger: null,
@@ -131,7 +131,7 @@ export function OnboardingDemoStage() {
   const [audioSource, setAudioSource] = useState<'mic' | 'meeting'>('mic');
   const [recording, setRecording] = useState(false);
   const [transcriptCount, setTranscriptCount] = useState(0);
-  const [editorMode, setEditorMode] = useState<'write' | 'split' | 'read'>('write');
+  const [boldOn, setBoldOn] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState<DemoModelOption>(DEMO_MODELS[0]);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -321,7 +321,7 @@ export function OnboardingDemoStage() {
       setAudioSource('meeting');
       setRecording(true);
       setTranscriptCount(2);
-      setEditorMode('split');
+      setBoldOn(true);
       setSelectedModel(DEMO_MODELS[1]);
       setAgentic(true);
       setDictating(true);
@@ -527,7 +527,7 @@ export function OnboardingDemoStage() {
       setAudioSource('mic');
       setRecording(false);
       setTranscriptCount(0);
-      setEditorMode('write');
+      setBoldOn(false);
       setModelOpen(false);
       setSelectedModel(DEMO_MODELS[0]);
       setAgentOpen(false);
@@ -583,12 +583,12 @@ export function OnboardingDemoStage() {
         await sleep(650);
         if (cancelled) break;
 
-        // 3. Editor Mode Selector: zoom & click Split
+        // 3. Formatted Editor: zoom & click Bold in the formatting toolbar
         setActiveStepIdx(2);
-        setCaption('Switch editor mode');
+        setCaption('Format without Markdown syntax');
         setCameraZoom(2.25);
-        await glideTo(() => pointFor('modeSplit', { x: 740, y: 26 }), 620);
-        await clickTarget('modeSplit', { x: 740, y: 26 }, () => setEditorMode('split'));
+        await glideTo(() => pointFor('formatBold', { x: 620, y: 74 }), 620);
+        await clickTarget('formatBold', { x: 620, y: 74 }, () => setBoldOn(true));
         await sleep(820);
         if (cancelled) break;
 
@@ -768,21 +768,30 @@ export function OnboardingDemoStage() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {/* Editor Mode Selector */}
-                  <div className="flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
-                    {(['write', 'split', 'read'] as const).map((m) => (
+                  {/* Formatting toolbar replica (Bold / Italic / Heading 2 / Checklist) */}
+                  <div className="flex items-center gap-0.5 p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+                    {(
+                      [
+                        { id: 'bold', label: 'B', bold: true, active: boldOn },
+                        { id: 'italic', label: 'I', italic: true, active: false },
+                        { id: 'h2', label: 'H2', active: false },
+                        { id: 'todo', label: '☑', active: false },
+                      ] as const
+                    ).map((btn) => (
                       <span
-                        key={m}
-                        ref={m === 'split' ? setTargetRef('modeSplit') : undefined}
-                        className={`px-2.5 py-1 r-tag text-[11px] font-medium capitalize transition-all ${
-                          editorMode === m
-                            ? 'bg-white dark:bg-ink-800 shadow-sm text-ink-950 dark:text-paper-50'
-                            : hoveredTarget === 'modeSplit' && m === 'split'
+                        key={btn.id}
+                        ref={btn.id === 'bold' ? setTargetRef('formatBold') : undefined}
+                        className={`h-6 w-7 flex items-center justify-center r-tag text-[11px] transition-all ${
+                          btn.active
+                            ? 'bg-white dark:bg-ink-800 shadow-sm text-ink-950 dark:text-paper-50 font-semibold'
+                            : hoveredTarget === 'formatBold' && btn.id === 'bold'
                             ? 'text-ink-900 dark:text-paper-100 bg-paper-200/70 dark:bg-ink-700/70'
                             : 'text-ink-500'
+                        } ${'bold' in btn && btn.bold ? 'font-bold' : ''} ${
+                          'italic' in btn && btn.italic ? 'italic font-serif' : ''
                         }`}
                       >
-                        {m}
+                        {btn.label}
                       </span>
                     ))}
                   </div>
@@ -817,14 +826,10 @@ export function OnboardingDemoStage() {
                 </div>
               </div>
 
-              {/* Editor body */}
-              <div
-                className={`flex-1 min-h-0 p-6 text-sm leading-7 overflow-hidden ${
-                  editorMode === 'split' ? 'grid grid-cols-2 gap-6' : ''
-                }`}
-              >
-                <div className="space-y-2.5 font-mono text-xs leading-6 text-ink-700 dark:text-paper-200">
-                  <div className="font-sans text-lg font-semibold text-ink-950 dark:text-paper-50 tracking-tight">
+              {/* Editor body — formatted text, no Markdown syntax */}
+              <div className="flex-1 min-h-0 p-6 text-sm leading-7 overflow-hidden">
+                <div className="space-y-2.5 text-ink-700 dark:text-paper-200">
+                  <div className="text-lg font-semibold text-ink-950 dark:text-paper-50 tracking-tight">
                     Product Sync — Q4
                   </div>
                   {transcriptCount === 0 && !summarized && (
@@ -832,7 +837,7 @@ export function OnboardingDemoStage() {
                   )}
                   {transcriptCount >= 1 && !summarized && (
                     <>
-                      <div className="text-ink-500 font-semibold pt-2">## Transcript</div>
+                      <div className="text-ink-500 font-semibold pt-2">Transcript</div>
                       <div className="animate-panel-in">
                         <span className="text-ink-500 dark:text-ink-400">[00:02]</span> Ship mobile capture polish by Friday.
                       </div>
@@ -845,47 +850,17 @@ export function OnboardingDemoStage() {
                   )}
                   {summarized && (
                     <div className="space-y-1.5 animate-panel-in pt-1">
-                      <div className="text-accent-700 dark:text-emerald-300 font-semibold">
-                        ## Summary
+                      <div className="text-accent-700 dark:text-emerald-300 font-semibold">Summary</div>
+                      <div>• Ship mobile capture polish by Friday.</div>
+                      <div className="flex items-center gap-2">
+                        <CheckSquare className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />
+                        <span className={boldOn ? 'font-semibold text-ink-950 dark:text-paper-50' : ''}>
+                          Share Q4 metrics with design @Sarah
+                        </span>
                       </div>
-                      <div>- Ship mobile capture polish by Friday.</div>
-                      <div>- [ ] Share Q4 metrics with design @Sarah</div>
                     </div>
                   )}
                 </div>
-
-                {editorMode === 'split' && (
-                  <div className="border-l border-paper-200 dark:border-ink-800 pl-6 space-y-2.5 animate-panel-in">
-                    <div className="text-lg font-semibold text-ink-950 dark:text-paper-50 tracking-tight">
-                      Product Sync — Q4
-                    </div>
-                    {!summarized ? (
-                      <div className="space-y-2 text-xs text-ink-600 dark:text-paper-200">
-                        <div>
-                          <span className="font-mono text-[11px] text-ink-500 dark:text-ink-400">[00:02]</span> Ship
-                          mobile capture polish by Friday.
-                        </div>
-                        {transcriptCount >= 2 && (
-                          <div>
-                            <span className="font-mono text-[11px] text-ink-500 dark:text-ink-400">[00:07]</span>{' '}
-                            @Sarah to share Q4 metrics with design.
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="space-y-2 text-xs text-ink-700 dark:text-paper-200">
-                        <div className="font-semibold text-accent-700 dark:text-emerald-300 text-sm">
-                          Summary
-                        </div>
-                        <div>• Ship mobile capture polish by Friday.</div>
-                        <div className="flex items-center gap-2">
-                          <CheckSquare className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" />
-                          <span>Share Q4 metrics with design @Sarah</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* Bottom Transcript panel */}

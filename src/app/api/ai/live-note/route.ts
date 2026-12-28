@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { openOpenAICompatibleStream } from '@/lib/ai/provider';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson, ValidationError } from '@/lib/api';
 import { aiLiveNoteSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildLiveNotePrompt, extractOpenAiText } from '@/lib/ai/liveNote';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -52,7 +53,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-live-note', { max: 120, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-live-note', { max: 120, windowMs: 60_000 });
 
     const body = await readJson(req, aiLiveNoteSchema, 8_500_000);
     // Ownership + privacy lock enforced; foreign/missing -> 404, private -> 403.
@@ -61,7 +62,7 @@ export async function POST(req: Request) {
       throw new ValidationError('No transcript segments yet.');
     }
 
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
     const prompt = buildLiveNotePrompt({
       title: noteCtx.note.title,
       existingContent:

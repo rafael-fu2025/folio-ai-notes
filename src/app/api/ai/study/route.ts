@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { ChatTurn, requestOpenAICompatible } from '@/lib/ai/provider';
 import { requireUser } from '@/lib/auth';
@@ -6,7 +7,7 @@ import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
 import { aiStudySchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { z } from 'zod';
 
 const flashcardSchema = z.object({
@@ -47,13 +48,13 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-study', { max: 60, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-study', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiStudySchema, 250_000);
     const { action, question, history } = body;
 
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
     const context = buildNoteContext(noteCtx);
 
     if (action === 'flashcards') {

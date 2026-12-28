@@ -18,10 +18,13 @@ import {
 } from 'lucide-react';
 import { Flashcard, Note } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 interface Props {
   notes: Note[];
   activeNoteId: string | null;
+  /** Model chosen in the AI chat; study generation uses it when set. */
+  model?: string;
   onToast: (msg: string) => void;
 }
 
@@ -69,7 +72,7 @@ function sanitizeQuestions(raw: unknown): QuizQuestion[] {
   return out.slice(0, 10);
 }
 
-export function StudyView({ notes, activeNoteId, onToast }: Props) {
+export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   const [tab, setTab] = useState<'flashcards' | 'quiz' | 'tutor' | 'audio'>('flashcards');
   const [selectedNoteId, setSelectedNoteId] = useState<string>(
     activeNoteId || notes.find((n) => !n.archived && !n.isPrivate)?.id || ''
@@ -89,6 +92,8 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
   const [savingCard, setSavingCard] = useState(false);
   const [ratingCardId, setRatingCardId] = useState<string | null>(null);
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
+  /** Flashcard awaiting confirmation in the custom dialog (never a native confirm). */
+  const [pendingDeleteCard, setPendingDeleteCard] = useState<Flashcard | null>(null);
   const [generatingCards, setGeneratingCards] = useState(false);
 
   // Quiz state
@@ -287,7 +292,7 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
 
   const handleDeleteCard = async (id: string) => {
     if (deletingCardId) return;
-    if (!window.confirm('Delete this flashcard?')) return;
+    setPendingDeleteCard(null);
     setDeletingCardId(id);
     try {
       const res = await fetch(`/api/flashcards/${id}`, { method: 'DELETE' });
@@ -324,7 +329,7 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
       const res = await fetch('/api/ai/study', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId: selectedNote.id, action: 'flashcards' }),
+        body: JSON.stringify({ noteId: selectedNote.id, action: 'flashcards', ...(model ? { model } : {}) }),
       });
       const data = await readJsonSafe<{ cards?: Array<{ front: string; back: string }> }>(res);
       if (!res.ok) {
@@ -388,7 +393,7 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
       const res = await fetch('/api/ai/study', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId: selectedNote.id, action: 'quiz' }),
+        body: JSON.stringify({ noteId: selectedNote.id, action: 'quiz', ...(model ? { model } : {}) }),
       });
       const data = await readJsonSafe<{ questions?: unknown }>(res);
       if (!res.ok) {
@@ -434,6 +439,7 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
           noteId: selectedNote.id,
           question: q,
           history,
+          ...(model ? { model } : {}),
         }),
       });
       const data = await readJsonSafe<{ reply?: string }>(res);
@@ -466,7 +472,7 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
       const res = await fetch('/api/ai/study', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId: selectedNote.id, action: 'audio_overview' }),
+        body: JSON.stringify({ noteId: selectedNote.id, action: 'audio_overview', ...(model ? { model } : {}) }),
       });
       const data = await readJsonSafe<{ script?: string }>(res);
       if (!res.ok || !data.script) {
@@ -680,7 +686,7 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
                   <button
                     type="button"
                     disabled={deletingCardId === currentCard.id}
-                    onClick={() => void handleDeleteCard(currentCard.id)}
+                    onClick={() => setPendingDeleteCard(currentCard)}
                     className="p-1 r-control hover:text-red-600 disabled:opacity-50"
                     aria-label="Delete flashcard"
                   >
@@ -1046,6 +1052,20 @@ export function StudyView({ notes, activeNoteId, onToast }: Props) {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteCard)}
+        title="Delete this flashcard?"
+        description={
+          pendingDeleteCard
+            ? `"${(pendingDeleteCard.front || 'Untitled card').slice(0, 120)}" will be permanently deleted.`
+            : 'This flashcard will be permanently deleted.'
+        }
+        confirmLabel="Delete Flashcard"
+        danger
+        onConfirm={() => (pendingDeleteCard ? handleDeleteCard(pendingDeleteCard.id) : Promise.resolve())}
+        onCancel={() => setPendingDeleteCard(null)}
+      />
     </div>
   );
 }

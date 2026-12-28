@@ -2,10 +2,8 @@
 
 import Link from 'next/link';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { remarkCitations } from '@/lib/remarkCitations';
+import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
   Archive,
@@ -36,6 +34,7 @@ import {
   FileDown,
   FileText,
   Folder,
+  FolderInput,
   FolderPlus,
   GitFork,
   GraduationCap,
@@ -56,6 +55,7 @@ import {
   Moon,
   MoreHorizontal,
   PanelLeft,
+  Pencil,
   Pin,
   Plus,
   Redo2,
@@ -69,6 +69,7 @@ import {
   SpellCheck,
   Square,
   Sun,
+  Tag,
   Trash2,
   Undo2,
   Unlock,
@@ -86,10 +87,9 @@ import {
   formatRelativeTime,
   getWordCount,
 } from '@/lib/parsers/noteParser';
-import { ActionProposal, AgentToolCall, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment } from '@/lib/types';
+import { ActionProposal, AgentToolCall, AiChatMessage, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment, type AiThreadKind, type AiThreadMeta, type ApprovalPreview, type Notebook, type WorkspaceView } from '@/lib/types';
 import {
   classifyFile,
-  formatBytes,
   guessMimeType,
   type ChatAttachmentKind,
   type ChatAttachmentMeta,
@@ -97,6 +97,11 @@ import {
 import { KnowledgeGraph } from '@/components/workspace/KnowledgeGraph';
 import { SettingsModal } from '@/components/workspace/SettingsModal';
 import { EditorToolbar, FormatAction, QuickAiAction } from '@/components/workspace/EditorToolbar';
+import {
+  NoteEditor,
+  type NoteEditorContextMenuPayload,
+  type NoteEditorHandle,
+} from '@/components/workspace/NoteEditor';
 import { useLiveTranscription } from '@/lib/useLiveTranscription';
 import { useChatDictation } from '@/lib/useChatDictation';
 import { useLiveNoteBuilder } from '@/lib/useLiveNoteBuilder';
@@ -106,21 +111,38 @@ import {
   sanitizeSuggestedTags,
   sanitizeSuggestedTitle,
 } from '@/lib/noteMeta';
-import { getAvailableModelOptions, resolveModelSelection } from '@/lib/modelOptions';
-import { AgentToolSteps } from '@/components/workspace/chat/AgentToolSteps';
-import { ThinkingBlock } from '@/components/workspace/chat/ThinkingBlock';
+import { getAvailableModelOptions, modelDisplayLabel, resolveModelSelection } from '@/lib/modelOptions';
+import { planSyncReaction } from '@/lib/workspaceSync';
+import {
+  countNotesInNotebook,
+  filterAndSortNotes,
+  getMoveTargets,
+  getViewDisplayTitle,
+  isNoteInStructuralView,
+  isNoteUnfiled,
+  resolveViewAfterMove,
+} from '@/lib/noteViews';
+import { hasNoteDrag, readNoteDragId, setNoteDragData } from '@/lib/noteDrag';
+import { noteCardPreview } from '@/lib/noteContent';
+import {
+  aiThreadLabel,
+  isArchivedThread,
+  isThreadStreaming,
+  scopeOptionsForThread,
+} from '@/lib/aiThreads';
+import { ChatThread } from '@/components/workspace/chat/ChatThread';
 import { ChatComposer } from '@/components/workspace/chat/ChatComposer';
-import { CustomSelect } from '@/components/ui/CustomSelect';
+import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { ContextMenu, ContextMenuState } from '@/components/ui/ContextMenu';
+import { ContextMenu, ContextMenuState, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { Tooltip } from '@/components/ui/Tooltip';
 import { CardSkeleton, WorkspaceSkeleton } from '@/components/workspace/WorkspaceSkeleton';
 import { CalendarView } from '@/components/workspace/CalendarView';
 import { DatabaseViews } from '@/components/workspace/DatabaseViews';
 import { WhiteboardView } from '@/components/workspace/WhiteboardView';
 import { StudyView } from '@/components/workspace/StudyView';
-import { AccountModal, ImportExportModal, WebClipModal } from '@/components/workspace/WorkspaceModals';
+import { AccountModal, EmailShareModal, ImportExportModal, NewNotebookPrompt, WebClipModal } from '@/components/workspace/WorkspaceModals';
 import { TranscriptCorrectionModal } from '@/components/workspace/TranscriptCorrectionModal';
 import { OnboardingDemoStage } from '@/components/workspace/OnboardingDemoStage';
 import { VersionHistoryModal } from '@/components/workspace/VersionHistoryModal';
@@ -143,6 +165,9 @@ function withDictationTail(base: string, tail: string): string {
   if (/\s$/.test(base)) return base + tail;
   return `${base} ${tail}`;
 }
+
+/** Stable empty list for threads that have not loaded yet (keeps selectors cheap). */
+const EMPTY_AI_MESSAGES: AiChatMessage[] = [];
 
 const ASSISTANT_WIDTH_KEY = 'folio:assistant-width';
 const SELECTED_CHAT_MODEL_KEY = 'folio:selected-chat-model';
@@ -185,35 +210,38 @@ function settleToolCalls(toolCalls?: AgentToolCall[]): AgentToolCall[] | undefin
   );
 }
 
-const SLASH_COMMANDS: Array<{ label: string; hint: string; insert: string }> = [
-  { label: 'Heading 2', hint: 'Section heading', insert: '## ' },
-  { label: 'Task Item', hint: 'Tracked checkbox', insert: '- [ ] ' },
-  { label: 'Bullet List', hint: 'Unordered item', insert: '- ' },
-  { label: 'Quote', hint: 'Blockquote callout', insert: '> ' },
-  { label: 'Code Block', hint: 'Fenced snippet', insert: '```\n\n```' },
-  { label: 'Table', hint: 'Markdown table', insert: '| Column 1 | Column 2 |\n| --- | --- |\n| Value | Value |\n' },
-  { label: 'Callout', hint: 'Highlighted note', insert: '> **Note:** ' },
-  { label: 'Divider', hint: 'Horizontal rule', insert: '---\n' },
-  { label: 'Wiki-Link', hint: 'Link another note', insert: '[[]]' },
-  { label: 'Today Date', hint: 'ISO date stamp', insert: new Date().toISOString().slice(0, 10) },
-];
-
 interface AuthScreenProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onForgotPassword: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onToast: (msg: string) => void;
 }
 
-function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+function AuthScreen({
+  darkMode,
+  onToggleDarkMode,
+  onLogin,
+  onRegister,
+  onForgotPassword,
+  onToast,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [forgotSent, setForgotSent] = useState<string | null>(null);
+
+  const switchMode = (next: 'login' | 'register' | 'forgot') => {
+    setMode(next);
+    setErr(null);
+    setForgotSent(null);
+    if (next === 'forgot') setPassword('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -221,6 +249,18 @@ function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }
     setBusy(true);
     setErr(null);
     try {
+      if (mode === 'forgot') {
+        const res = await onForgotPassword(email.trim());
+        if (res.ok) {
+          setForgotSent(
+            res.message ||
+              'If an account exists for that email, a password reset link is on its way.'
+          );
+        } else {
+          setErr(res.error || 'Could not send the reset email.');
+        }
+        return;
+      }
       const res =
         mode === 'register'
           ? await onRegister(name.trim(), email.trim(), password)
@@ -275,54 +315,86 @@ function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }
 
             <div className="space-y-1 text-center lg:text-left">
               <h1 className="text-xl font-semibold tracking-tight text-ink-950 dark:text-paper-50">
-                {mode === 'login' ? 'Welcome back' : 'Create your account'}
+                {mode === 'login'
+                  ? 'Welcome back'
+                  : mode === 'register'
+                  ? 'Create your account'
+                  : 'Reset your password'}
               </h1>
               <p className="text-xs text-ink-600 dark:text-ink-400">
                 {mode === 'login'
                   ? 'Sign in to continue to your workspace.'
-                  : 'Set up your personal note workspace in seconds.'}
+                  : mode === 'register'
+                  ? 'Set up your personal note workspace in seconds.'
+                  : 'Enter your account email and we will send you a reset link.'}
               </p>
             </div>
 
-            <div
-              role="tablist"
-              aria-label="Authentication mode"
-              className="grid grid-cols-2 bg-paper-100 dark:bg-ink-800/80 p-1 r-control text-xs border border-paper-200/70 dark:border-ink-800"
-            >
+            {mode !== 'forgot' ? (
+              <div
+                role="tablist"
+                aria-label="Authentication mode"
+                className="grid grid-cols-2 bg-paper-100 dark:bg-ink-800/80 p-1 r-control text-xs border border-paper-200/70 dark:border-ink-800"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'login'}
+                  onClick={() => switchMode('login')}
+                  className={`py-1.5 r-tag transition-all ${
+                    mode === 'login'
+                      ? 'bg-white dark:bg-ink-900 font-medium text-ink-950 dark:text-paper-50 shadow-sm'
+                      : 'text-ink-600 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-200'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'register'}
+                  onClick={() => switchMode('register')}
+                  className={`py-1.5 r-tag transition-all ${
+                    mode === 'register'
+                      ? 'bg-white dark:bg-ink-900 font-medium text-ink-950 dark:text-paper-50 shadow-sm'
+                      : 'text-ink-600 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-200'
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                role="tab"
-                aria-selected={mode === 'login'}
-                onClick={() => {
-                  setMode('login');
-                  setErr(null);
-                }}
-                className={`py-1.5 r-tag transition-all ${
-                  mode === 'login'
-                    ? 'bg-white dark:bg-ink-900 font-medium text-ink-950 dark:text-paper-50 shadow-sm'
-                    : 'text-ink-600 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-200'
-                }`}
+                onClick={() => switchMode('login')}
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-paper-100"
               >
-                Sign In
+                <ChevronLeft className="w-3 h-3" aria-hidden="true" />
+                <span>Back to sign in</span>
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'register'}
-                onClick={() => {
-                  setMode('register');
-                  setErr(null);
-                }}
-                className={`py-1.5 r-tag transition-all ${
-                  mode === 'register'
-                    ? 'bg-white dark:bg-ink-900 font-medium text-ink-950 dark:text-paper-50 shadow-sm'
-                    : 'text-ink-600 dark:text-ink-400 hover:text-ink-800 dark:hover:text-paper-200'
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
+            )}
 
+            {mode === 'forgot' && forgotSent ? (
+              <div className="space-y-4">
+                <div
+                  role="status"
+                  className="p-2.5 r-control text-xs text-accent-700 dark:text-emerald-300 bg-accent-50 dark:bg-accent-900/40 border border-accent-600/25 flex items-start gap-2"
+                >
+                  <CheckSquare className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{forgotSent}</span>
+                </div>
+                <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                  Check your inbox (and spam folder). The link expires in 30 minutes and can be used once.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="w-full h-10 px-4 r-control text-xs font-medium text-white inline-flex items-center justify-center gap-2 border border-white/25 dark:border-emerald-300/20 bg-gradient-to-b from-[#3a7363] via-accent-600 to-accent-700 hover:from-[#407e6d] hover:via-[#2a5448] hover:to-[#1e3f35] shadow-[0_8px_20px_-6px_rgba(47,93,80,0.55),0_1px_0_rgba(255,255,255,0.38)_inset,0_-1px_0_rgba(0,0,0,0.22)_inset] transition-all"
+                >
+                  <span>Back to sign in</span>
+                </button>
+              </div>
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               {mode === 'register' && (
                 <div className="space-y-1.5">
@@ -362,32 +434,51 @@ function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor="folio-auth-password" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
-                  Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="folio-auth-password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full h-10 pl-3 pr-9 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-ink-500 hover:text-ink-800 dark:text-ink-400 dark:hover:text-paper-200 transition-colors"
-                  >
-                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
+              {mode !== 'forgot' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="folio-auth-password" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="folio-auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                      className="w-full h-10 pl-3 pr-9 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-ink-500 hover:text-ink-800 dark:text-ink-400 dark:hover:text-paper-200 transition-colors"
+                    >
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  {mode === 'login' && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('forgot')}
+                        className="text-[11px] font-medium text-accent-600 dark:text-emerald-300 hover:underline"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
+
+              {mode === 'forgot' && (
+                <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                  We will email a reset link to this address if an account exists for it.
+                </p>
+              )}
 
               {err && (
                 <div
@@ -410,9 +501,16 @@ function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }
                   className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/25 via-white/5 to-transparent"
                 />
                 {busy && <Loader2 className="relative z-10 w-3.5 h-3.5 animate-spin" />}
-                <span className="relative z-10">{mode === 'register' ? 'Create Account' : 'Sign In'}</span>
+                <span className="relative z-10">
+                  {mode === 'register'
+                    ? 'Create Account'
+                    : mode === 'forgot'
+                    ? 'Send reset link'
+                    : 'Sign In'}
+                </span>
               </button>
             </form>
+            )}
           </div>
         </div>
     </div>
@@ -420,8 +518,85 @@ function AuthScreen({ darkMode, onToggleDarkMode, onLogin, onRegister, onToast }
 }
 
 export function FolioWorkspace() {
-  const store = useWorkspaceStore();
-  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  // Subscribe to the workspace shell state, but omit the high-frequency chat
+  // messages (aiThreadsById). Those are consumed by ChatThread directly, so
+  // streaming tokens no longer re-render this entire component.
+  const store = useWorkspaceStore(
+    useShallow((s) => {
+      const { aiThreadsById: _aiThreadsById, ...rest } = s;
+      return rest;
+    })
+  );
+  // The composer is "loading" while the *active* thread is streaming. This is
+  // per thread, so switching notebooks leaves a background answer running.
+  const aiLoading = useWorkspaceStore((s) => {
+    const id = s.aiActiveThreadId;
+    return id ? isThreadStreaming(s.aiThreadsById[id]?.messages ?? EMPTY_AI_MESSAGES) : false;
+  });
+  // Resolve which chat the assistant shows (the open notebook's, or the one
+  // pinned from its header) whenever the view, notebooks or thread list change.
+  useEffect(() => {
+    void useWorkspaceStore.getState().ensureAiThread();
+  }, [store.view, store.notebooks, store.aiThreads, store.dbConnected, store.aiPinnedThreadId]);
+  // The chat currently showing, and chats still answering in the background.
+  const activeAiThread = useWorkspaceStore((s) =>
+    s.aiActiveThreadId ? s.aiThreads.find((t) => t.id === s.aiActiveThreadId) ?? null : null
+  );
+  const backgroundAiThreads = useWorkspaceStore(
+    useShallow((s) =>
+      s.aiThreads.filter(
+        (t) =>
+          t.id !== s.aiActiveThreadId &&
+          isThreadStreaming(s.aiThreadsById[t.id]?.messages ?? EMPTY_AI_MESSAGES)
+      )
+    )
+  );
+  // Picker contents: All notebooks, Unfiled, every notebook in sidebar order
+  // (threads are created on first use), then previous chats of deleted notebooks.
+  const aiThreadOptions = useMemo<SelectOption[]>(() => {
+    const streaming = new Set(backgroundAiThreads.map((t) => t.id));
+    const threadFor = (kind: AiThreadKind, notebookId: string | null) =>
+      store.aiThreads.find((t) => t.kind === kind && t.notebookId === notebookId);
+    const option = (
+      value: string,
+      label: string,
+      thread: AiThreadMeta | undefined,
+      icon: ReactNode
+    ): SelectOption => ({
+      value,
+      label,
+      icon,
+      ...(streaming.has(thread?.id ?? '') ? { badge: 'answering' } : {}),
+    });
+    const live: SelectOption[] = [
+      option('workspace', 'All notebooks', threadFor('workspace', null), <LayoutGrid className="w-3.5 h-3.5" />),
+      option('unfiled', 'Unfiled', threadFor('unfiled', null), <Folder className="w-3.5 h-3.5" />),
+    ];
+    for (const nb of store.notebooks) {
+      live.push(option(`nb:${nb.id}`, nb.name, threadFor('notebook', nb.id), <Folder className="w-3.5 h-3.5" />));
+    }
+    const previous: SelectOption[] = store.aiThreads
+      .filter(isArchivedThread)
+      .map((t) => ({
+        value: `id:${t.id}`,
+        label: aiThreadLabel(t, store.notebooks),
+        description: 'Previous chat · notebook deleted',
+        icon: <Folder className="w-3.5 h-3.5" />,
+      }));
+    return [...live, ...previous];
+  }, [store.aiThreads, store.notebooks, backgroundAiThreads]);
+  // The picker's value must be the option key of the active thread: live threads
+  // use their scope key (workspace / unfiled / nb:<id>), previous chats id:<id>.
+  const activeAiThreadValue = !activeAiThread
+    ? ''
+    : isArchivedThread(activeAiThread)
+    ? `id:${activeAiThread.id}`
+    : activeAiThread.kind === 'workspace'
+    ? 'workspace'
+    : activeAiThread.kind === 'unfiled'
+    ? 'unfiled'
+    : `nb:${activeAiThread.notebookId}`;
+  const editorRef = useRef<NoteEditorHandle | null>(null);
 
   const [aiTab, setAiTab] = useState<'ask' | 'brief' | 'actions' | 'outline'>('ask');
   const [aiInput, setAiInput] = useState('');
@@ -467,7 +642,6 @@ export function FolioWorkspace() {
       // ignore storage errors
     }
   };
-  const [aiLoading, setAiLoading] = useState(false);
   const [aiBusyAction, setAiBusyAction] = useState<QuickAiAction | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefLayout, setBriefLayout] = useState<'hybrid' | 'checkin' | 'lecture' | 'interview' | 'executive'>('hybrid');
@@ -482,7 +656,6 @@ export function FolioWorkspace() {
   const [notePage, setNotePage] = useState(1);
   const NOTES_PER_PAGE = 12;
 
-  const [activeCitation, setActiveCitation] = useState<AiCitation | null>(null);
   const [recipeOutput, setRecipeOutput] = useState<{ title: string; text: string } | null>(null);
   const [focusedCalendarEventId, setFocusedCalendarEventId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
@@ -501,30 +674,26 @@ export function FolioWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'recipes' | 'mcp' | 'privacy'>('recipes');
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [slashOpen, setSlashOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [paletteIndex, setPaletteIndex] = useState(0);
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [wikiQuery, setWikiQuery] = useState<string | null>(null);
-  const [wikiIndex, setWikiIndex] = useState(0);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [chatAttachments, setChatAttachments] = useState<ChatAttachmentMeta[]>([]);
   const [uploadingChatAttachments, setUploadingChatAttachments] = useState(false);
   const [clipModalOpen, setClipModalOpen] = useState(false);
   const [importExportOpen, setImportExportOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  /** Note whose public share link is being emailed via the Email Share Link modal. */
+  const [emailShareNoteId, setEmailShareNoteId] = useState<string | null>(null);
   const [liveSpeaker, setLiveSpeaker] = useState('You');
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
   const [editingSpeakerVal, setEditingSpeakerVal] = useState('');
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
-  const chatAbortRef = useRef<AbortController | null>(null);
-  const chatScrollRef = useRef<HTMLDivElement | null>(null);
-  const chatAtBottomRef = useRef(true);
+  /** Abort controller per chat thread, so each streaming answer can be stopped on its own. */
+  const chatAbortRefs = useRef<Map<string, AbortController>>(new Map());
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptStickToBottomRef = useRef(true);
-  const [showChatScrollDown, setShowChatScrollDown] = useState(false);
   const createFlashcardRef = useRef<() => void>(() => {});
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -542,6 +711,32 @@ export function FolioWorkspace() {
   const [newTag, setNewTag] = useState('');
   const [newNotebookName, setNewNotebookName] = useState('');
   const [addingNotebook, setAddingNotebook] = useState(false);
+  /** When set, creating a notebook via the header "New Notebook" footer also moves this note into it. */
+  const [notebookMoveTargetId, setNotebookMoveTargetId] = useState<string | null>(null);
+  /**
+   * Asked after a notebook is created while a note was open (and no explicit
+   * move was requested): move that note in, or start a new note there?
+   */
+  const [notebookPrompt, setNotebookPrompt] = useState<{
+    notebook: Notebook;
+    noteId: string;
+    noteTitle: string;
+  } | null>(null);
+  const [notebookPromptBusy, setNotebookPromptBusy] = useState(false);
+  /** Note row being dragged onto a sidebar notebook, and the notebook under it. */
+  const [draggingNoteId, setDraggingNoteId] = useState<string | null>(null);
+  const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
+  /** Clicks fired right after a drag end are swallowed so the note is not opened. */
+  const suppressClickUntilRef = useRef(0);
+  const [renamingTag, setRenamingTag] = useState<string | null>(null);
+  const [renameTagDraft, setRenameTagDraft] = useState('');
+  const renameTagInputRef = useRef<HTMLInputElement | null>(null);
+  /** Set when a tag rename is cancelled with Escape, so the trailing blur does not commit it. */
+  const renameTagCancelledRef = useRef(false);
+  const [renamingNotebookId, setRenamingNotebookId] = useState<string | null>(null);
+  const [renameNotebookDraft, setRenameNotebookDraft] = useState('');
+  const newNotebookInputRef = useRef<HTMLInputElement | null>(null);
+  const renameNotebookInputRef = useRef<HTMLInputElement | null>(null);
   const [taskFilter, setTaskFilter] = useState<'open' | 'completed' | 'all'>('open');
   const [taskOwner, setTaskOwner] = useState('all');
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
@@ -598,7 +793,11 @@ export function FolioWorkspace() {
       const res = await fetch('/api/ai/note-meta', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId, ...(content !== undefined ? { content } : {}) }),
+        body: JSON.stringify({
+          noteId,
+          ...(content !== undefined ? { content } : {}),
+          ...(activeChatModelId ? { model: activeChatModelId } : {}),
+        }),
       });
       if (!res.ok) return null;
       const data = (await res.json().catch(() => null)) as {
@@ -665,8 +864,7 @@ export function FolioWorkspace() {
             store.updateNote(noteId, { content: nextContent }, false);
             if (useWorkspaceStore.getState().activeNoteId === noteId) {
               requestAnimationFrame(() => {
-                const el = editorRef.current;
-                if (el) el.scrollTop = el.scrollHeight;
+                editorRef.current?.scrollToBottom();
               });
             }
           }
@@ -688,6 +886,7 @@ export function FolioWorkspace() {
     isRecording: transcription.isRecording,
     recordingNoteId: transcription.recordingNoteId,
     enabled: liveNotesEnabled && aiBusyAction === null && !aiLoading,
+    model: activeChatModelId || undefined,
     onToast: showToast,
     onBeforeFirstWrite: async (noteId) => {
       const note = useWorkspaceStore.getState().notes.find((n) => n.id === noteId);
@@ -698,8 +897,7 @@ export function FolioWorkspace() {
     onContentUpdate: (noteId) => {
       if (useWorkspaceStore.getState().activeNoteId !== noteId) return;
       requestAnimationFrame(() => {
-        const el = editorRef.current;
-        if (el) el.scrollTop = el.scrollHeight;
+        editorRef.current?.scrollToBottom();
       });
     },
     onFirstBuildComplete: (noteId) => {
@@ -885,12 +1083,31 @@ export function FolioWorkspace() {
     }
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
     const noteFetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const resourceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     const scheduleSync = () => {
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
         void useWorkspaceStore.getState().syncFromServer();
       }, 150);
+    };
+
+    const scheduleResourceRefresh = (
+      resource: 'calendar' | 'notebook' | 'recipe' | 'proposal'
+    ) => {
+      const existing = resourceTimers.get(resource);
+      if (existing) clearTimeout(existing);
+      resourceTimers.set(
+        resource,
+        setTimeout(() => {
+          resourceTimers.delete(resource);
+          const state = useWorkspaceStore.getState();
+          if (resource === 'calendar') void state.refreshCalendarEvents();
+          else if (resource === 'notebook') void state.refreshNotebooks();
+          else if (resource === 'recipe') void state.refreshRecipes();
+          else if (resource === 'proposal') void state.refreshProposals();
+        }, 100)
+      );
     };
 
     const fetchNote = async (noteId: string) => {
@@ -951,9 +1168,12 @@ export function FolioWorkspace() {
         scheduleSync();
         return;
       }
-      if (payload.clientId && payload.clientId === FOLIO_CLIENT_ID) return;
-      if (payload.resource === 'note' && payload.id) {
-        scheduleNoteFetch(payload.id);
+      const reaction = planSyncReaction(payload, FOLIO_CLIENT_ID);
+      if (reaction.kind === 'ignore') return;
+      if (reaction.kind === 'note') {
+        scheduleNoteFetch(reaction.noteId);
+      } else if (reaction.kind === 'resource') {
+        scheduleResourceRefresh(reaction.resource);
       } else {
         scheduleSync();
       }
@@ -970,6 +1190,8 @@ export function FolioWorkspace() {
       if (syncTimer) clearTimeout(syncTimer);
       for (const timer of Array.from(noteFetchTimers.values())) clearTimeout(timer);
       noteFetchTimers.clear();
+      for (const timer of Array.from(resourceTimers.values())) clearTimeout(timer);
+      resourceTimers.clear();
       es.close();
       document.removeEventListener('visibilitychange', onVisibility);
     };
@@ -984,44 +1206,8 @@ export function FolioWorkspace() {
     setBriefBullets([]);
     setBriefError(null);
     setRecipeOutput(null);
-    setSlashOpen(false);
-    setWikiQuery(null);
     setMobileListOpen(false);
   }, [store.activeNoteId]);
-
-  // Keep the newest chat message in view while streaming, unless the user
-  // has scrolled up to read older responses.
-  const lastAiMessageText = store.aiMessages[store.aiMessages.length - 1]?.text ?? '';
-  const lastAiMessageStreaming = Boolean(store.aiMessages[store.aiMessages.length - 1]?.streaming);
-  useEffect(() => {
-    if (aiTab !== 'ask') return;
-    chatAtBottomRef.current = true;
-    setShowChatScrollDown(false);
-  }, [aiTab]);
-  useEffect(() => {
-    if (aiTab !== 'ask') return;
-    const el = chatScrollRef.current;
-    if (!el) return;
-    if (!chatAtBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [store.aiMessages.length, lastAiMessageText, lastAiMessageStreaming, aiTab]);
-
-  const handleChatScroll = () => {
-    const el = chatScrollRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const atBottom = distanceFromBottom <= 64;
-    chatAtBottomRef.current = atBottom;
-    setShowChatScrollDown((prev) => (prev === !atBottom ? prev : !atBottom));
-  };
-
-  const scrollChatToBottom = () => {
-    const el = chatScrollRef.current;
-    chatAtBottomRef.current = true;
-    setShowChatScrollDown(false);
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  };
 
   // Remove ?auth=required once the user is authenticated
   useEffect(() => {
@@ -1049,7 +1235,6 @@ export function FolioWorkspace() {
         setPaletteOpen(false);
         setSettingsOpen(false);
         setHistoryOpen(false);
-        setSlashOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1062,10 +1247,22 @@ export function FolioWorkspace() {
   };
 
   const activeNotes = useMemo(() => store.notes.filter((n) => !n.archived), [store.notes]);
-  const activeNote = useMemo(
-    () => store.notes.find((n) => n.id === store.activeNoteId) ?? null,
-    [store.notes, store.activeNoteId]
-  );
+  const tasksByNote = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof extractTasks>>();
+    activeNotes.forEach((n) => map.set(n.id, extractTasks(n.content)));
+    return map;
+  }, [activeNotes]);
+
+  // Only show a note in the editor when it belongs to the current view. A note
+  // from another notebook never appears here, preventing the "note moved" illusion.
+  const activeNote = useMemo(() => {
+    const found = store.notes.find((n) => n.id === store.activeNoteId) ?? null;
+    if (!found) return null;
+    if (!isNoteInStructuralView(found, store.view, { notebooks: store.notebooks, tasksByNote })) {
+      return null;
+    }
+    return found;
+  }, [store.notes, store.activeNoteId, store.view, store.notebooks, tasksByNote]);
   const enhanceDraftReplaces = Boolean(
     store.enhanceDraft?.some((b) => b.kind === 'ai' && b.applyMode === 'replace')
   );
@@ -1098,49 +1295,23 @@ export function FolioWorkspace() {
     transcription.interimText,
   ]);
 
-  const tasksByNote = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof extractTasks>>();
-    activeNotes.forEach((n) => map.set(n.id, extractTasks(n.content)));
-    return map;
-  }, [activeNotes]);
-
   const noteProposals = useMemo(
     () => (activeNote ? store.proposals.filter((p) => p.noteId === activeNote.id) : []),
     [store.proposals, activeNote]
   );
 
-  const filteredNotes = useMemo(() => {
-    let list = store.notes.filter((n) => {
-      if (store.view === 'archive') return n.archived;
-      if (n.archived) return false;
-      if (store.view === 'pinned') return n.pinned;
-      if (store.view === 'transcripts') return n.hasTranscript || n.transcript.length > 0;
-      if (store.view === 'daily') return n.type === 'Daily';
-      if (store.view === 'smart:recent') return Date.now() - n.updatedAt <= 7 * 86400 * 1000;
-      if (store.view === 'smart:meetings') return n.type === 'Meeting' || n.hasTranscript || n.transcript.length > 0;
-      if (store.view === 'smart:tasks') return (tasksByNote.get(n.id) ?? []).some((t) => !t.done);
-      if (store.view === 'smart:clips') return n.type === 'Web Clip';
-      if (store.view === 'smart:private') return Boolean(n.isPrivate);
-      if (store.view.startsWith('folder:')) return n.folder === store.view.slice(7);
-      return true;
-    });
-    if (store.activeTag) list = list.filter((n) => n.tags.includes(store.activeTag!));
-    const q = store.searchQuery.trim().toLowerCase();
-    if (q) {
-      list = list.filter(
-        (n) =>
-          n.title.toLowerCase().includes(q) ||
-          n.content.toLowerCase().includes(q) ||
-          n.tags.some((t) => t.toLowerCase().includes(q))
-      );
-    }
-    return [...list].sort((a, b) => {
-      if (a.pinned !== b.pinned && store.view !== 'archive') return a.pinned ? -1 : 1;
-      if (store.sortBy === 'title') return a.title.localeCompare(b.title);
-      if (store.sortBy === 'created') return b.createdAt - a.createdAt;
-      return b.updatedAt - a.updatedAt;
-    });
-  }, [store.notes, store.view, store.activeTag, store.searchQuery, store.sortBy, tasksByNote]);
+  const filteredNotes = useMemo(
+    () =>
+      filterAndSortNotes(store.notes, {
+        view: store.view,
+        notebooks: store.notebooks,
+        activeTag: store.activeTag,
+        searchQuery: store.searchQuery,
+        sortBy: store.sortBy,
+        tasksByNote,
+      }),
+    [store.notes, store.view, store.notebooks, store.activeTag, store.searchQuery, store.sortBy, tasksByNote]
+  );
 
   useEffect(() => {
     setNotePage(1);
@@ -1256,40 +1427,6 @@ export function FolioWorkspace() {
       .slice(0, 8);
   }, [activeNotes, activeNote, aiTab]);
 
-  const wikiSuggestions = useMemo(() => {
-    if (wikiQuery === null) return [];
-    const q = wikiQuery.trim().toLowerCase();
-    return activeNotes
-      .filter((n) => n.id !== activeNote?.id && n.title.trim())
-      .filter((n) => (!q ? true : n.title.toLowerCase().includes(q)))
-      .slice(0, 7);
-  }, [activeNotes, activeNote?.id, wikiQuery]);
-
-  const applyWikiInsert = (targetTitle: string) => {
-    if (!activeNote) return;
-    pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
-    const el = editorRef.current;
-    const text = activeNote.content;
-    const pos = el ? el.selectionStart : text.length;
-    const before = text.slice(0, pos);
-    const triggerIdx = before.lastIndexOf('[[');
-    if (triggerIdx === -1) {
-      setWikiQuery(null);
-      return;
-    }
-    const inserted = `[[${targetTitle}]]`;
-    const nextContent = `${text.slice(0, triggerIdx)}${inserted}${text.slice(pos)}`;
-    const nextCursor = triggerIdx + inserted.length;
-    store.updateNote(activeNote.id, { content: nextContent });
-    setWikiQuery(null);
-    requestAnimationFrame(() => {
-      if (editorRef.current) {
-        editorRef.current.focus();
-        editorRef.current.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
-  };
-
   const uploadAttachmentFile = async (file: File) => {
     if (!activeNote || uploadingAttachment) return;
     setUploadingAttachment(true);
@@ -1303,13 +1440,14 @@ export function FolioWorkspace() {
         showToast(data.error || 'Could not upload attachment.');
         return;
       }
-      pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
-      const el = editorRef.current;
-      const text = activeNote.content;
-      const pos = el ? el.selectionStart : text.length;
-      const snippet = `${pos > 0 && text[pos - 1] !== '\n' ? '\n' : ''}${data.markdown}\n`;
-      const next = `${text.slice(0, pos)}${snippet}${text.slice(pos)}`;
-      store.updateNote(activeNote.id, { content: next }, true);
+      if (editorRef.current) {
+        editorRef.current.insertMarkdown(data.markdown);
+        store.updateNote(activeNote.id, { content: editorRef.current.getMarkdown() }, true);
+      } else {
+        pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
+        const next = `${activeNote.content.trimEnd()}${activeNote.content.trim() ? '\n\n' : ''}${data.markdown}\n`;
+        store.updateNote(activeNote.id, { content: next }, true);
+      }
       showToast(`Attached ${file.name}`);
     } catch {
       showToast('Failed to upload file.');
@@ -1350,14 +1488,14 @@ export function FolioWorkspace() {
   const requestDeleteNote = (target: typeof activeNote) => {
     if (!target) return;
     setConfirmState({
-      title: 'Delete Note?',
-      description: `Permanently delete "${target.title || 'Untitled note'}" along with its snapshots and transcript? You can undo for a few seconds after confirming.`,
-      confirmLabel: 'Delete Note',
+      title: 'Move Note to Trash?',
+      description: `Move "${target.title || 'Untitled note'}" to Trash? You can restore it from Trash for 30 days with its content, transcript, snapshots and files.`,
+      confirmLabel: 'Move to Trash',
       danger: true,
       onConfirm: async () => {
         setConfirmState(null);
         await store.deleteNote(target.id);
-        showToast('Note deleted', () => {
+        showToast('Note moved to Trash', () => {
           const restored = store.undoDeleteNote(target.id);
           showToast(restored ? 'Note restored' : 'Note could not be restored');
         });
@@ -1365,26 +1503,490 @@ export function FolioWorkspace() {
     });
   };
 
+  /** Permanently remove a previous chat (shown for chats of deleted notebooks). */
+  const requestDeleteAiThread = () => {
+    const thread = activeAiThread;
+    if (!thread) return;
+    const label = aiThreadLabel(thread, store.notebooks);
+    setConfirmState({
+      title: 'Delete this chat?',
+      description: `The conversation with "${label}" and all of its messages will be permanently deleted. This cannot be undone.`,
+      confirmLabel: 'Delete Chat',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await store.deleteAiThread(thread.id);
+        showToast('Chat deleted');
+      },
+    });
+  };
+
   const requestDeleteNotebook = (nb: { id: string; name: string }) => {
-    const count = activeNotes.filter((n) => n.folder === nb.name).length;
+    const count = countNotesInNotebook(store.notes, nb);
+    const activeCount = countNotesInNotebook(activeNotes, nb);
     setConfirmState({
       title: `Delete "${nb.name}"?`,
       description:
         count > 0
-          ? `This removes the notebook "${nb.name}". Its ${count} note(s) will be kept and moved to Unfiled.`
+          ? `This removes the notebook "${nb.name}" only. All ${count} note${count === 1 ? '' : 's'} (${activeCount} active${activeCount !== count ? `, ${count - activeCount} archived` : ''}) will be kept and moved to Unfiled — nothing is deleted.`
           : `Remove the empty notebook "${nb.name}"?`,
       confirmLabel: 'Delete Notebook',
       danger: true,
       onConfirm: async () => {
         setConfirmState(null);
-        await store.deleteNotebook(nb.id);
-        showToast(`Deleted notebook "${nb.name}"`, () => {
+        const res = await store.deleteNotebook(nb.id);
+        if (!res.ok) {
+          showToast(res.error || `Could not delete notebook "${nb.name}"`);
+          return;
+        }
+        showToast(`Deleted notebook "${nb.name}" (notes moved to Unfiled)`, () => {
           const restored = store.undoDeleteNotebook(nb.id);
           showToast(restored ? `Restored notebook "${nb.name}"` : 'Notebook could not be restored');
         });
       },
     });
   };
+
+  const startRenameNotebook = (nb: { id: string; name: string }) => {
+    setRenamingNotebookId(nb.id);
+    setRenameNotebookDraft(nb.name);
+    setTimeout(() => {
+      renameNotebookInputRef.current?.focus();
+      renameNotebookInputRef.current?.select();
+    }, 0);
+  };
+
+  const commitRenameNotebook = async (id: string) => {
+    const clean = renameNotebookDraft.trim();
+    const current = store.notebooks.find((nb) => nb.id === id);
+    if (!current || !clean || clean === current.name) {
+      setRenamingNotebookId(null);
+      setRenameNotebookDraft('');
+      return;
+    }
+    const res = await store.renameNotebook(id, clean);
+    setRenamingNotebookId(null);
+    setRenameNotebookDraft('');
+    if (res.ok) {
+      showToast(`Renamed notebook to "${clean}"`);
+    } else {
+      showToast(res.error || 'Could not rename notebook');
+    }
+  };
+
+  const openNewNotebookForm = (moveNoteId: string | null) => {
+    leaveFocusModeForPanel();
+    setSidebarOpen(true);
+    setLeftDrawer(true);
+    setNotebookMoveTargetId(moveNoteId);
+    setNewNotebookName('');
+    setAddingNotebook(true);
+    setTimeout(() => {
+      newNotebookInputRef.current?.focus();
+    }, 50);
+  };
+
+  // ── Notebook moves: one routine for right-click, 3-dot, drag-and-drop and the header select ──
+
+  /**
+   * Move a note to another notebook (or 'Unfiled'). When it is the open note
+   * and the current list would lose it, follow it to the destination. Undoable.
+   */
+  const moveNoteToFolder = (noteId: string, folder: string) => {
+    const s = useWorkspaceStore.getState();
+    const note = s.notes.find((n) => n.id === noteId);
+    if (!note || note.folder === folder) return;
+    const from = note.folder;
+    const wasOpen = s.activeNoteId === noteId;
+    s.updateNote(noteId, { folder }, true);
+    if (wasOpen) {
+      const next = resolveViewAfterMove(s.view, folder);
+      if (next) s.setView(next);
+    }
+    showToast(`Moved to ${folder}`, () => moveNoteToFolder(noteId, from));
+  };
+
+  /** "Move to" submenu for a note: Unfiled and every notebook (current one ticked), then "New notebook…". */
+  const moveToSubmenu = (note: Pick<Note, 'id' | 'folder'>): ContextMenuItem[] => [
+    ...getMoveTargets({
+      notebooks: store.notebooks,
+      notes: store.notes,
+      currentFolder: note.folder,
+    }).map(
+      (t): ContextMenuItem => ({
+        id: `move-to:${t.folder}`,
+        label: t.label,
+        icon: <Folder className="w-3.5 h-3.5" />,
+        selected: t.current,
+        disabled: t.current,
+        onClick: () => moveNoteToFolder(note.id, t.folder),
+      })
+    ),
+    {
+      id: 'move-to:new-notebook',
+      label: 'New notebook…',
+      icon: <FolderPlus className="w-3.5 h-3.5" />,
+      dividerBefore: true,
+      onClick: () => openNewNotebookForm(note.id),
+    },
+  ];
+
+  const openNoteFromList = (note: Note) => {
+    if (['tasks', 'graph', 'calendar', 'database'].includes(store.view)) store.setView('all');
+    store.setActiveNoteId(note.id);
+    setMobileListOpen(false);
+  };
+
+  /** Shared note menu for right-click, the row's 3-dot button, and Database rows/cards. */
+  const noteMenuItems = (note: Note): ContextMenuItem[] => [
+    {
+      id: 'open-note',
+      label: 'Open Note',
+      icon: <FileText className="w-3.5 h-3.5" />,
+      onClick: () => openNoteFromList(note),
+    },
+    {
+      id: 'pin-note',
+      label: note.pinned ? 'Unpin Note' : 'Pin Note',
+      icon: <Pin className="w-3.5 h-3.5" />,
+      onClick: () => {
+        store.updateNote(note.id, { pinned: !note.pinned }, true);
+        showToast(note.pinned ? 'Unpinned note' : 'Pinned note');
+      },
+    },
+    {
+      id: 'dup-note',
+      label: 'Duplicate Note',
+      icon: <Copy className="w-3.5 h-3.5" />,
+      onClick: async () => {
+        const copy = await store.createNote({
+          title: `${note.title || 'Untitled'} (Copy)`,
+          folder: note.folder,
+          type: note.type,
+          content: note.content,
+          tags: [...note.tags],
+          properties: { ...note.properties },
+        });
+        if (copy) showToast('Duplicated note');
+      },
+    },
+    {
+      id: 'move-note',
+      label: 'Move to',
+      icon: <FolderInput className="w-3.5 h-3.5" />,
+      submenu: moveToSubmenu(note),
+    },
+    {
+      id: 'export-note',
+      label: 'Export Markdown',
+      icon: <FileDown className="w-3.5 h-3.5" />,
+      shortcut: '.md',
+      onClick: () => exportNoteMd(note),
+    },
+    {
+      id: 'archive-note',
+      label: note.archived ? 'Unarchive Note' : 'Archive Note',
+      icon: note.archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />,
+      onClick: () => toggleArchiveWithUndo(note),
+    },
+    {
+      id: 'del-note',
+      label: 'Move to Trash',
+      icon: <Trash2 className="w-3.5 h-3.5" />,
+      danger: true,
+      dividerBefore: true,
+      onClick: () => requestDeleteNote(note),
+    },
+  ];
+
+  const openNoteMenuAt = (x: number, y: number, note: Note) =>
+    setContextMenu({ x, y, items: noteMenuItems(note) });
+
+  /** Notes offered by the editor's `[[` wiki-link autocomplete. */
+  const activeNoteOptions = useMemo(
+    () =>
+      activeNotes
+        .filter((n) => n.id !== activeNote?.id)
+        .map((n) => ({ id: n.id, title: n.title, folder: n.folder })),
+    [activeNotes, activeNote?.id]
+  );
+
+  /** Navigate to the note a wiki-link points at (matched case-insensitively). */
+  const openWikiLink = (title: string) => {
+    const target = title.trim().toLowerCase();
+    if (!target) return;
+    const note = activeNotes.find((n) => n.title.trim().toLowerCase() === target);
+    if (!note) {
+      showToast(`No note titled "${title.trim()}" yet`);
+      return;
+    }
+    store.setView('all');
+    store.setActiveNoteId(note.id);
+  };
+
+  /** Right-click menu inside the formatted editor (selection stays visible). */
+  const openEditorMenu = (payload: NoteEditorContextMenuPayload) => {
+    if (!activeNote) return;
+    const { from, to, text: selText, hasSelection, clientX, clientY } = payload;
+    const withEditorSelection = (fn: () => void) => () => {
+      editorRef.current?.restoreSelection(from, to);
+      editorRef.current?.focus();
+      fn();
+    };
+    setContextMenu({
+      x: clientX,
+      y: clientY,
+      keepFocus: true,
+      items: [
+        {
+          id: 'ed-undo',
+          label: 'Undo',
+          icon: <Undo2 className="w-3.5 h-3.5" />,
+          shortcut: 'Ctrl+Z',
+          disabled: !canUndo,
+          onClick: handleUndo,
+        },
+        {
+          id: 'ed-redo',
+          label: 'Redo',
+          icon: <Redo2 className="w-3.5 h-3.5" />,
+          shortcut: 'Ctrl+Y',
+          disabled: !canRedo,
+          onClick: handleRedo,
+        },
+        {
+          id: 'ed-copy',
+          label: hasSelection ? 'Copy Selection' : 'Copy Note',
+          icon: <Copy className="w-3.5 h-3.5" />,
+          shortcut: 'Ctrl+C',
+          dividerBefore: true,
+          onClick: () => {
+            void navigator.clipboard?.writeText(hasSelection ? selText : activeNote.content);
+            showToast(hasSelection ? 'Copied selection' : 'Copied note');
+          },
+        },
+        {
+          id: 'ed-bold',
+          label: 'Bold',
+          icon: <Bold className="w-3.5 h-3.5" />,
+          shortcut: 'Ctrl+B',
+          dividerBefore: true,
+          onClick: withEditorSelection(() => applyFormat('bold')),
+        },
+        {
+          id: 'ed-italic',
+          label: 'Italic',
+          icon: <Italic className="w-3.5 h-3.5" />,
+          shortcut: 'Ctrl+I',
+          onClick: withEditorSelection(() => applyFormat('italic')),
+        },
+        {
+          id: 'ed-h2',
+          label: 'Heading 2',
+          icon: <Heading2 className="w-3.5 h-3.5" />,
+          onClick: withEditorSelection(() => applyFormat('h2')),
+        },
+        {
+          id: 'ed-todo',
+          label: 'Insert Checklist',
+          icon: <ListTodo className="w-3.5 h-3.5" />,
+          onClick: withEditorSelection(() => applyFormat('todo')),
+        },
+        {
+          id: 'ed-link',
+          label: 'Wrap as [[Wiki-Link]]',
+          icon: <Link2 className="w-3.5 h-3.5" />,
+          onClick: withEditorSelection(() => applyFormat('wikilink')),
+        },
+        {
+          id: 'ed-tighten',
+          label: hasSelection ? 'AI Tighten Selection' : 'AI Tighten Note',
+          icon: <Sparkles className="w-3.5 h-3.5" />,
+          dividerBefore: true,
+          onClick: withEditorSelection(() => void handleQuickAiAction('tighten')),
+        },
+        {
+          id: 'ed-summarize',
+          label: 'AI Summarize',
+          icon: <Wand2 className="w-3.5 h-3.5" />,
+          onClick: withEditorSelection(() => void handleQuickAiAction('summarize')),
+        },
+      ],
+    });
+  };
+
+  const handleNoteDragStart = (e: ReactDragEvent, note: Note) => {
+    // The 3-dot button must stay clickable without starting a drag.
+    if ((e.target as HTMLElement).closest('[data-no-drag]')) {
+      e.preventDefault();
+      return;
+    }
+    setNoteDragData(e.dataTransfer, note.id);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingNoteId(note.id);
+  };
+
+  const handleNoteDragEnd = () => {
+    setDraggingNoteId(null);
+    setDropTargetFolder(null);
+    // Some browsers fire a click right after a drag; swallow it so the note is not opened.
+    suppressClickUntilRef.current = Date.now() + 300;
+  };
+
+  /** Props for a sidebar drop target (a notebook row or Unfiled). */
+  const dropTargetProps = (folder: string) => ({
+    onDragOver: (e: ReactDragEvent) => {
+      if (!hasNoteDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      setDropTargetFolder(folder);
+    },
+    onDragLeave: (e: ReactDragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDropTargetFolder((cur) => (cur === folder ? null : cur));
+      }
+    },
+    onDrop: (e: ReactDragEvent) => {
+      if (!hasNoteDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      const id = readNoteDragId(e.dataTransfer);
+      setDropTargetFolder(null);
+      if (id) moveNoteToFolder(id, folder);
+    },
+  });
+
+  const dropTargetClass = (folder: string) =>
+    dropTargetFolder === folder
+      ? 'bg-accent-50 dark:bg-accent-900/20 ring-2 ring-inset ring-accent-600'
+      : '';
+
+  // ── "Move the open note, or create a new note?" after creating a notebook ──
+
+  const closeNotebookPrompt = () => {
+    if (notebookPromptBusy) return;
+    setNotebookPrompt(null);
+  };
+
+  const skipNotebookPrompt = () => {
+    const p = notebookPrompt;
+    closeNotebookPrompt();
+    if (p) store.setView(`folder:${p.notebook.name}` as WorkspaceView);
+  };
+
+  const moveOpenNoteIntoNewNotebook = () => {
+    const p = notebookPrompt;
+    if (!p) return;
+    moveNoteToFolder(p.noteId, p.notebook.name);
+    closeNotebookPrompt();
+    store.setView(`folder:${p.notebook.name}` as WorkspaceView);
+    store.setActiveNoteId(p.noteId);
+  };
+
+  const createNoteInNewNotebook = async () => {
+    const p = notebookPrompt;
+    if (!p || notebookPromptBusy) return;
+    setNotebookPromptBusy(true);
+    try {
+      const created = await store.createNote({ folder: p.notebook.name });
+      closeNotebookPrompt();
+      // Navigate explicitly: createNote only follows an explicit folder from folder-like views.
+      store.setView(`folder:${p.notebook.name}` as WorkspaceView);
+      if (created) store.setActiveNoteId(created.id);
+      else showToast('Could not create note');
+    } finally {
+      setNotebookPromptBusy(false);
+    }
+  };
+
+  // ── Tag actions (right-click a tag in the sidebar) ──
+
+  const startRenameTag = (tag: string) => {
+    renameTagCancelledRef.current = false;
+    setRenamingTag(tag);
+    setRenameTagDraft(tag);
+    setTimeout(() => {
+      renameTagInputRef.current?.focus();
+      renameTagInputRef.current?.select();
+    }, 0);
+  };
+
+  /** Rewrite tags on the given notes. Tags only: titles, content and notebooks are untouched. */
+  const applyTagsToNotes = (tagsByNoteId: Record<string, string[]>) => {
+    const s = useWorkspaceStore.getState();
+    for (const [id, tags] of Object.entries(tagsByNoteId)) {
+      if (s.notes.some((n) => n.id === id)) s.updateNote(id, { tags }, true);
+    }
+  };
+
+  const renameTagEverywhere = (oldTag: string, nextName: string) => {
+    const clean = nextName.trim().replace(/^#+/, '');
+    setRenamingTag(null);
+    if (!clean || clean === oldTag) return;
+    const s = useWorkspaceStore.getState();
+    const affected = s.notes.filter((n) => n.tags.includes(oldTag));
+    if (affected.length === 0) return;
+    const before: Record<string, string[]> = {};
+    const after: Record<string, string[]> = {};
+    for (const n of affected) {
+      before[n.id] = n.tags;
+      after[n.id] = Array.from(new Set(n.tags.map((t) => (t === oldTag ? clean : t))));
+    }
+    applyTagsToNotes(after);
+    if (s.activeTag === oldTag) s.setActiveTag(clean);
+    showToast(
+      `Renamed #${oldTag} to #${clean} (${affected.length} note${affected.length === 1 ? '' : 's'})`,
+      () => {
+        applyTagsToNotes(before);
+        const now = useWorkspaceStore.getState();
+        if (now.activeTag === clean) now.setActiveTag(oldTag);
+        showToast(`Restored #${oldTag}`);
+      }
+    );
+  };
+
+  const removeTagEverywhere = (tag: string) => {
+    const s = useWorkspaceStore.getState();
+    const affected = s.notes.filter((n) => n.tags.includes(tag));
+    if (affected.length === 0) return;
+    const before: Record<string, string[]> = {};
+    const after: Record<string, string[]> = {};
+    for (const n of affected) {
+      before[n.id] = n.tags;
+      after[n.id] = n.tags.filter((t) => t !== tag);
+    }
+    applyTagsToNotes(after);
+    if (s.activeTag === tag) s.setActiveTag(null);
+    showToast(`Removed #${tag} from ${affected.length} note${affected.length === 1 ? '' : 's'}`, () => {
+      applyTagsToNotes(before);
+      showToast(`Restored #${tag}`);
+    });
+  };
+
+  const tagMenuItems = (tag: string): ContextMenuItem[] => [
+    {
+      id: 'tag-new-note',
+      label: 'New Note with Tag',
+      icon: <Plus className="w-3.5 h-3.5" />,
+      onClick: async () => {
+        const created = await store.createNote({ tags: [tag] });
+        showToast(created ? `Created note with #${tag}` : 'Failed to create note');
+      },
+    },
+    {
+      id: 'tag-rename',
+      label: 'Rename Tag…',
+      icon: <Pencil className="w-3.5 h-3.5" />,
+      onClick: () => startRenameTag(tag),
+    },
+    {
+      id: 'tag-remove',
+      label: 'Remove Tag from All Notes',
+      icon: <Trash2 className="w-3.5 h-3.5" />,
+      danger: true,
+      dividerBefore: true,
+      onClick: () => removeTagEverywhere(tag),
+    },
+  ];
 
   const toggleArchiveWithUndo = (target: NonNullable<typeof activeNote>) => {
     const nextArchived = !target.archived;
@@ -1408,109 +2010,18 @@ export function FolioWorkspace() {
   };
 
   const applyFormat = (action: FormatAction) => {
-    if (activeNote) pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
     if (!activeNote) return;
-    if (store.editorMode === 'read') store.setEditorMode('write');
-
-    const el = editorRef.current;
-    const text = activeNote.content;
-    const start = el ? el.selectionStart : text.length;
-    const end = el ? el.selectionEnd : text.length;
-    const selected = text.slice(start, end);
-
-    let nextContent = text;
-    let cursorStart = start;
-    let cursorEnd = end;
-
-    const wrap = (before: string, after: string, placeholder: string) => {
-      const inner = selected || placeholder;
-      nextContent = `${text.slice(0, start)}${before}${inner}${after}${text.slice(end)}`;
-      cursorStart = start + before.length;
-      cursorEnd = cursorStart + inner.length;
-    };
-
-    const prefixLine = (prefix: string) => {
-      const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-      nextContent = `${text.slice(0, lineStart)}${prefix}${text.slice(lineStart)}`;
-      cursorStart = start + prefix.length;
-      cursorEnd = end + prefix.length;
-    };
-
-    switch (action) {
-      case 'h2':
-        prefixLine('## ');
-        break;
-      case 'bold':
-        wrap('**', '**', 'bold text');
-        break;
-      case 'italic':
-        wrap('*', '*', 'italic text');
-        break;
-      case 'bullet':
-        prefixLine('- ');
-        break;
-      case 'todo':
-        prefixLine('- [ ] ');
-        break;
-      case 'wikilink':
-        wrap('[[', ']]', 'Note Title');
-        break;
-      case 'quote':
-        prefixLine('> ');
-        break;
-      case 'code':
-        wrap('`', '`', 'code');
-        break;
-      case 'hr': {
-        const snippet = `${start > 0 && text[start - 1] !== '\n' ? '\n' : ''}\n---\n\n`;
-        nextContent = `${text.slice(0, start)}${snippet}${text.slice(end)}`;
-        cursorStart = start + snippet.length;
-        cursorEnd = cursorStart;
-        break;
-      }
-    }
-
-    store.updateNote(activeNote.id, { content: nextContent });
-    requestAnimationFrame(() => {
-      if (editorRef.current) {
-        editorRef.current.focus();
-        editorRef.current.setSelectionRange(cursorStart, cursorEnd);
-      }
-    });
-  };
-
-  const applySlashInsert = (insert: string) => {
-    if (!activeNote) return;
-    pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
-    const el = editorRef.current;
-    const text = activeNote.content;
-    const pos = el ? el.selectionStart : text.length;
-    const replaceStart = pos > 0 && text[pos - 1] === '/' ? pos - 1 : pos;
-    const nextContent = `${text.slice(0, replaceStart)}${insert}${text.slice(pos)}`;
-    const nextCursor = replaceStart + (insert === '[[]]' ? 2 : insert.length);
-    store.updateNote(activeNote.id, { content: nextContent });
-    setSlashOpen(false);
-    requestAnimationFrame(() => {
-      if (editorRef.current) {
-        editorRef.current.focus();
-        editorRef.current.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
+    editorRef.current?.format(action);
   };
 
   const handleCreateFlashcardFromSelection = async () => {
     const state = useWorkspaceStore.getState();
     const note = state.notes.find((n) => n.id === state.activeNoteId);
     if (!note) return;
-    const el = editorRef.current;
-    let snippet = '';
-    if (el && el.selectionEnd > el.selectionStart) {
-      snippet = note.content.slice(el.selectionStart, el.selectionEnd).trim();
-    } else if (el) {
-      const pos = el.selectionStart;
-      const lineStart = note.content.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
-      const lineEndIdx = note.content.indexOf('\n', pos);
-      snippet = note.content.slice(lineStart, lineEndIdx === -1 ? note.content.length : lineEndIdx).trim();
+    const editor = editorRef.current;
+    let snippet = editor ? editor.getSelectedText().trim() : '';
+    if (!snippet && editor) {
+      snippet = editor.getCurrentLineText().trim();
     }
     const clean = snippet.replace(/^[-*]\s+(\[[ xX]\]\s+)?/, '').trim();
     if (!clean) {
@@ -1578,6 +2089,49 @@ export function FolioWorkspace() {
     }
   };
 
+  const emailShareNote = emailShareNoteId
+    ? store.notes.find((n) => n.id === emailShareNoteId) ?? null
+    : null;
+
+  const handleSendShareEmail = async (
+    to: string,
+    message: string
+  ): Promise<{ ok: boolean; error?: string; sentTo?: string }> => {
+    if (!emailShareNote) return { ok: false, error: 'Note not found.' };
+    try {
+      const res = await fetch(`/api/notes/${emailShareNote.id}/share/email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to, ...(message ? { message } : {}) }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        shareToken?: string;
+        sharePath?: string;
+        expiresAt?: string | null;
+        sentTo?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || 'Could not send the email.' };
+      }
+      if (data.shareToken) {
+        const expiresAt = data.expiresAt ? new Date(data.expiresAt).getTime() : null;
+        store.updateNote(
+          emailShareNote.id,
+          {
+            shareToken: data.shareToken,
+            shareExpiresAt: Number.isFinite(expiresAt) ? expiresAt : null,
+          },
+          false
+        );
+      }
+      return { ok: true, sentTo: data.sentTo || to };
+    } catch {
+      return { ok: false, error: 'Network error while sending the email.' };
+    }
+  };
+
   const handleQuickAiAction = async (
     action: QuickAiAction,
     opts?: { targetLanguage?: string; customPrompt?: string; label?: string }
@@ -1593,7 +2147,10 @@ export function FolioWorkspace() {
         const res = await fetch('/api/ai/enhance', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ noteId: activeNote.id }),
+          body: JSON.stringify({
+            noteId: activeNote.id,
+            ...(activeChatModelId ? { model: activeChatModelId } : {}),
+          }),
         });
         const data = (await res.json().catch(() => ({}))) as { blocks?: EnhanceBlock[]; error?: string };
         if (!res.ok || !data.blocks) {
@@ -1604,11 +2161,8 @@ export function FolioWorkspace() {
         return;
       }
 
-      const el = editorRef.current;
-      const selectedText =
-        el && el.selectionEnd > el.selectionStart
-          ? activeNote.content.slice(el.selectionStart, el.selectionEnd)
-          : '';
+      const editor = editorRef.current;
+      const selectedText = editor ? editor.getSelectedText() : '';
 
       const res = await fetch('/api/ai/transform', {
         method: 'POST',
@@ -1619,6 +2173,7 @@ export function FolioWorkspace() {
           selectedText: selectedText || undefined,
           targetLanguage: action === 'translate' ? opts?.targetLanguage : undefined,
           customPrompt: opts?.customPrompt || undefined,
+          ...(activeChatModelId ? { model: activeChatModelId } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -1629,13 +2184,11 @@ export function FolioWorkspace() {
       };
       if (!res.ok || !data.blocks) {
         showToast(data.error || `${action} failed — ask your admin to check AI settings`);
-      } else if (data.replaceSelection && data.text && el) {
-        pushUndoCheckpoint(activeNote.id, activeNote.title, activeNote.content);
+      } else if (data.replaceSelection && data.text && editor) {
+        const range = editor.getSelectionRange();
         await store.saveSnapshot(activeNote.id, `Before ${opts?.label || action}`);
-        const s = el.selectionStart;
-        const e = el.selectionEnd;
-        const updated = `${activeNote.content.slice(0, s)}${data.text}${activeNote.content.slice(e)}`;
-        store.updateNote(activeNote.id, { content: updated }, true);
+        editor.replaceSelectionWithMarkdown(data.text, range);
+        store.updateNote(activeNote.id, { content: editor.getMarkdown() }, true);
         showToast(opts?.label || 'Updated selected text', () => handleUndo());
       } else {
         // A full-note Summarize is a replacement: accepting it should replace
@@ -1732,13 +2285,27 @@ export function FolioWorkspace() {
 
   const submitAiQuestion = (promptText: string): boolean => {
     const q = promptText.trim();
-    if (aiLoading) return false;
     if (uploadingChatAttachments) {
       showToast('Wait for attachments to finish uploading.');
       return false;
     }
     const readyAttachments = chatAttachments.filter((a) => !a.id.startsWith('pending:'));
     if (!q && readyAttachments.length === 0) return false;
+
+    // Every update below is bound to the thread the question was asked in, so an
+    // answer keeps landing in the right conversation even if the user switches
+    // notebooks while it is still streaming.
+    const live = useWorkspaceStore.getState();
+    const threadId = live.aiActiveThreadId;
+    if (!threadId) {
+      showToast('The assistant is still loading this chat.');
+      return false;
+    }
+    const threadMessages = live.aiThreadsById[threadId]?.messages ?? EMPTY_AI_MESSAGES;
+    if (isThreadStreaming(threadMessages)) return false;
+    const push = (msg: AiChatMessage) => store.pushAiMessage(threadId, msg);
+    const updateLast = (updater: (prev: AiChatMessage) => AiChatMessage) =>
+      store.updateLastAiMessage(threadId, updater);
 
     if (store.aiScope === 'note' && !store.activeNoteId) {
       showToast('Open a note before asking with note scope.');
@@ -1749,23 +2316,20 @@ export function FolioWorkspace() {
       return false;
     }
 
-    const history = store.aiMessages
+    const history = threadMessages
       .filter((m) => !m.error && m.text.trim())
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.text }));
 
-    chatAtBottomRef.current = true;
-    setShowChatScrollDown(false);
-    store.pushAiMessage({
+    push({
       role: 'user',
       text: q,
       ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
     });
-    store.pushAiMessage({ role: 'assistant', text: '', streaming: true });
-    setAiLoading(true);
+    push({ role: 'assistant', text: '', streaming: true });
 
     const controller = new AbortController();
-    chatAbortRef.current = controller;
+    chatAbortRefs.current.set(threadId, controller);
 
     void (async () => {
       try {
@@ -1781,6 +2345,7 @@ export function FolioWorkspace() {
           signal: controller.signal,
           body: JSON.stringify({
             question: q,
+            threadId,
             scope: store.aiScope,
             noteId: store.activeNoteId ?? undefined,
             stream: true,
@@ -1796,7 +2361,7 @@ export function FolioWorkspace() {
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok) {
           const data = (await res.json().catch(() => ({}))) as { error?: string };
-          store.updateLastAiMessage((prev) => ({
+          updateLast((prev) => ({
             ...prev,
             text: data.error || 'AI request failed.',
             error: true,
@@ -1829,6 +2394,7 @@ export function FolioWorkspace() {
                     | 'thinking'
                     | 'tool_call'
                     | 'tool_result'
+                    | 'tool_approval_required'
                     | 'ui_action'
                     | 'done'
                     | 'error';
@@ -1844,6 +2410,9 @@ export function FolioWorkspace() {
                   arguments?: Record<string, unknown>;
                   output?: string;
                   durationMs?: number;
+                  approvalId?: string;
+                  expiresAt?: number;
+                  preview?: ApprovalPreview | null;
                   toolCalls?: AgentToolCall[];
                   thinking?: string;
                   action?: { type?: string; eventId?: string };
@@ -1869,17 +2438,17 @@ export function FolioWorkspace() {
                     store.setView('calendar');
                   }
                 } else if (payload.type === 'delta' && payload.text) {
-                  store.updateLastAiMessage((prev) => ({
+                  updateLast((prev) => ({
                     ...prev,
                     text: prev.text + payload.text,
                   }));
                 } else if (payload.type === 'thinking' && payload.text) {
-                  store.updateLastAiMessage((prev) => ({
+                  updateLast((prev) => ({
                     ...prev,
                     thinking: (prev.thinking ?? '') + payload.text,
                   }));
                 } else if (payload.type === 'tool_call') {
-                  store.updateLastAiMessage((prev) => {
+                  updateLast((prev) => {
                     const existing = prev.toolCalls || [];
                     if (payload.id && existing.some((t) => t.id === payload.id)) {
                       return prev;
@@ -1895,8 +2464,44 @@ export function FolioWorkspace() {
                     };
                     return { ...prev, toolCalls: [...existing, call] };
                   });
+                } else if (payload.type === 'tool_approval_required') {
+                  updateLast((prev) => {
+                    const existing = prev.toolCalls || [];
+                    const approvalId = payload.approvalId || '';
+                    const matched = Boolean(payload.id) && existing.some((t) => t.id === payload.id);
+                    const next = matched
+                      ? existing.map((t) =>
+                          t.id === payload.id
+                            ? {
+                                ...t,
+                                status: 'pending_approval' as const,
+                                approvalId,
+                                approvalStatus: 'pending' as const,
+                                approvalExpiresAt: payload.expiresAt,
+  approvalPreview: payload.preview ?? t.approvalPreview ?? null,
+}
+                            : t
+                        )
+                      : [
+                          ...existing,
+                          {
+                            id: payload.id || `tool-${Date.now()}-${existing.length}`,
+                            name: payload.name || 'tool',
+                            arguments:
+                              payload.arguments && typeof payload.arguments === 'object'
+                                ? payload.arguments
+                                : {},
+                            status: 'pending_approval' as const,
+                            approvalId,
+                            approvalStatus: 'pending' as const,
+                            approvalExpiresAt: payload.expiresAt,
+  approvalPreview: payload.preview ?? null,
+},
+                        ];
+                    return { ...prev, toolCalls: next };
+                  });
                 } else if (payload.type === 'tool_result') {
-                  store.updateLastAiMessage((prev) => {
+                  updateLast((prev) => {
                     const existing = prev.toolCalls || [];
                     const isError = Boolean(payload.error);
                     const durationMs =
@@ -1927,12 +2532,14 @@ export function FolioWorkspace() {
                     return { ...prev, toolCalls: next };
                   });
                 } else if (payload.type === 'done') {
-                  store.updateLastAiMessage((prev) => {
+                  updateLast((prev) => {
                     const providedToolCalls = Array.isArray(payload.toolCalls)
                       ? payload.toolCalls.map((call) => ({
                           ...call,
                           status:
-                            call.error || call.status === 'error'
+                            call.status === 'pending_approval'
+                              ? ('pending_approval' as const)
+                              : call.error || call.status === 'error'
                               ? ('error' as const)
                               : ('complete' as const),
                         }))
@@ -1949,14 +2556,14 @@ export function FolioWorkspace() {
                     };
                   });
                   if (typeof payload.compactedCount === 'number') {
-                    store.setAiCompactedCount(payload.compactedCount);
+                    store.setAiThreadCompactedCount(threadId, payload.compactedCount);
                   }
                   if (payload.compactedNow) {
                     showToast('Older chat turns compacted into session memory');
                   }
                   applyUiActions(payload.uiActions);
                 } else if (payload.type === 'error') {
-                  store.updateLastAiMessage((prev) => ({
+                  updateLast((prev) => ({
                     ...prev,
                     text: payload.error || 'AI stream interrupted.',
                     error: true,
@@ -1969,7 +2576,7 @@ export function FolioWorkspace() {
               }
             }
           }
-          store.updateLastAiMessage((prev) => ({
+          updateLast((prev) => ({
             ...prev,
             streaming: false,
             toolCalls: settleToolCalls(prev.toolCalls),
@@ -1993,7 +2600,7 @@ export function FolioWorkspace() {
               }
             }
           }
-          store.updateLastAiMessage((prev) => ({
+          updateLast((prev) => ({
             ...prev,
             text: data.text || 'No response.',
             citations: data.citations || [],
@@ -2003,7 +2610,9 @@ export function FolioWorkspace() {
               ? data.toolCalls.map((call) => ({
                   ...call,
                   status:
-                    call.error || call.status === 'error'
+                    call.status === 'pending_approval'
+                      ? ('pending_approval' as const)
+                      : call.error || call.status === 'error'
                       ? ('error' as const)
                       : ('complete' as const),
                 }))
@@ -2011,19 +2620,19 @@ export function FolioWorkspace() {
             thinking: data.thinking && !prev.thinking ? data.thinking : prev.thinking,
           }));
           if (typeof data.compactedCount === 'number') {
-            store.setAiCompactedCount(data.compactedCount);
+            store.setAiThreadCompactedCount(threadId, data.compactedCount);
           }
         }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
-          store.updateLastAiMessage((prev) => ({
+          updateLast((prev) => ({
             ...prev,
             text: prev.text || 'Stopped.',
             streaming: false,
             toolCalls: settleToolCalls(prev.toolCalls),
           }));
         } else {
-          store.updateLastAiMessage((prev) => ({
+          updateLast((prev) => ({
             ...prev,
             text: 'Could not reach AI assistant.',
             error: true,
@@ -2032,8 +2641,9 @@ export function FolioWorkspace() {
           }));
         }
       } finally {
-        chatAbortRef.current = null;
-        setAiLoading(false);
+        if (chatAbortRefs.current.get(threadId) === controller) {
+          chatAbortRefs.current.delete(threadId);
+        }
       }
     })();
 
@@ -2048,7 +2658,11 @@ export function FolioWorkspace() {
       const res = await fetch('/api/ai/brief', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId: activeNote.id, layout: briefLayout }),
+        body: JSON.stringify({
+          noteId: activeNote.id,
+          layout: briefLayout,
+          ...(activeChatModelId ? { model: activeChatModelId } : {}),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as { bullets?: string[]; error?: string };
       if (!res.ok || !data.bullets) {
@@ -2081,7 +2695,11 @@ export function FolioWorkspace() {
       const res = await fetch('/api/ai/transform', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId, mode: 'summarize' }),
+        body: JSON.stringify({
+          noteId,
+          mode: 'summarize',
+          ...(activeChatModelId ? { model: activeChatModelId } : {}),
+        }),
       });
       const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
       const summary = (data.text || '').trim();
@@ -2105,12 +2723,8 @@ export function FolioWorkspace() {
       const metaPatch = buildNoteMetaPatchFor(latest, metaSuggestion);
       store.updateNote(latest.id, { content: nextContent, ...metaPatch }, true);
       requestAnimationFrame(() => {
-        const el = editorRef.current;
-        if (el) {
-          el.scrollTop = el.scrollHeight;
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
+        editorRef.current?.scrollToBottom();
+        editorRef.current?.focusEnd();
       });
       showToast(
         'Note replaced with AI summary — previous version saved in Version History',
@@ -2177,6 +2791,7 @@ export function FolioWorkspace() {
         body: JSON.stringify({
           noteId: activeNote.id,
           recipe: { name: recipe.name, prompt: recipe.prompt },
+          ...(activeChatModelId ? { model: activeChatModelId } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
@@ -2196,11 +2811,14 @@ export function FolioWorkspace() {
     if (!activeNote || proposalLoading) return;
     setProposalLoading(true);
     try {
-      const res = await fetch('/api/ai/proposals', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noteId: activeNote.id }),
-      });
+        const res = await fetch('/api/ai/proposals', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            noteId: activeNote.id,
+            ...(activeChatModelId ? { model: activeChatModelId } : {}),
+          }),
+        });
       const data = (await res.json().catch(() => ({}))) as { proposals?: ActionProposal[]; error?: string };
       if (!res.ok || !data.proposals) {
         showToast(data.error || 'Failed to draft proposals — ask your admin to check AI settings');
@@ -2286,6 +2904,7 @@ export function FolioWorkspace() {
         onToggleDarkMode={store.toggleDarkMode}
         onLogin={store.authLogin}
         onRegister={store.authRegister}
+        onForgotPassword={store.authForgotPassword}
         onToast={showToast}
       />
     );
@@ -2439,6 +3058,7 @@ export function FolioWorkspace() {
               ['whiteboard', 'Whiteboard', LayoutGrid, activeNotes.length],
               ['study', 'Study Mode', GraduationCap, ''],
               ['archive', 'Archive', Archive, store.notes.filter((n) => n.archived).length],
+              ['trash', 'Trash', Trash2, store.trashNotes.length],
             ] as const).map(([v, label, Icon, count]) => {
               const active = store.view === v && !store.activeTag;
               return (
@@ -2507,7 +3127,13 @@ export function FolioWorkspace() {
               <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">Notebooks</span>
               <Tooltip label="New notebook" align="right">
                 <button
-                  onClick={() => setAddingNotebook((v) => !v)}
+                  onClick={() => {
+                    if (addingNotebook && !notebookMoveTargetId) {
+                      setAddingNotebook(false);
+                    } else {
+                      openNewNotebookForm(null);
+                    }
+                  }}
                   className="p-0.5 r-tag text-ink-500 hover:text-ink-900 dark:hover:text-paper-100"
                   aria-label="New notebook"
                 >
@@ -2521,108 +3147,223 @@ export function FolioWorkspace() {
                   e.preventDefault();
                   const clean = newNotebookName.trim();
                   if (!clean || savingNotebook) return;
+                  // A notebook is a folder: when a note is open and the user did
+                  // not explicitly ask to move it, ask move-vs-new-note instead
+                  // of silently jumping into the new notebook.
+                  const openNote = activeNote;
+                  const explicitMoveId = notebookMoveTargetId;
+                  const alreadyExists = store.notebooks.some(
+                    (nb) => nb.name.toLowerCase() === clean.toLowerCase()
+                  );
+                  const shouldPrompt = Boolean(openNote) && !explicitMoveId && !alreadyExists;
                   setSavingNotebook(true);
-                  const nb = await store.addNotebook(clean);
+                  const res = await store.addNotebook(clean, {
+                    switchToView: !shouldPrompt,
+                    ...(explicitMoveId ? { moveNoteId: explicitMoveId } : {}),
+                  });
                   setSavingNotebook(false);
-                  if (nb) {
+                  if (res.ok && res.notebook) {
                     setNewNotebookName('');
                     setAddingNotebook(false);
-                    showToast(`Created notebook "${nb.name}"`);
+                    setNotebookMoveTargetId(null);
+                    if (window.innerWidth < 1024) setLeftDrawer(false);
+                    if (shouldPrompt && openNote) {
+                      setNotebookPrompt({
+                        notebook: res.notebook,
+                        noteId: openNote.id,
+                        noteTitle: openNote.title || 'Untitled note',
+                      });
+                    } else {
+                      showToast(
+                        alreadyExists
+                          ? `Notebook "${res.notebook.name}" already exists`
+                          : `Created notebook "${res.notebook.name}"`
+                      );
+                    }
+                  } else {
+                    showToast(res.error || 'Could not create notebook');
                   }
                 }}
-                className="px-2 mb-1.5 flex gap-1 animate-panel-in"
+                className="px-2 mb-1.5 space-y-1 animate-panel-in"
               >
-                <input
-                  autoFocus
-                  value={newNotebookName}
-                  onChange={(e) => setNewNotebookName(e.target.value)}
-                  placeholder="Notebook name..."
-                  className="flex-1 min-w-0 h-7 px-2 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={savingNotebook}
-                  aria-busy={savingNotebook}
-                  className="h-7 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] inline-flex items-center gap-1 disabled:opacity-60"
-                >
-                  {savingNotebook ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Add'}
-                </button>
+                <div className="flex gap-1">
+                  <input
+                    ref={newNotebookInputRef}
+                    autoFocus
+                    value={newNotebookName}
+                    onChange={(e) => setNewNotebookName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setAddingNotebook(false);
+                        setNotebookMoveTargetId(null);
+                      }
+                    }}
+                    placeholder="Notebook name..."
+                    aria-label="Notebook name"
+                    className="flex-1 min-w-0 h-7 px-2 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingNotebook}
+                    aria-busy={savingNotebook}
+                    className="h-7 px-2 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-[11px] inline-flex items-center gap-1 disabled:opacity-60"
+                  >
+                    {savingNotebook ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : notebookMoveTargetId ? (
+                      'Add & Move'
+                    ) : (
+                      'Add'
+                    )}
+                  </button>
+                </div>
+                {notebookMoveTargetId && (
+                  <p className="text-[10px] text-ink-500 px-0.5">
+                    The open note will be moved into this notebook.
+                  </p>
+                )}
               </form>
             )}
             <div className="space-y-0.5">
-              {store.notebooks.length === 0 ? (
+              {store.notebooks.length === 0 && (
                 <div className="px-2.5 py-1 text-[11px] text-ink-400">No notebooks yet</div>
-              ) : (
-                store.notebooks.map((nb) => {
-                  const v = `folder:${nb.name}` as const;
-                  const active = store.view === v;
+              )}
+              {store.notebooks.map((nb) => {
+                const v = `folder:${nb.name}` as const;
+                const active = store.view === v;
+                const isRenaming = renamingNotebookId === nb.id;
+                if (isRenaming) {
                   return (
-                    <div
-                      key={nb.id}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setContextMenu({
-                          x: e.clientX,
-                          y: e.clientY,
-                          items: [
-                            {
-                              id: 'open-nb',
-                              label: 'Open Notebook',
-                              icon: <Folder className="w-3.5 h-3.5" />,
-                              onClick: () => store.setView(v),
-                            },
-                            {
-                              id: 'new-in-nb',
-                              label: 'New Note Here',
-                              icon: <Plus className="w-3.5 h-3.5" />,
-                              onClick: async () => {
-                                const created = await store.createNote({ folder: nb.name });
-                                if (created) showToast(`Created note in ${nb.name}`);
-                              },
-                            },
-                            {
-                              id: 'delete-nb',
-                              label: 'Delete Notebook',
-                              icon: <Trash2 className="w-3.5 h-3.5" />,
-                              danger: true,
-                              dividerBefore: true,
-                              onClick: () => requestDeleteNotebook(nb),
-                            },
-                          ],
-                        });
-                      }}
-                      className="group flex items-center gap-0.5"
-                    >
-                      <button
-                        onClick={() => {
-                          store.setView(v);
-                          setLeftDrawer(false);
+                    <div key={nb.id} className="px-1 py-0.5">
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void commitRenameNotebook(nb.id);
                         }}
-                        className={`flex-1 min-w-0 flex items-center justify-between px-2.5 py-1.5 r-control text-xs font-medium ${
-                          active
-                            ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
-                            : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
-                        }`}
                       >
-                        <span className="flex items-center gap-2 truncate">
-                          <Folder className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{nb.name}</span>
-                        </span>
-                        <span className="tabular-nums text-[11px] opacity-70">
-                          {activeNotes.filter((n) => n.folder === nb.name).length}
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => requestDeleteNotebook(nb)}
-                        className="opacity-0 group-hover:opacity-100 p-1 r-tag text-ink-400 hover:text-red-600"
-                        title={`Delete ${nb.name}`}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                        <input
+                          ref={renameNotebookInputRef}
+                          value={renameNotebookDraft}
+                          onChange={(e) => setRenameNotebookDraft(e.target.value)}
+                          onBlur={() => void commitRenameNotebook(nb.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setRenamingNotebookId(null);
+                              setRenameNotebookDraft('');
+                            }
+                          }}
+                          aria-label="Rename notebook"
+                          className="w-full h-7 px-2 r-control text-xs bg-white dark:bg-ink-950 border border-accent-600 focus:outline-none"
+                        />
+                      </form>
                     </div>
                   );
-                })
-              )}
+                }
+                return (
+                  <div
+                    key={nb.id}
+                    {...dropTargetProps(nb.name)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setContextMenu({
+                        x: e.clientX,
+                        y: e.clientY,
+                        items: [
+                          {
+                            id: 'open-nb',
+                            label: 'Open Notebook',
+                            icon: <Folder className="w-3.5 h-3.5" />,
+                            onClick: () => store.setView(v),
+                          },
+                          {
+                            id: 'new-in-nb',
+                            label: 'New Note Here',
+                            icon: <Plus className="w-3.5 h-3.5" />,
+                            onClick: async () => {
+                              store.setView(v);
+                              const created = await store.createNote({ folder: nb.name });
+                              if (created) showToast(`Created note in ${nb.name}`);
+                              else showToast('Failed to create note');
+                            },
+                          },
+                          {
+                            id: 'rename-nb',
+                            label: 'Rename Notebook',
+                            icon: <Pencil className="w-3.5 h-3.5" />,
+                            onClick: () => startRenameNotebook(nb),
+                          },
+                          {
+                            id: 'delete-nb',
+                            label: 'Delete Notebook',
+                            icon: <Trash2 className="w-3.5 h-3.5" />,
+                            danger: true,
+                            dividerBefore: true,
+                            onClick: () => requestDeleteNotebook(nb),
+                          },
+                        ],
+                      });
+                    }}
+                    className="group flex items-center gap-0.5"
+                  >
+                    <button
+                      onClick={() => {
+                        store.setView(v);
+                        setLeftDrawer(false);
+                      }}
+                      className={`flex-1 min-w-0 flex items-center justify-between px-2.5 py-1.5 r-control text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                          : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
+                      } ${dropTargetClass(nb.name)}`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <Folder className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{nb.name}</span>
+                      </span>
+                      <span className="tabular-nums text-[11px] opacity-70">
+                        {countNotesInNotebook(activeNotes, nb)}
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => startRenameNotebook(nb)}
+                      className="opacity-0 group-hover:opacity-100 p-1 r-tag text-ink-400 hover:text-ink-700 dark:hover:text-paper-100"
+                      title={`Rename ${nb.name}`}
+                      aria-label={`Rename notebook ${nb.name}`}
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                    <button
+                      onClick={() => requestDeleteNotebook(nb)}
+                      className="opacity-0 group-hover:opacity-100 p-1 r-tag text-ink-400 hover:text-red-600"
+                      title={`Delete ${nb.name}`}
+                      aria-label={`Delete notebook ${nb.name}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                {...dropTargetProps('Unfiled')}
+                onClick={() => {
+                  store.setView('unfiled');
+                  setLeftDrawer(false);
+                }}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 r-control text-xs font-medium transition-colors ${
+                  store.view === 'unfiled'
+                    ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
+                    : 'text-ink-600 dark:text-ink-400 hover:bg-paper-200/60 dark:hover:bg-ink-800/60'
+                } ${dropTargetClass('Unfiled')}`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Folder className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Unfiled</span>
+                </span>
+                <span className="tabular-nums text-[11px] opacity-70">
+                  {activeNotes.filter(isNoteUnfiled).length}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -2637,19 +3378,56 @@ export function FolioWorkspace() {
                 )}
               </div>
               <div className="flex flex-wrap gap-1.5 px-2">
-                {allTags.map((tag) => (
-                  <button
-                    key={tag}
-                    onClick={() => store.setActiveTag(store.activeTag === tag ? null : tag)}
-                    className={`r-tag px-2 py-0.5 text-[11px] font-medium border ${
-                      store.activeTag === tag
-                        ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 border-transparent'
-                        : 'bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-ink-400 border-paper-200 dark:border-ink-800'
-                    }`}
-                  >
-                    #{tag}
-                  </button>
-                ))}
+                {allTags.map((tag) =>
+                  renamingTag === tag ? (
+                    <form
+                      key={tag}
+                      className="flex items-center"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        renameTagEverywhere(tag, renameTagDraft);
+                      }}
+                    >
+                      <input
+                        ref={renameTagInputRef}
+                        value={renameTagDraft}
+                        onChange={(e) => setRenameTagDraft(e.target.value)}
+                        onBlur={() => {
+                          if (renameTagCancelledRef.current) {
+                            renameTagCancelledRef.current = false;
+                            return;
+                          }
+                          renameTagEverywhere(tag, renameTagDraft);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            renameTagCancelledRef.current = true;
+                            setRenamingTag(null);
+                          }
+                        }}
+                        aria-label="Rename tag"
+                        className="h-6 w-28 px-1.5 r-tag text-[11px] bg-white dark:bg-ink-950 border border-accent-600 focus:outline-none"
+                      />
+                    </form>
+                  ) : (
+                    <button
+                      key={tag}
+                      onClick={() => store.setActiveTag(store.activeTag === tag ? null : tag)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMenu({ x: e.clientX, y: e.clientY, items: tagMenuItems(tag) });
+                      }}
+                      className={`r-tag px-2 py-0.5 text-[11px] font-medium border ${
+                        store.activeTag === tag
+                          ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 border-transparent'
+                          : 'bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-ink-400 border-paper-200 dark:border-ink-800'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  )
+                )}
               </div>
             </div>
           )}
@@ -2737,8 +3515,8 @@ export function FolioWorkspace() {
         }`}
       >
         <div className="h-12 px-3.5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
-          <h2 className="text-sm font-semibold tracking-tight truncate capitalize">
-            {store.view.startsWith('folder:') ? store.view.slice(7) : store.view === 'all' ? 'All Notes' : store.view}
+          <h2 className="text-sm font-semibold tracking-tight truncate">
+            {getViewDisplayTitle(store.view)}
           </h2>
           <div className="flex items-center gap-1">
             <button
@@ -2780,7 +3558,80 @@ export function FolioWorkspace() {
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {filteredNotes.length === 0 ? (
+          {store.view === 'trash' ? (
+            store.trashNotes.length === 0 ? (
+              <div className="p-4 text-center text-xs text-ink-400 space-y-1.5">
+                <Trash2 className="w-6 h-6 mx-auto stroke-1" />
+                <p>Trash is empty.</p>
+                <p className="text-[11px]">Deleted notes stay here for 30 days and can be restored.</p>
+              </div>
+            ) : (
+              store.trashNotes.map((item) => (
+                <div
+                  key={item.id}
+                  data-testid="trash-row"
+                  className="p-2.5 r-control border border-transparent hover:bg-paper-100/80 dark:hover:bg-ink-900/60"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold line-clamp-1">
+                        {item.displayTitle}
+                        {item.isEmpty && (
+                          <span className="ml-1.5 px-1 py-0.5 r-tag text-[9px] font-medium bg-paper-100 dark:bg-ink-800 text-ink-500">
+                            Empty note
+                          </span>
+                        )}
+                      </div>
+                      {item.preview && (
+                        <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400 line-clamp-2">
+                          {item.preview}
+                        </p>
+                      )}
+                      <div className="mt-1.5 text-[10px] text-ink-400">
+                        Deleted {formatRelativeTime(item.deletedAt)}
+                        {item.wordCount > 0 ? ` · ${item.wordCount} words` : ''}
+                        {item.deletedVia === 'agent' ? ' · by AI assistant' : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await store.restoreTrashNote(item.id);
+                        if (res.ok) showToast(`Restored "${item.displayTitle}"`);
+                        else showToast(res.error || 'Could not restore the note.');
+                      }}
+                      className="h-6 px-2 r-control text-[10px] font-medium bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 hover:opacity-90 inline-flex items-center gap-1"
+                    >
+                      <ArchiveRestore className="w-3 h-3" />
+                      Restore
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          title: 'Delete forever?',
+                          description: `Permanently delete "${item.displayTitle}"? This cannot be undone.`,
+                          confirmLabel: 'Delete forever',
+                          danger: true,
+                          onConfirm: async () => {
+                            setConfirmState(null);
+                            const ok = await store.deleteTrashNote(item.id);
+                            showToast(ok ? 'Deleted permanently' : 'Could not delete the note.');
+                          },
+                        })
+                      }
+                      className="h-6 px-2 r-control text-[10px] font-medium border border-paper-300 dark:border-ink-700 text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Delete forever
+                    </button>
+                  </div>
+                </div>
+              ))
+            )
+          ) : filteredNotes.length === 0 ? (
             <div className="p-4 text-center text-xs text-ink-400 space-y-2">
               <p>No notes in this view yet.</p>
               <button
@@ -2795,76 +3646,24 @@ export function FolioWorkspace() {
               const selected = note.id === store.activeNoteId && !['tasks', 'graph', 'calendar', 'database'].includes(store.view);
               const openCount = extractTasks(note.content).filter((t) => !t.done).length;
               return (
-                <button
+                <div
                   key={note.id}
-                  onClick={() => {
-                    if (['tasks', 'graph', 'calendar', 'database'].includes(store.view)) store.setView('all');
-                    store.setActiveNoteId(note.id);
-                    setMobileListOpen(false);
-                  }}
+                  draggable
+                  onDragStart={(e) => handleNoteDragStart(e, note)}
+                  onDragEnd={handleNoteDragEnd}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    setContextMenu({
-                      x: e.clientX,
-                      y: e.clientY,
-                      items: [
-                        {
-                          id: 'open-note',
-                          label: 'Open Note',
-                          icon: <FileText className="w-3.5 h-3.5" />,
-                          onClick: () => {
-                            if (['tasks', 'graph', 'calendar', 'database'].includes(store.view)) store.setView('all');
-                            store.setActiveNoteId(note.id);
-                          },
-                        },
-                        {
-                          id: 'pin-note',
-                          label: note.pinned ? 'Unpin Note' : 'Pin Note',
-                          icon: <Pin className="w-3.5 h-3.5" />,
-                          onClick: () => {
-                            store.updateNote(note.id, { pinned: !note.pinned }, true);
-                            showToast(note.pinned ? 'Unpinned note' : 'Pinned note');
-                          },
-                        },
-                        {
-                          id: 'dup-note',
-                          label: 'Duplicate Note',
-                          icon: <Copy className="w-3.5 h-3.5" />,
-                          onClick: async () => {
-                            const copy = await store.createNote({
-                              title: `${note.title || 'Untitled'} (Copy)`,
-                              folder: note.folder,
-                              type: note.type,
-                              content: note.content,
-                              tags: [...note.tags],
-                              properties: { ...note.properties },
-                            });
-                            if (copy) showToast('Duplicated note');
-                          },
-                        },
-                        {
-                          id: 'export-note',
-                          label: 'Export Markdown',
-                          icon: <FileDown className="w-3.5 h-3.5" />,
-                          shortcut: '.md',
-                          onClick: () => exportNoteMd(note),
-                        },
-                        {
-                          id: 'archive-note',
-                          label: note.archived ? 'Unarchive Note' : 'Archive Note',
-                          icon: note.archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />,
-                          onClick: () => toggleArchiveWithUndo(note),
-                        },
-                        {
-                          id: 'del-note',
-                          label: 'Delete Note',
-                          icon: <Trash2 className="w-3.5 h-3.5" />,
-                          danger: true,
-                          dividerBefore: true,
-                          onClick: () => requestDeleteNote(note),
-                        },
-                      ],
-                    });
+                    openNoteMenuAt(e.clientX, e.clientY, note);
+                  }}
+                  className={`group relative ${draggingNoteId === note.id ? 'opacity-50' : ''}`}
+                >
+                <button
+                  type="button"
+                  draggable
+                  onClick={() => {
+                    // Swallow the click some browsers fire right after a drag.
+                    if (Date.now() < suppressClickUntilRef.current) return;
+                    openNoteFromList(note);
                   }}
                   className={`w-full text-left p-2.5 r-control border transition-colors ${
                     selected
@@ -2872,12 +3671,12 @@ export function FolioWorkspace() {
                       : 'border-transparent hover:bg-paper-100/80 dark:hover:bg-ink-900/60'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2 max-lg:pr-6">
                     <div className="text-xs font-semibold line-clamp-1">{note.title || 'Untitled note'}</div>
                     {note.pinned && <Pin className="w-3 h-3 text-ink-500 shrink-0" />}
                   </div>
                   <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400 line-clamp-2">
-                    {note.content.replace(/^#{1,3}\s+/gm, '').replace(/[`*>[\]]/g, '').trim() || 'Empty note...'}
+                    {noteCardPreview({ title: note.title, content: note.content, transcriptCount: note.transcript?.length ?? 0, hasAudio: note.hasAudio })}
                   </p>
                   <div className="mt-2 flex items-center justify-between text-[10px] text-ink-400">
                     <span className="tabular-nums">{formatRelativeTime(note.updatedAt)} · {note.type}</span>
@@ -2888,6 +3687,20 @@ export function FolioWorkspace() {
                     )}
                   </div>
                 </button>
+                <button
+                  type="button"
+                  data-no-drag
+                  aria-label={`Actions for ${note.title || 'Untitled note'}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openNoteMenuAt(r.right - 8, r.bottom + 4, note);
+                  }}
+                  className="absolute right-1 top-1 p-1 r-tag text-ink-500 dark:text-ink-400 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-lg:opacity-100"
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                </button>
+                </div>
               );
             })
           )}
@@ -2958,38 +3771,36 @@ export function FolioWorkspace() {
             </button>
             {activeNote && !['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
               <div className="min-w-0 max-w-[190px] overflow-hidden">
-                <CustomSelect
-                  value={activeNote.folder}
-                  onChange={(v) => store.updateNote(activeNote.id, { folder: v }, true)}
-                  variant="ghost"
-                  fullWidth
-                  leadingIcon={<Folder className="w-3.5 h-3.5" />}
-                  menuWidthClass="min-w-[192px]"
-                  ariaLabel="Move note to notebook"
-                  options={[
-                    {
-                      value: 'Unfiled',
-                      label: 'Unfiled',
-                      icon: <Folder className="w-3.5 h-3.5" />,
-                      badge: String(activeNotes.filter((n) => n.folder === 'Unfiled').length),
-                    },
-                    ...store.notebooks.map((nb) => ({
-                      value: nb.name,
-                      label: nb.name,
-                      icon: <Folder className="w-3.5 h-3.5" />,
-                      badge: String(activeNotes.filter((n) => n.folder === nb.name).length),
-                    })),
-                  ]}
-                  footerAction={{
-                    label: 'New Notebook',
-                    icon: <FolderPlus className="w-3.5 h-3.5" />,
-                    onClick: () => {
-                      leaveFocusModeForPanel();
-                      setSidebarOpen(true);
-                      setAddingNotebook(true);
-                    },
-                  }}
-                />
+                  <CustomSelect
+                    value={activeNote.folder}
+                    onChange={(v) => moveNoteToFolder(activeNote.id, v)}
+                    variant="ghost"
+                    fullWidth
+                    leadingIcon={<Folder className="w-3.5 h-3.5" />}
+                    menuWidthClass="min-w-[192px]"
+                    ariaLabel="Move note to notebook"
+                    options={[
+                      {
+                        value: 'Unfiled',
+                        label: 'Unfiled',
+                        icon: <Folder className="w-3.5 h-3.5" />,
+                        badge: String(activeNotes.filter(isNoteUnfiled).length),
+                      },
+                      ...store.notebooks.map((nb) => ({
+                        value: nb.name,
+                        label: nb.name,
+                        icon: <Folder className="w-3.5 h-3.5" />,
+                        badge: String(countNotesInNotebook(activeNotes, nb)),
+                      })),
+                    ]}
+                    footerAction={{
+                      label: 'New Notebook',
+                      icon: <FolderPlus className="w-3.5 h-3.5" />,
+                      onClick: () => {
+                        openNewNotebookForm(activeNote.id);
+                      },
+                    }}
+                  />
               </div>
             )}
           </div>
@@ -2997,21 +3808,6 @@ export function FolioWorkspace() {
           <div className="flex items-center gap-1.5 shrink-0">
             {activeNote && !['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
               <>
-                <div className="hidden sm:flex items-center p-0.5 r-control bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shrink-0" role="group" aria-label="Editor mode">
-                  {(['write', 'split', 'read'] as const).map((m) => (
-                    <button
-                      key={m}
-                      onClick={() => store.setEditorMode(m)}
-                      aria-pressed={store.editorMode === m}
-                      className={`px-2.5 py-1 r-tag text-[11px] font-medium capitalize ${
-                        store.editorMode === m ? 'bg-white dark:bg-ink-800 shadow-sm text-ink-950 dark:text-paper-50' : 'text-ink-500'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-
                 <Tooltip
                   label={
                     transcription.isRecording
@@ -3154,10 +3950,22 @@ export function FolioWorkspace() {
                       },
                     },
                     {
+                      id: 'move',
+                      label: 'Move to',
+                      icon: <FolderInput className="w-3.5 h-3.5" />,
+                      submenu: moveToSubmenu(activeNote),
+                    },
+                    {
                       id: 'share-link',
                       label: activeNote.shareToken ? 'Copy Public Share Link' : 'Create Public Share Link',
                       icon: <Share2 className="w-3.5 h-3.5" />,
                       onClick: () => void handleShareNote(false),
+                    },
+                    {
+                      id: 'share-email',
+                      label: 'Email Share Link…',
+                      icon: <Mail className="w-3.5 h-3.5" />,
+                      onClick: () => setEmailShareNoteId(activeNote.id),
                     },
                     ...(activeNote.shareToken
                       ? [
@@ -3194,7 +4002,7 @@ export function FolioWorkspace() {
                     },
                     {
                       id: 'delete',
-                      label: 'Delete Note',
+                      label: 'Move to Trash',
                       icon: <Trash2 className="w-3.5 h-3.5" />,
                       danger: true,
                       dividerBefore: true,
@@ -3413,6 +4221,10 @@ export function FolioWorkspace() {
             onUpdateEvent={store.updateCalendarEvent}
             onImportIcs={store.importIcsCalendar}
             onDeleteEvent={store.deleteCalendarEvent}
+            linkedNoteMenu={(noteId) => {
+              const note = store.notes.find((n) => n.id === noteId);
+              return note ? moveToSubmenu(note) : null;
+            }}
             onToast={showToast}
           />
         ) : store.view === 'database' ? (
@@ -3425,6 +4237,7 @@ export function FolioWorkspace() {
             }}
             onUpdateNote={store.updateNote}
             onCreateNote={store.createNote}
+            onNoteMenu={openNoteMenuAt}
           />
         ) : store.view === 'whiteboard' ? (
           <WhiteboardView
@@ -3440,6 +4253,7 @@ export function FolioWorkspace() {
           <StudyView
             notes={store.notes}
             activeNoteId={store.activeNoteId}
+            model={activeChatModelId || undefined}
             onToast={showToast}
           />
         ) : store.view === 'graph' ? (
@@ -3540,17 +4354,123 @@ export function FolioWorkspace() {
               )}
             </div>
           </div>
+        ) : store.view === 'trash' ? (
+          <div className="flex-1 flex flex-col min-h-0 overflow-y-auto px-6 py-8" data-testid="trash-view">
+            <div className="max-w-2xl mx-auto w-full space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h1 className="text-lg font-semibold tracking-tight">Trash</h1>
+                  <p className="text-xs text-ink-500 mt-1">
+                    Deleted notes are kept here for 30 days with their content, transcript, snapshots, attachments and audio. Restore any note to bring it back exactly as it was.
+                  </p>
+                </div>
+                {store.trashNotes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'Empty Trash?',
+                        description: `Permanently delete all ${store.trashNotes.length} trashed note${store.trashNotes.length === 1 ? '' : 's'}? This cannot be undone.`,
+                        confirmLabel: 'Empty Trash',
+                        danger: true,
+                        onConfirm: async () => {
+                          setConfirmState(null);
+                          const ok = await store.emptyTrash();
+                          showToast(ok ? 'Trash emptied' : 'Could not empty Trash.');
+                        },
+                      })
+                    }
+                    className="h-7 px-2.5 r-control text-[11px] font-medium border border-red-300 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Empty Trash
+                  </button>
+                )}
+              </div>
+              {store.trashNotes.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-16 text-center text-xs text-ink-400 space-y-2">
+                  <Trash2 className="w-10 h-10 stroke-1" />
+                  <p className="text-sm font-medium text-ink-600 dark:text-paper-200">Trash is empty</p>
+                  <p>Deleted notes will appear here for 30 days.</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {store.trashNotes.map((item) => (
+                    <div
+                      key={item.id}
+                      className="r-panel border border-paper-200 dark:border-ink-800 bg-paper-50/60 dark:bg-ink-900/40 p-3 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold flex items-center gap-2 flex-wrap">
+                          <span className="truncate">{item.displayTitle}</span>
+                          {item.isEmpty ? (
+                            <span className="px-1.5 py-0.5 r-tag text-[9px] bg-paper-100 dark:bg-ink-800 text-ink-500">Empty note</span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 r-tag text-[9px] bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200">
+                              {item.wordCount} word{item.wordCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+                        {item.preview && (
+                          <p className="mt-1 text-xs text-ink-500 dark:text-paper-300 line-clamp-2">{item.preview}</p>
+                        )}
+                        <div className="mt-1.5 text-[10px] text-ink-400">
+                          Deleted {formatRelativeTime(item.deletedAt)} · {item.noteType}
+                          {item.notebookName ? ` · ${item.notebookName}` : ''}
+                          {item.deletedVia === 'agent' ? ' · by AI assistant' : ''}
+                          {' · '}auto-deletes {new Date(item.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await store.restoreTrashNote(item.id);
+                            if (res.ok) showToast(`Restored "${item.displayTitle}"`);
+                            else showToast(res.error || 'Could not restore the note.');
+                          }}
+                          className="h-7 px-2.5 r-control text-[11px] font-medium bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 hover:opacity-90 inline-flex items-center gap-1"
+                        >
+                          <ArchiveRestore className="w-3 h-3" />
+                          Restore
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmState({
+                              title: 'Delete forever?',
+                              description: `Permanently delete "${item.displayTitle}"? This cannot be undone.`,
+                              confirmLabel: 'Delete forever',
+                              danger: true,
+                              onConfirm: async () => {
+                                setConfirmState(null);
+                                const ok = await store.deleteTrashNote(item.id);
+                                showToast(ok ? 'Deleted permanently' : 'Could not delete the note.');
+                              },
+                            })
+                          }
+                          className="h-7 px-2.5 r-control text-[11px] font-medium border border-paper-300 dark:border-ink-700 text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Delete forever
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         ) : activeNote ? (
           <div className="flex-1 flex flex-col min-h-0 relative">
             <div className="px-6 pt-5 pb-3 max-w-4xl w-full mx-auto shrink-0">
               <input
                 type="text"
                 value={activeNote.title}
-                readOnly={store.editorMode === 'read'}
                 onChange={(e) => handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { title: e.target.value })}
                 placeholder="Untitled note"
                 aria-label="Note title"
-                className="w-full text-2xl font-semibold tracking-tight bg-transparent focus:outline-none read-only:cursor-default"
+                className="w-full text-2xl font-semibold tracking-tight bg-transparent focus:outline-none"
               />
               <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-500">
                 <span>Updated {formatRelativeTime(activeNote.updatedAt)}</span>
@@ -3642,312 +4562,30 @@ export function FolioWorkspace() {
               </div>
             )}
 
-            <div className="flex-1 min-h-0 flex px-6 pb-5 max-w-4xl w-full mx-auto gap-6 overflow-hidden relative">
-              {store.editorMode !== 'read' && (
-                <textarea
-                  ref={editorRef}
-                  value={activeNote.content}
-                  onPaste={(e) => {
-                    const items = Array.from(e.clipboardData?.items || []);
-                    const fileItem = items.find((it) => it.kind === 'file');
-                    if (fileItem) {
-                      const file = fileItem.getAsFile();
-                      if (file) {
-                        e.preventDefault();
-                        void uploadAttachmentFile(file);
-                      }
-                    }
-                  }}
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-                  }}
-                  onDrop={(e) => {
-                    const file = e.dataTransfer.files?.[0];
-                    if (file) {
-                      e.preventDefault();
-                      void uploadAttachmentFile(file);
-                    }
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { content: val });
-                    const pos = e.target.selectionStart;
-                    const charBefore = val[pos - 1];
-                    const prevChar = val[pos - 2];
-                    if (charBefore === '/' && (!prevChar || prevChar === '\n')) {
-                      setSlashOpen(true);
-                      setSlashIndex(0);
-                    } else if (slashOpen) {
-                      setSlashOpen(false);
-                    }
-
-                    const textBefore = val.slice(0, pos);
-                    const wikiMatch = textBefore.match(/\[\[([^\[\]\n]*)$/);
-                    if (wikiMatch) {
-                      setWikiQuery(wikiMatch[1]);
-                      setWikiIndex(0);
-                    } else if (wikiQuery !== null) {
-                      setWikiQuery(null);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (wikiQuery !== null && wikiSuggestions.length > 0) {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setWikiIndex((i) => (i + 1) % wikiSuggestions.length);
-                        return;
-                      }
-                      if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setWikiIndex((i) => (i - 1 + wikiSuggestions.length) % wikiSuggestions.length);
-                        return;
-                      }
-                      if (e.key === 'Enter' || e.key === 'Tab') {
-                        e.preventDefault();
-                        applyWikiInsert(wikiSuggestions[wikiIndex]?.title || wikiSuggestions[0].title);
-                        return;
-                      }
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setWikiQuery(null);
-                        return;
-                      }
-                    }
-                    if (slashOpen) {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setSlashIndex((i) => (i + 1) % SLASH_COMMANDS.length);
-                        return;
-                      }
-                      if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setSlashIndex((i) => (i - 1 + SLASH_COMMANDS.length) % SLASH_COMMANDS.length);
-                        return;
-                      }
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        applySlashInsert(SLASH_COMMANDS[slashIndex]?.insert || SLASH_COMMANDS[0].insert);
-                        return;
-                      }
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setSlashOpen(false);
-                        return;
-                      }
-                    }
-                    const mod = e.metaKey || e.ctrlKey;
-                    const key = e.key.toLowerCase();
-                    if (mod && key === 'z' && !e.shiftKey) {
-                      if (canUndo) {
-                        e.preventDefault();
-                        handleUndo();
-                      }
-                    } else if ((mod && key === 'z' && e.shiftKey) || (mod && key === 'y')) {
-                      if (canRedo) {
-                        e.preventDefault();
-                        handleRedo();
-                      }
-                    } else if (mod && key === 'b') {
-                      e.preventDefault();
-                      applyFormat('bold');
-                    } else if (mod && key === 'i') {
-                      e.preventDefault();
-                      applyFormat('italic');
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    const el = editorRef.current;
-                    const selStart = el ? el.selectionStart : 0;
-                    const selEnd = el ? el.selectionEnd : 0;
-                    const hasSelection = Boolean(el && selEnd > selStart);
-                    const selText = hasSelection && el ? activeNote.content.slice(selStart, selEnd) : '';
-                    // Restore the exact selection/caret before running an action
-                    // so it works even if focus/selection changed while open.
-                    const withEditorSelection = (fn: () => void) => () => {
-                      const editor = editorRef.current;
-                      if (editor) {
-                        editor.focus();
-                        editor.setSelectionRange(selStart, selEnd);
-                      }
-                      fn();
-                    };
-                    setContextMenu({
-                      x: e.clientX,
-                      y: e.clientY,
-                      keepFocus: true,
-                      items: [
-                        {
-                          id: 'ed-undo',
-                          label: 'Undo',
-                          icon: <Undo2 className="w-3.5 h-3.5" />,
-                          shortcut: 'Ctrl+Z',
-                          disabled: !canUndo,
-                          onClick: handleUndo,
-                        },
-                        {
-                          id: 'ed-redo',
-                          label: 'Redo',
-                          icon: <Redo2 className="w-3.5 h-3.5" />,
-                          shortcut: 'Ctrl+Y',
-                          disabled: !canRedo,
-                          onClick: handleRedo,
-                        },
-                        {
-                          id: 'ed-copy',
-                          label: hasSelection ? 'Copy Selection' : 'Copy Note',
-                          icon: <Copy className="w-3.5 h-3.5" />,
-                          shortcut: 'Ctrl+C',
-                          dividerBefore: true,
-                          onClick: () => {
-                            void navigator.clipboard?.writeText(hasSelection ? selText : activeNote.content);
-                            showToast(hasSelection ? 'Copied selection' : 'Copied note');
-                          },
-                        },
-                        {
-                          id: 'ed-bold',
-                          label: 'Bold',
-                          icon: <Bold className="w-3.5 h-3.5" />,
-                          shortcut: 'Ctrl+B',
-                          dividerBefore: true,
-                          onClick: withEditorSelection(() => applyFormat('bold')),
-                        },
-                        {
-                          id: 'ed-italic',
-                          label: 'Italic',
-                          icon: <Italic className="w-3.5 h-3.5" />,
-                          shortcut: 'Ctrl+I',
-                          onClick: withEditorSelection(() => applyFormat('italic')),
-                        },
-                        {
-                          id: 'ed-h2',
-                          label: 'Heading 2',
-                          icon: <Heading2 className="w-3.5 h-3.5" />,
-                          onClick: withEditorSelection(() => applyFormat('h2')),
-                        },
-                        {
-                          id: 'ed-todo',
-                          label: 'Insert Checklist',
-                          icon: <ListTodo className="w-3.5 h-3.5" />,
-                          onClick: withEditorSelection(() => applyFormat('todo')),
-                        },
-                        {
-                          id: 'ed-link',
-                          label: 'Wrap as [[Wiki-Link]]',
-                          icon: <Link2 className="w-3.5 h-3.5" />,
-                          onClick: withEditorSelection(() => applyFormat('wikilink')),
-                        },
-                        {
-                          id: 'ed-tighten',
-                          label: hasSelection ? 'AI Tighten Selection' : 'AI Tighten Note',
-                          icon: <Sparkles className="w-3.5 h-3.5" />,
-                          dividerBefore: true,
-                          onClick: withEditorSelection(() => void handleQuickAiAction('tighten')),
-                        },
-                        {
-                          id: 'ed-summarize',
-                          label: 'AI Summarize',
-                          icon: <Wand2 className="w-3.5 h-3.5" />,
-                          onClick: withEditorSelection(() => void handleQuickAiAction('summarize')),
-                        },
-                      ],
-                    });
-                  }}
-                  placeholder="Write in Markdown... Type / for commands, [[Note Title]] for wiki-links, or - [ ] Task @Owner due:YYYY-MM-DD."
-                  className="flex-1 w-full resize-none bg-transparent text-sm leading-7 focus:outline-none"
-                />
-              )}
-
-              {slashOpen && (
-                <div className="absolute left-6 top-2 z-20 w-56 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in">
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">
-                    Insert Block
-                  </div>
-                  {SLASH_COMMANDS.map((cmd, idx) => (
-                    <button
-                      key={cmd.label}
-                      type="button"
-                      onMouseEnter={() => setSlashIndex(idx)}
-                      onClick={() => applySlashInsert(cmd.insert)}
-                      className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between ${
-                        idx === slashIndex
-                          ? 'bg-paper-100 dark:bg-ink-800'
-                          : 'hover:bg-paper-100 dark:hover:bg-ink-800'
-                      }`}
-                    >
-                      <span className="font-medium">{cmd.label}</span>
-                      <span className="text-[10px] text-ink-400">{cmd.hint}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {wikiQuery !== null && (
-                <div className="absolute left-6 top-2 z-20 w-64 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 shadow-xl py-1 text-xs animate-menu-in">
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">
-                    Link Note [[...]]
-                  </div>
-                  {wikiSuggestions.length === 0 ? (
-                    <div className="px-2.5 py-2 text-[11px] text-ink-400">No matching notes</div>
-                  ) : (
-                    wikiSuggestions.map((n, idx) => (
-                      <button
-                        key={n.id}
-                        type="button"
-                        onMouseEnter={() => setWikiIndex(idx)}
-                        onClick={() => applyWikiInsert(n.title)}
-                        className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 ${
-                          idx === wikiIndex
-                            ? 'bg-paper-100 dark:bg-ink-800'
-                            : 'hover:bg-paper-100 dark:hover:bg-ink-800'
-                        }`}
-                      >
-                        <span className="font-medium truncate">{n.title}</span>
-                        <span className="text-[10px] text-ink-400 shrink-0">{n.folder}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {store.editorMode !== 'write' && (
-                <div className={`flex-1 overflow-y-auto text-sm leading-7 space-y-2 ${store.editorMode === 'split' ? 'border-l border-paper-200 dark:border-ink-800 pl-6' : ''}`}>
-                  {activeNote.content.trim() ? (
-                    <div className="markdown-body">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          img: ({ src, alt }) => (
-                            <figure className="my-2">
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                src={typeof src === 'string' ? src : ''}
-                                alt={alt || 'Attachment'}
-                                className="max-w-full max-h-96 rounded-md border border-paper-200 dark:border-ink-800"
-                              />
-                              {alt && <figcaption className="text-[11px] text-ink-400 mt-1">{alt}</figcaption>}
-                            </figure>
-                          ),
-                          a: ({ href, children }) => (
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-accent-600 dark:text-emerald-400 underline underline-offset-2"
-                            >
-                              {children}
-                            </a>
-                          ),
-                        }}
-                      >
-                        {activeNote.content}
-                      </ReactMarkdown>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-ink-400">Nothing to preview yet.</p>
-                  )}
-                </div>
-              )}
+            <div className="flex-1 min-h-0 px-6 pb-5 max-w-4xl w-full mx-auto overflow-hidden flex flex-col">
+              <NoteEditor
+                key={activeNote.id}
+                ref={editorRef}
+                content={activeNote.content}
+                notes={activeNoteOptions}
+                onChange={(md) => {
+                  const latest =
+                    useWorkspaceStore.getState().notes.find((n) => n.id === activeNote.id) ??
+                    activeNote;
+                  handleTypingEdit(activeNote.id, latest.title, latest.content, { content: md });
+                }}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onBeforeEdit={() => {
+                  const latest = useWorkspaceStore
+                    .getState()
+                    .notes.find((n) => n.id === activeNote.id);
+                  if (latest) pushUndoCheckpoint(latest.id, latest.title, latest.content);
+                }}
+                onUploadFile={(file) => void uploadAttachmentFile(file)}
+                onContextMenu={openEditorMenu}
+                onOpenWikiLink={openWikiLink}
+              />
             </div>
 
             <div
@@ -4338,6 +4976,33 @@ export function FolioWorkspace() {
                 </form>
             </div>
           </div>
+        ) : store.notes.length > 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+            <Folder className="w-10 h-10 text-ink-400 stroke-1" />
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold">
+                No notes in {getViewDisplayTitle(store.view)} yet
+              </h2>
+              <p className="text-xs text-ink-500 max-w-sm">
+                Notes here stay in their own notebook. Create a note in {getViewDisplayTitle(store.view)} to start writing.
+              </p>
+            </div>
+            <button
+              onClick={() =>
+                void store.createNote({
+                  folder: store.view.startsWith('folder:')
+                    ? store.view.slice(7)
+                    : store.view === 'unfiled'
+                    ? 'Unfiled'
+                    : undefined,
+                })
+              }
+              className="h-8 px-3.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Note</span>
+            </button>
+          </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
             <div className="flex items-center justify-center">
@@ -4439,10 +5104,48 @@ export function FolioWorkspace() {
             : 'xl:translate-x-0 xl:w-0 xl:opacity-0 xl:border-l-0 xl:pointer-events-none'
         }`}
       >
-        <div className="h-12 px-3.5 flex items-center justify-between border-b border-paper-200 dark:border-ink-800 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Wand2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" />
-            <span className="text-sm font-semibold truncate">AI Assistant</span>
+        <div className="h-12 px-3.5 flex items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <Wand2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            <CustomSelect
+              value={activeAiThreadValue}
+              options={aiThreadOptions}
+              onChange={(value) => {
+                if (value.startsWith('id:')) {
+                  void store.pinAiThread(value.slice(3));
+                  return;
+                }
+                if (value === 'workspace') {
+                  void store.pinAiThreadByKey({ kind: 'workspace', notebookId: null });
+                } else if (value === 'unfiled') {
+                  void store.pinAiThreadByKey({ kind: 'unfiled', notebookId: null });
+                } else if (value.startsWith('nb:')) {
+                  void store.pinAiThreadByKey({ kind: 'notebook', notebookId: value.slice(3) });
+                }
+              }}
+              variant="ghost"
+              align="left"
+              size="sm"
+              menuWidthClass="min-w-[220px]"
+              searchable={aiThreadOptions.length > 8}
+              searchPlaceholder="Filter chats..."
+              ariaLabel="Chat thread"
+              fullWidth
+            />
+            {backgroundAiThreads.length > 0 && (
+              <Tooltip
+                label={`Still answering in ${backgroundAiThreads
+                  .map((t) => aiThreadLabel(t, store.notebooks))
+                  .join(', ')}`}
+                side="bottom"
+              >
+                <span
+                  role="status"
+                  aria-label="Assistant is still answering in another chat"
+                  className="w-2 h-2 rounded-full bg-accent-600 dark:bg-emerald-400 animate-pulse shrink-0"
+                />
+              </Tooltip>
+            )}
           </div>
           <Tooltip label="Close assistant" side="bottom" align="right">
             <button
@@ -4476,228 +5179,66 @@ export function FolioWorkspace() {
 
         {aiTab === 'ask' && (
           <div className="flex-1 flex flex-col min-h-0">
-            {(store.aiMessages.length > 0 || store.aiCompactedCount > 0) && (
-              <div className="px-3.5 py-1.5 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between text-[10px]">
-                <div className="flex items-center gap-1.5">
-                  {store.aiCompactedCount > 0 ? (
-                    <Tooltip
-                      label={`${store.aiCompactedCount} earlier messages summarized into session memory to preserve context.`}
-                      side="bottom"
-                    >
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 r-tag bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border border-accent-600/20 font-medium">
-                        <Sparkles className="w-2.5 h-2.5" />
-                        <span>Compacted ({store.aiCompactedCount})</span>
-                      </span>
-                    </Tooltip>
-                  ) : (
-                    <span className="text-ink-400">Chat history saved</span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  disabled={aiLoading}
-                  onClick={async () => {
-                    setChatAttachments([]);
-                    await store.clearAiMessages();
-                    showToast('Chat history cleared');
-                  }}
-                  className="inline-flex items-center gap-1 text-ink-500 hover:text-ink-900 dark:hover:text-paper-100 disabled:opacity-40"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Clear chat</span>
-                </button>
-              </div>
-            )}
-
-            <div className="relative flex-1 min-h-0">
-              <div
-                ref={chatScrollRef}
-                onScroll={handleChatScroll}
-                className="h-full overflow-y-auto px-3 pt-3.5 pb-10 space-y-2.5 text-xs"
-              >
-                {store.aiMessages.length === 0 ? (
-                <div className="r-panel bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800 p-3.5 text-ink-500 space-y-2">
-                  <p>Ask anything about your notes—summarize meetings, pull out decisions, or search across your workspace.</p>
-                  <p className="text-[11px] text-ink-400 truncate">
-                    {store.aiConfig.endpointUrl
-                      ? `Model: ${
-                          activeChatModelName
-                            ? `${activeChatModelName}${
-                                activeChatModelId ? ` (${activeChatModelId})` : ''
-                              }`
-                            : activeChatModelId || 'Configured by admin'
-                        }`
-                      : 'AI has not been configured by the admin yet.'}
-                  </p>
-                </div>
-              ) : (
-                store.aiMessages.map((msg, idx) => (
-                  <div key={idx} className={msg.role === 'user' ? 'flex justify-end pl-6' : 'pr-3'}>
-                    <div
-                      className={`px-3.5 py-3 leading-relaxed ${
-                        msg.role === 'user'
-                          ? 'w-fit max-w-full break-words whitespace-pre-wrap rounded-xl bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950'
-                          : msg.error
-                          ? 'whitespace-pre-wrap rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                          : 'rounded-xl bg-white dark:bg-ink-950 border border-paper-200 dark:border-ink-800'
-                      }`}
-                    >
-                      {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 && (
-                        <div className="mb-1.5 flex flex-wrap gap-1">
-                          {msg.attachments.map((att) => (
-                            <Tooltip
-                              key={att.id}
-                              label={`${att.filename} — ${formatBytes(att.sizeBytes)}${
-                                att.note ? ` (${att.note})` : ''
-                              }`}
-                              side="top"
-                            >
-                              <a
-                                href={att.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 r-tag bg-white/10 dark:bg-ink-900/40 border border-white/15 dark:border-ink-700 text-[10px] hover:underline"
-                              >
-                                <FileText className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span className="truncate max-w-[150px]">{att.filename}</span>
-                                <span className="opacity-70 shrink-0">{formatBytes(att.sizeBytes)}</span>
-                              </a>
-                            </Tooltip>
-                          ))}
-                        </div>
-                      )}
-                      {msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0 && (
-                        <AgentToolSteps toolCalls={msg.toolCalls} />
-                      )}
-                      {msg.role === 'assistant' && msg.thinking && (
-                        <ThinkingBlock thinking={msg.thinking} />
-                      )}
-                      {msg.role === 'assistant' && !msg.error ? (
-                        msg.text ? (
-                          <div className="markdown-body text-xs leading-relaxed">
-                            <ReactMarkdown
-                              remarkPlugins={[remarkGfm, remarkCitations]}
-                              components={{
-                                a: ({ href, children }) => {
-                                  if (href && href.startsWith('citation:')) {
-                                    const num = Number(href.slice('citation:'.length));
-                                    const citation = msg.citations?.find((c) => c.num === num);
-                                    if (citation) {
-                                      return (
-                                        <Tooltip label={citation.title} side="top">
-                                          <button
-                                            type="button"
-                                            onClick={() => setActiveCitation(citation)}
-                                            className="inline-flex items-center align-baseline px-1 mx-0.5 rounded bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 text-[10px] font-mono leading-none hover:bg-accent-100 dark:hover:bg-accent-900"
-                                          >
-                                            [{num}]
-                                          </button>
-                                        </Tooltip>
-                                      );
-                                    }
-                                    return <span>{children}</span>;
-                                  }
-                                  return (
-                                    <a href={href} target="_blank" rel="noopener noreferrer">
-                                      {children}
-                                    </a>
-                                  );
-                                },
-                              }}
-                            >
-                              {msg.text}
-                            </ReactMarkdown>
-                          </div>
-                        ) : msg.streaming ? (
-                          <div className="flex items-center gap-1.5 text-ink-400" role="status" aria-live="polite">
-                            <span className="inline-flex gap-1" aria-hidden="true">
-                              <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
-                              <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:150ms]" />
-                              <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse [animation-delay:300ms]" />
-                            </span>
-                            <span>
-                              {msg.toolCalls && msg.toolCalls.length > 0 ? 'Working…' : 'Thinking…'}
-                            </span>
-                          </div>
-                        ) : null
-                      ) : (
-                        msg.text
-                      )}
-                      {msg.streaming && msg.text && (
-                        <span className="inline-block w-1.5 h-3 ml-0.5 align-middle bg-current opacity-50 animate-pulse" aria-hidden="true" />
-                      )}
-                      {msg.citations && msg.citations.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {msg.citations.map((c) => (
-                            <Tooltip key={c.num} label={c.title} side="top">
-                              <button
-                                onClick={() => setActiveCitation(c)}
-                                className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 max-w-[180px] truncate"
-                              >
-                                [{c.num}] {c.title}
-                              </button>
-                            </Tooltip>
-                          ))}
-                        </div>
-                      )}
-                      {msg.insertable && activeNote && (
-                        <button
-                          onClick={async () => {
-                            await store.saveSnapshot(activeNote.id, 'Before inserting AI answer');
-                            store.updateNote(activeNote.id, {
-                              content: `${activeNote.content.trimEnd()}${msg.insertable}`,
-                            }, true);
-                            showToast('Inserted into note');
-                          }}
-                          className="mt-2 block text-[11px] text-accent-600 dark:text-emerald-400 hover:underline font-medium"
-                        >
-                          Insert into note
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-              </div>
-              <div
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-paper-50 via-paper-50/80 to-transparent dark:from-ink-900 dark:via-ink-900/80"
-                aria-hidden="true"
-              />
-              {showChatScrollDown && (
-                <div className="absolute left-1/2 -translate-x-1/2 bottom-2.5 z-10">
-                  <Tooltip label="Scroll to latest messages" side="top">
-                    <button
-                      type="button"
-                      onClick={scrollChatToBottom}
-                      aria-label="Scroll to latest messages"
-                      className="h-8 w-8 rounded-full bg-white dark:bg-ink-800 border border-paper-200 dark:border-ink-700 text-ink-600 dark:text-paper-200 shadow-lg hover:bg-paper-100 dark:hover:bg-ink-700 flex items-center justify-center transition-colors"
-                    >
-                      <ArrowDown className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                  </Tooltip>
-                </div>
-              )}
-            </div>
-
-            {activeCitation && (
-              <div className="mx-3 mb-2 p-2.5 r-panel bg-white dark:bg-ink-950 border border-accent-600/30 text-[11px]">
-                <div className="flex justify-between font-semibold">
-                  <span className="truncate">[{activeCitation.num}] {activeCitation.title}</span>
-                  <button onClick={() => setActiveCitation(null)}><X className="w-3 h-3" /></button>
-                </div>
-                <p className="text-ink-500 mt-1 line-clamp-3">{activeCitation.snippet}</p>
-                <button
-                  onClick={() => {
-                    store.setView('all');
-                    store.setActiveNoteId(activeCitation.noteId);
-                    setActiveCitation(null);
-                  }}
-                  className="mt-1 text-accent-600 dark:text-emerald-400 font-medium hover:underline"
-                >
-                  Open source note
-                </button>
-              </div>
-            )}
+            <ChatThread
+              aiLoading={aiLoading}
+              aiTab={aiTab}
+              thread={activeAiThread}
+              threadLabel={activeAiThread ? aiThreadLabel(activeAiThread, store.notebooks) : ''}
+              onDeleteThread={requestDeleteAiThread}
+              activeNoteId={activeNote?.id ?? null}
+              activeNoteContent={activeNote?.content ?? ''}
+              endpointUrl={store.aiConfig.endpointUrl}
+              modelLabel={
+                activeChatModelId
+                  ? activeChatModelName || modelDisplayLabel(chatModelOptions, activeChatModelId, 'Default model')
+                  : 'Configured by admin'
+              }
+              onDecideApproval={async (threadId, messageIndex, call, decision) => {
+                if (!call.approvalId) {
+                  return { ok: false, message: 'Missing approval id.' };
+                }
+                const result = await store.decideAgentToolApproval(
+                  threadId,
+                  messageIndex,
+                  call.id,
+                  call.approvalId,
+                  decision
+                );
+                if (result.ok) {
+                  let approvalMessage = '';
+                  if (decision === 'approve' && !result.error && result.output) {
+                    try {
+                      const parsed = JSON.parse(result.output) as { message?: unknown };
+                      if (typeof parsed.message === 'string') approvalMessage = parsed.message;
+                    } catch {
+                      // ignore non-JSON tool output
+                    }
+                  }
+                  showToast(
+                    decision === 'approve'
+                      ? result.error
+                        ? 'Action failed.'
+                        : approvalMessage || 'Action approved and executed.'
+                      : 'Action rejected.'
+                  );
+                }
+                return result;
+              }}
+              onInsertIntoNote={async (insertable) => {
+                if (!activeNote) return;
+                await store.saveSnapshot(activeNote.id, 'Before inserting AI answer');
+                store.updateNote(
+                  activeNote.id,
+                  { content: `${activeNote.content.trimEnd()}${insertable}` },
+                  true
+                );
+                showToast('Inserted into note');
+              }}
+              onOpenSourceNote={(noteId) => {
+                store.setView('all');
+                store.setActiveNoteId(noteId);
+              }}
+            />
 
             <ChatComposer
               value={aiInput}
@@ -4716,7 +5257,10 @@ export function FolioWorkspace() {
                 }
               }}
               loading={aiLoading}
-              onStop={() => chatAbortRef.current?.abort()}
+              onStop={() => {
+                const id = store.aiActiveThreadId;
+                if (id) chatAbortRefs.current.get(id)?.abort();
+              }}
               dictation={{
                 recording: dictation.recording,
                 status: dictation.status,
@@ -4730,9 +5274,14 @@ export function FolioWorkspace() {
                 },
               }}
               scope={store.aiScope}
+              scopeOptions={scopeOptionsForThread(activeAiThread?.kind ?? 'workspace', Boolean(activeNote))}
               onScopeChange={(scope) => store.setAiScope(scope)}
               model={activeChatModelId}
-              modelDisplayName={activeChatModelName}
+              modelDisplayName={
+                activeChatModelId
+                  ? activeChatModelName || modelDisplayLabel(chatModelOptions, activeChatModelId, 'Default model')
+                  : ''
+              }
               modelLogo={activeChatModelLogo}
               modelOptions={chatModelOptions}
               onModelSelect={handleChatModelSelect}
@@ -4977,7 +5526,7 @@ export function FolioWorkspace() {
                       <span className="text-[10px] text-ink-400 shrink-0">{n.type}</span>
                     </div>
                     <div className="text-[11px] text-ink-500 mt-0.5 line-clamp-2">
-                      {n.content.replace(/[#*_`>-]/g, '').trim().slice(0, 100) || 'Empty note'}
+                      {noteCardPreview({ title: n.title, content: n.content, transcriptCount: n.transcript?.length ?? 0, hasAudio: n.hasAudio }, 100)}
                     </div>
                   </button>
                 ))
@@ -5338,13 +5887,24 @@ export function FolioWorkspace() {
         onClose={() => setAccountModalOpen(false)}
         onLogin={store.authLogin}
         onRegister={store.authRegister}
+        onForgotPassword={store.authForgotPassword}
         onLogout={store.authLogout}
+        onToast={showToast}
+      />
+
+      <EmailShareModal
+        open={Boolean(emailShareNote)}
+        noteTitle={emailShareNote?.title || 'Untitled Note'}
+        hasShareLink={Boolean(emailShareNote?.shareToken)}
+        onClose={() => setEmailShareNoteId(null)}
+        onSend={handleSendShareEmail}
         onToast={showToast}
       />
 
       <TranscriptCorrectionModal
         open={transcriptCorrectOpen}
         noteId={activeNote?.id || null}
+        model={activeChatModelId || undefined}
         transcript={activeNote?.transcript || []}
         onClose={() => setTranscriptCorrectOpen(false)}
         onApplied={(updatedCount, skippedCount) => {
@@ -5369,6 +5929,16 @@ export function FolioWorkspace() {
         danger={confirmState?.danger}
         onCancel={() => setConfirmState(null)}
         onConfirm={() => confirmState?.onConfirm()}
+      />
+
+      <NewNotebookPrompt
+        open={Boolean(notebookPrompt)}
+        notebookName={notebookPrompt?.notebook.name ?? ''}
+        noteTitle={notebookPrompt?.noteTitle ?? ''}
+        busy={notebookPromptBusy}
+        onMove={moveOpenNoteIntoNewNotebook}
+        onCreateNote={() => void createNoteInNewNotebook()}
+        onSkip={skipNotebookPrompt}
       />
 
       {toast && (

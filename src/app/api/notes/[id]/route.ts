@@ -3,8 +3,13 @@ import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } fr
 import { getCurrentUserId, requireUser } from '@/lib/auth';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { getOwnedNote } from '@/lib/ownership';
+import { moveNoteToTrash } from '@/lib/noteTrash';
 import { assertNoteCapacity } from '@/lib/tierGuards';
-import { resyncWikiLinksForTitle, resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
+import {
+  resyncWikiLinksForTitle,
+  resolveNotebookByName,
+  syncNoteDerivedTables,
+} from '@/lib/workspaceRepo';
 import {
   apiError,
   assertSameOrigin,
@@ -144,6 +149,7 @@ export async function GET(
       hasAudio: Boolean(row.has_audio),
       transcript,
       snapshots,
+      snapshotsLoaded: true,
       createdAt: new Date(row.created_at).getTime(),
       updatedAt: new Date(row.updated_at).getTime(),
       content: row.content_md,
@@ -178,7 +184,7 @@ export async function PATCH(
         params.push(body.title);
       }
       if (body.folder !== undefined) {
-        const notebookId = await resolveNotebookIdByName(client, body.folder, userId);
+        const notebookId = (await resolveNotebookByName(client, body.folder, userId))?.id ?? null;
         sets.push(`notebook_id = $${idx++}`);
         params.push(notebookId);
       }
@@ -222,14 +228,30 @@ export async function PATCH(
       const userParam = `$${idx++}`;
       params.push(noteId, userId);
 
-      const res = await client.query<{ id: string; updated_at: Date }>(
+      const res = await client.query<{
+        id: string;
+        notebook_id: string | null;
+        updated_at: Date;
+      }>(
         `UPDATE notes SET ${sets.join(', ')}
          WHERE id = ${idParam} AND user_id = ${userParam}
-         RETURNING id, updated_at`,
+         RETURNING id, notebook_id, updated_at`,
         params
       );
       if (!res.rows[0]) {
         throw new NotFoundError('Note not found.');
+      }
+
+      let resolvedFolder = 'Unfiled';
+      const nextNotebookId = res.rows[0].notebook_id;
+      if (nextNotebookId) {
+        const nbRes = await client.query<{ name: string }>(
+          `SELECT name FROM notebooks WHERE id = $1 AND user_id = $2 LIMIT 1`,
+          [nextNotebookId, userId]
+        );
+        if (nbRes.rows[0]?.name) {
+          resolvedFolder = nbRes.rows[0].name;
+        }
       }
 
       if (body.content !== undefined || body.title !== undefined || body.isPrivate !== undefined) {
@@ -253,6 +275,8 @@ export async function PATCH(
 
       return {
         id: res.rows[0].id,
+        notebookId: nextNotebookId,
+        folder: resolvedFolder,
         updatedAt: new Date(res.rows[0].updated_at).getTime(),
       };
     });
@@ -277,18 +301,10 @@ export async function DELETE(
     assertSameOrigin(req);
     const noteId = parseUuidParam(context.params.id);
 
-    await withTransaction(async (client) => {
-      await client.query(`DELETE FROM attachments WHERE note_id = $1 AND user_id = $2`, [
-        noteId,
-        userId,
-      ]);
-      const res = await client.query<{ id: string }>(
-        `DELETE FROM notes WHERE id = $1 AND user_id = $2 RETURNING id`,
-        [noteId, userId]
-      );
-      if (!res.rows[0]) {
-        throw new NotFoundError('Note not found.');
-      }
+    // Deleting moves the note into Trash (30-day retention) so a wrong
+    // deletion can always be restored with its transcript, snapshots and files.
+    const trashed = await withTransaction(async (client) => {
+      return moveNoteToTrash(client, userId, noteId, 'user');
     });
 
     publishWorkspaceEvent(userId, {
@@ -296,7 +312,7 @@ export async function DELETE(
       id: noteId,
       clientId: req.headers.get('x-folio-client-id'),
     });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, trashed: true, trash: trashed.summary });
   } catch (err) {
     return apiError(err);
   }

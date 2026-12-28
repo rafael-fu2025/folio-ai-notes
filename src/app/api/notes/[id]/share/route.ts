@@ -1,18 +1,16 @@
-import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import {
-  HttpError,
-  ValidationError,
   apiError,
   assertSameOrigin,
   parseUuidParam,
   requireContentLength,
+  ValidationError,
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getOwnedNote } from '@/lib/ownership';
+import { createOrReuseShareLink } from '@/lib/noteShare';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { shareCreateSchema } from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
@@ -49,53 +47,28 @@ export async function POST(
     assertSameOrigin(req);
     const noteId = parseUuidParam(context.params.id, 'id');
 
-    const tierSpec = WORKSPACE_TIERS[normalizeTier(user.tier)];
-    if (!user.isAdmin && !tierSpec.allowTeamSharing) {
-      throw new HttpError(403, 'Sharing is not available on your plan.');
-    }
-
     const body = await readOptionalShareBody(req);
     await ensureDatabaseReady();
     const pool = getPool();
     const note = await getOwnedNote(pool, user.id, noteId);
 
-    if (note.is_private) {
-      throw new HttpError(400, 'Unlock this privacy-locked note before sharing.');
-    }
-
-    const existingToken = note.share_token;
-    const shouldRotate = Boolean(body.rotate) || !existingToken;
-    const token = shouldRotate
-      ? crypto.randomBytes(12).toString('base64url')
-      : (existingToken as string);
-
-    let expiresAt: Date | null;
-    if (body.expiresInDays === null) {
-      expiresAt = null;
-    } else if (typeof body.expiresInDays === 'number') {
-      expiresAt = new Date(Date.now() + body.expiresInDays * 86_400_000);
-    } else if (!shouldRotate && note.share_expires_at) {
-      const existing = new Date(note.share_expires_at);
-      expiresAt = Number.isNaN(existing.getTime()) ? null : existing;
-    } else {
-      expiresAt = null;
-    }
-
-    await pool.query(
-      `UPDATE notes SET share_token = $1, share_expires_at = $2 WHERE id = $3 AND user_id = $4`,
-      [token, expiresAt ? expiresAt.toISOString() : null, noteId, user.id]
-    );
-
-    publishWorkspaceEvent(user.id, {
-      resource: 'note',
-      id: noteId,
+    const link = await createOrReuseShareLink({
+      user,
+      note: {
+        id: noteId,
+        is_private: note.is_private,
+        share_token: note.share_token,
+        share_expires_at: note.share_expires_at,
+      },
+      rotate: body.rotate,
+      expiresInDays: body.expiresInDays,
       clientId: req.headers.get('x-folio-client-id'),
     });
 
     return NextResponse.json({
-      shareToken: token,
-      sharePath: `/share/${token}`,
-      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+      shareToken: link.shareToken,
+      sharePath: link.sharePath,
+      expiresAt: link.expiresAt ? link.expiresAt.toISOString() : null,
     });
   } catch (err) {
     return apiError(err);

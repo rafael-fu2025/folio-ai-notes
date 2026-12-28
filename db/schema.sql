@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS notes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notes_user_updated ON notes (user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_user_notebook ON notes (user_id, notebook_id);
 CREATE INDEX IF NOT EXISTS idx_notes_tags ON notes USING GIN (tags);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_notes_share_token ON notes (share_token) WHERE share_token IS NOT NULL;
 
@@ -248,6 +249,7 @@ CREATE TABLE IF NOT EXISTS system_ai_settings (
   model_display_name TEXT NOT NULL DEFAULT '',
   model_logo        TEXT NOT NULL DEFAULT '',
   models            JSONB NOT NULL DEFAULT '[]'::jsonb,
+  logo_library      JSONB NOT NULL DEFAULT '[]'::jsonb,
   api_key_enc       TEXT,
   api_keys_enc      TEXT,
   temperature       REAL NOT NULL DEFAULT 0.3,
@@ -265,6 +267,15 @@ CREATE TABLE IF NOT EXISTS system_transcription_settings (
   vocabulary          TEXT NOT NULL DEFAULT '',
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Web search (Serper) settings for the assistant's web tools. (migration 15, 16)
+CREATE TABLE IF NOT EXISTS system_web_search_settings (
+  id                  INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  serper_api_key_enc  TEXT,
+  serper_api_keys_enc TEXT,
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO system_web_search_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS system_ai_profiles (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -284,17 +295,46 @@ CREATE TABLE IF NOT EXISTS system_ai_profiles (
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- AI chat threads: one conversation per scope. 'workspace' is the "All notebooks"
+-- chat, 'unfiled' the default notebook's chat, 'notebook' a notebook's chat. A
+-- notebook thread whose notebook was deleted (notebook_id NULL) is kept as a
+-- previous chat. (migration 14)
+CREATE TABLE IF NOT EXISTS ai_chat_threads (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('workspace', 'unfiled', 'notebook')),
+  notebook_id UUID REFERENCES notebooks(id) ON DELETE SET NULL,
+  title       TEXT NOT NULL DEFAULT '',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT fk_ai_chat_threads_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_chat_threads_fixed
+  ON ai_chat_threads (user_id, kind)
+  WHERE kind IN ('workspace', 'unfiled');
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_chat_threads_notebook
+  ON ai_chat_threads (user_id, notebook_id)
+  WHERE notebook_id IS NOT NULL;
+
+-- Compaction state ("session memory") per chat thread. (migration 14)
 CREATE TABLE IF NOT EXISTS ai_chat_sessions (
-  user_id         UUID PRIMARY KEY,
+  user_id         UUID NOT NULL,
+  thread_id       UUID REFERENCES ai_chat_threads(id) ON DELETE CASCADE,
   summary         TEXT NOT NULL DEFAULT '',
   compacted_count INT NOT NULL DEFAULT 0,
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT fk_ai_chat_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_chat_sessions_thread ON ai_chat_sessions (thread_id);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_sessions_user ON ai_chat_sessions (user_id);
+
 CREATE TABLE IF NOT EXISTS ai_chat_messages (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id     UUID NOT NULL,
+  thread_id   UUID REFERENCES ai_chat_threads(id) ON DELETE CASCADE,
   role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
   content     TEXT NOT NULL,
   citations   JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -308,6 +348,7 @@ CREATE TABLE IF NOT EXISTS ai_chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user_created ON ai_chat_messages (user_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_thread ON ai_chat_messages (thread_id, created_at ASC);
 
 -- Chat composer attachments (files uploaded in the assistant chat).
 CREATE TABLE IF NOT EXISTS chat_attachments (
@@ -364,3 +405,108 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Shared rate limiting (migration 11)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+  key      TEXT PRIMARY KEY,
+  hits     INT NOT NULL DEFAULT 0,
+  reset_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rate_limit_buckets_reset_at
+  ON rate_limit_buckets (reset_at);
+
+-- ---------------------------------------------------------------------------
+-- Agent write-tool approvals (migration 12)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS agent_tool_approvals (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id    UUID REFERENCES ai_chat_messages(id) ON DELETE CASCADE,
+  tool_call_id  TEXT NOT NULL,
+  tool_name     TEXT NOT NULL,
+  arguments     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status        TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+  result_output TEXT,
+  result_error  BOOLEAN NOT NULL DEFAULT false,
+  expires_at    TIMESTAMPTZ NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at    TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_tool_approvals_user_status
+  ON agent_tool_approvals (user_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_tool_approvals_message
+  ON agent_tool_approvals (message_id);
+
+-- ---------------------------------------------------------------------------
+-- Password reset tokens (migration 17)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash  TEXT NOT NULL UNIQUE,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  used_at     TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user
+  ON password_reset_tokens (user_id);
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires
+  ON password_reset_tokens (expires_at);
+
+
+-- ---------------------------------------------------------------------------
+-- Note trash (migration 18)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS note_trash (
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  original_note_id UUID NOT NULL,
+  title            TEXT NOT NULL DEFAULT '',
+  note_type        TEXT NOT NULL DEFAULT 'Note',
+  notebook_name    TEXT,
+  preview          TEXT NOT NULL DEFAULT '',
+  word_count       INT NOT NULL DEFAULT 0,
+  char_count       INT NOT NULL DEFAULT 0,
+  is_empty         BOOLEAN NOT NULL DEFAULT true,
+  deleted_via      TEXT NOT NULL DEFAULT 'user',
+  payload          JSONB NOT NULL,
+  deleted_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at       TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_note_trash_user_deleted
+  ON note_trash (user_id, deleted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_note_trash_expires
+  ON note_trash (expires_at);
+
+CREATE TABLE IF NOT EXISTS note_trash_blobs (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  trash_id     UUID NOT NULL REFERENCES note_trash(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL CHECK (kind IN ('attachment', 'audio')),
+  original_id  UUID NOT NULL,
+  filename     TEXT,
+  mime_type    TEXT NOT NULL,
+  size_bytes   INT NOT NULL,
+  duration_ms  INT,
+  data         BYTEA NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_note_trash_blobs_trash
+  ON note_trash_blobs (trash_id);
+
+-- ---------------------------------------------------------------------------
+-- Agent approval preview (migration 19)
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE agent_tool_approvals ADD COLUMN IF NOT EXISTS preview JSONB;

@@ -1,14 +1,56 @@
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { ActionProposal } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
-import { withTransaction } from '@/lib/db';
+import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiProposalsSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  try {
+    const user = await requireUser();
+    await ensureDatabaseReady();
+    const res = await getPool().query<{
+      id: string;
+      note_id: string;
+      target_app: string;
+      title: string;
+      payload: unknown;
+      status: 'pending' | 'approved' | 'dismissed';
+      created_at: Date;
+    }>(
+      `SELECT id, note_id, target_app, title, payload, status, created_at
+       FROM action_proposals
+       WHERE user_id = $1 AND status != 'dismissed'
+       ORDER BY created_at DESC`,
+      [user.id]
+    );
+    const proposals: ActionProposal[] = res.rows.map((r) => ({
+      id: r.id,
+      noteId: r.note_id,
+      target: r.target_app,
+      title: r.title,
+      payload:
+        typeof r.payload === 'string'
+          ? r.payload
+          : typeof (r.payload as { text?: string } | null)?.text === 'string'
+          ? (r.payload as { text: string }).text
+          : JSON.stringify(r.payload, null, 2),
+      status: r.status,
+      createdAt: new Date(r.created_at).getTime(),
+    }));
+    return NextResponse.json({ proposals });
+  } catch (err) {
+    return apiError(err);
+  }
+}
 
 interface RawProposal {
   target?: unknown;
@@ -24,14 +66,14 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-proposals', { max: 30, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'ai-proposals', { max: 30, windowMs: 60_000 });
 
     const body = await readJson(req, aiProposalsSchema, 100_000);
     const clientId = req.headers.get('x-folio-client-id') || undefined;
 
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
     const note = noteCtx.note;
-    const aiConfig = await getAiConfigFromDb();
+    const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
 
     const systemOverride =
       'You are Folio Action Planner. Read the note and return a JSON array of 1 to 3 concrete follow-up action proposals (such as a follow-up Email, Slack update, Calendar invite, or Linear/Jira ticket). Return ONLY valid JSON matching: [{"target":"Email|Slack|Calendar|Ticket","title":"Short title","payload":"Ready-to-send body or details"}]. No markdown fences or commentary.';

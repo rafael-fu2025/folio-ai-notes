@@ -5,7 +5,7 @@ import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { syncNoteChunks } from '@/lib/ai/rag';
 import { formatTranscriptLines } from '@/lib/ai/noteContext';
 import type { OwnedTranscriptSegmentRow } from '@/lib/ownership';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 
 interface ReindexNoteRow {
   id: string;
@@ -18,7 +18,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'ai-reindex', { max: 5, windowMs: 5 * 60_000 });
+    await enforceRateLimitAsync(req, 'ai-reindex', { max: 5, windowMs: 5 * 60_000 });
 
     await ensureDatabaseReady();
     const userId = user.id;

@@ -3,7 +3,7 @@ import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, NotFoundError, parseUuidParam, readJson } from '@/lib/api';
 import { proposalUpdateSchema } from '@/lib/validation';
-import { enforceRateLimit } from '@/lib/rateLimit';
+import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function PATCH(
@@ -13,7 +13,7 @@ export async function PATCH(
   try {
     assertSameOrigin(req);
     const user = await requireUser();
-    enforceRateLimit(req, 'proposals-update', { max: 120, windowMs: 60_000 });
+    await enforceRateLimitAsync(req, 'proposals-update', { max: 120, windowMs: 60_000 });
 
     const proposalId = parseUuidParam(context.params?.id, 'proposal id');
     const { status } = await readJson(req, proposalUpdateSchema, 10_000);
