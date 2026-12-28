@@ -434,6 +434,7 @@ export function ChatComposer({
                 searchable
                 searchPlaceholder="Search models..."
                 emptyLabel="No matching models."
+                maxVisibleItems={5}
                 triggerClassName="min-w-0 flex-1"
                 trigger={
                   <Tooltip

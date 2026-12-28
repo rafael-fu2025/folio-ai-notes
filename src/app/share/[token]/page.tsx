@@ -8,6 +8,7 @@ import {
   remarkShareAttachments,
   remarkWikiLinks,
 } from '@/lib/shareMarkdown';
+import { remarkNoteImages } from '@/lib/remarkNoteImages';
 
 export const dynamic = 'force-dynamic';
 
@@ -108,6 +109,7 @@ export default async function SharedNotePage({ params }: { params: { token: stri
               <Markdown
                 remarkPlugins={[
                   remarkGfm,
+                  remarkNoteImages,
                   remarkLineBreaks,
                   remarkWikiLinks,
                   [remarkShareAttachments, { shareToken: params.token }],
@@ -125,11 +127,14 @@ export default async function SharedNotePage({ params }: { params: { token: stri
                       </a>
                     );
                   },
-                  img: ({ src, alt }) => (
+                  img: ({ src, alt, title, style, ...rest }) => (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={typeof src === 'string' ? src : ''}
                       alt={alt || 'Attachment'}
+                      title={typeof title === 'string' ? title : undefined}
+                      style={style}
+                      data-align={(rest as Record<string, unknown>)['data-align']}
                     />
                   ),
                   table: ({ children }) => (

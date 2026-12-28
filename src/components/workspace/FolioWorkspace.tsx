@@ -6,6 +6,9 @@ import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent,
 import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -39,6 +42,7 @@ import {
   GitFork,
   GraduationCap,
   Heading2,
+  ImageUp,
   LayoutGrid,
   Italic,
   Link2,
@@ -65,6 +69,7 @@ import {
   Settings,
   Share2,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   SpellCheck,
   Square,
@@ -72,6 +77,7 @@ import {
   Tag,
   Trash2,
   Undo2,
+  Unlink2,
   Unlock,
   Upload,
   User,
@@ -124,6 +130,7 @@ import {
 } from '@/lib/noteViews';
 import { viewFromPathname } from '@/lib/workspaceRoutes';
 import { serviceLabel, type ServiceKey } from '@/lib/services';
+import { imageWidthLabel } from '@/lib/editor/imageAttrs';
 import { hasNoteDrag, readNoteDragId, setNoteDragData } from '@/lib/noteDrag';
 import { noteCardPreview } from '@/lib/noteContent';
 import {
@@ -146,6 +153,8 @@ import { WhiteboardView } from '@/components/workspace/WhiteboardView';
 import { StudyView } from '@/components/workspace/StudyView';
 import { AccountModal, EmailShareModal, ImportExportModal, NewNotebookPrompt, WebClipModal } from '@/components/workspace/WorkspaceModals';
 import { TranscriptCorrectionModal } from '@/components/workspace/TranscriptCorrectionModal';
+import type { ImageSettingsFocus } from '@/components/workspace/ImageSettingsModal';
+import type { SelectedImage } from '@/lib/editor/imageEditing';
 import { OnboardingDemoStage } from '@/components/workspace/OnboardingDemoStage';
 import { VersionHistoryModal } from '@/components/workspace/VersionHistoryModal';
 
@@ -704,6 +713,9 @@ export function FolioWorkspace() {
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
   const [editingSpeakerVal, setEditingSpeakerVal] = useState('');
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
+  /** Position of the image node waiting for a replacement file upload. */
+  const replaceImagePosRef = useRef<number | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   /** Abort controller per chat thread, so each streaming answer can be stopped on its own. */
   const chatAbortRefs = useRef<Map<string, AbortController>>(new Map());
@@ -1457,6 +1469,8 @@ export function FolioWorkspace() {
 
   const uploadAttachmentFile = async (file: File) => {
     if (!activeNote || uploadingAttachment) return;
+    const replacePos = replaceImagePosRef.current;
+    replaceImagePosRef.current = null;
     setUploadingAttachment(true);
     try {
       const form = new FormData();
@@ -1466,6 +1480,17 @@ export function FolioWorkspace() {
       const data = await res.json();
       if (!res.ok || !data.markdown) {
         showToast(data.error || 'Could not upload attachment.');
+        return;
+      }
+      if (replacePos !== null && editorRef.current) {
+        const replaced = editorRef.current.imageActions.replaceImageAt(replacePos, data.markdown);
+        if (!replaced) {
+          editorRef.current.insertMarkdown(data.markdown);
+          showToast('Could not replace the image; attached the file instead.');
+        } else {
+          showToast('Image replaced');
+        }
+        store.updateNote(activeNote.id, { content: editorRef.current.getMarkdown() }, true);
         return;
       }
       if (editorRef.current) {
@@ -1752,10 +1777,177 @@ export function FolioWorkspace() {
     store.setActiveNoteId(note.id);
   };
 
+
+  /** Apply an image presentation change from the context menu. */
+  const applyImagePatch = (
+    pos: number,
+    patch: Parameters<NoteEditorHandle['imageActions']['updateImage']>[1],
+    message?: string
+  ) => {
+    const ok = editorRef.current?.imageActions.updateImage(pos, patch);
+    if (!ok) {
+      showToast('Could not update the image.');
+      return;
+    }
+    editorRef.current?.focus();
+    if (message) showToast(message);
+  };
+
+  /** Open the editor-owned settings dialog for the image at `pos`. */
+  const openImageSettings = (
+    pos: number,
+    mode: 'full' | 'link' = 'full',
+    focus?: ImageSettingsFocus
+  ) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (!ed.imageActions.selectImage(pos)) return;
+    ed.imageActions.requestImageSettings(mode, focus, pos);
+  };
+
+  const requestReplaceImage = (pos: number) => {
+    replaceImagePosRef.current = pos;
+    replaceImageInputRef.current?.click();
+  };
+
+  const removeImageAt = (pos: number) => {
+    const ok = editorRef.current?.imageActions.deleteImage(pos);
+    if (!ok) {
+      showToast('Could not remove the image.');
+      return;
+    }
+    setContextMenu(null);
+    showToast('Image removed');
+  };
+
+  /** Right-click menu for an image node inside the editor. */
+  const openImageMenu = (
+    image: { pos: number; attrs: SelectedImage['attrs'] },
+    clientX: number,
+    clientY: number
+  ) => {
+    const { pos, attrs } = image;
+    const align: 'left' | 'center' | 'right' | null = attrs.align;
+    const alignItem = (
+      value: 'left' | 'center' | 'right',
+      label: string,
+      icon: ReactNode
+    ): ContextMenuItem => ({
+      id: `img-align-${value}`,
+      label,
+      icon,
+      selected: align === value,
+      onClick: () =>
+        applyImagePatch(pos, { align: align === value ? null : value }, align === value ? 'Alignment reset' : `Image aligned ${value}`),
+    });
+    const sizeItem = (
+      id: string,
+      label: string,
+      width: string | null
+    ): ContextMenuItem => ({
+      id: `img-size-${id}`,
+      label,
+      selected: attrs.width === width,
+      onClick: () =>
+        applyImagePatch(
+          pos,
+          { width },
+          width ? `Image width ${width}` : 'Image size reset'
+        ),
+    });
+
+    setContextMenu({
+      x: clientX,
+      y: clientY,
+      keepFocus: true,
+      items: [
+        {
+          id: 'img-settings',
+          label: 'Image Settings…',
+          icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+          onClick: () => openImageSettings(pos, 'full'),
+        },
+        {
+          id: 'img-size',
+          label: `Resize (${imageWidthLabel(attrs.width)})`,
+          icon: <ImageUp className="w-3.5 h-3.5" />,
+          submenu: [
+            sizeItem('25', 'Small (25%)', '25%'),
+            sizeItem('50', 'Medium (50%)', '50%'),
+            sizeItem('75', 'Large (75%)', '75%'),
+            sizeItem('100', 'Full width', '100%'),
+            { id: 'img-size-custom', label: 'Custom size…', icon: <SlidersHorizontal className="w-3.5 h-3.5" />, onClick: () => openImageSettings(pos, 'full', 'width') },
+            sizeItem('original', 'Original size', null),
+          ],
+        },
+        {
+          id: 'img-align',
+          label: 'Align',
+          icon: <AlignLeft className="w-3.5 h-3.5" />,
+          submenu: [
+            alignItem('left', 'Align left', <AlignLeft className="w-3.5 h-3.5" />),
+            alignItem('center', 'Align center', <AlignCenter className="w-3.5 h-3.5" />),
+            alignItem('right', 'Align right', <AlignRight className="w-3.5 h-3.5" />),
+          ],
+        },
+        {
+          id: 'img-link',
+          label: attrs.link ? 'Edit Image Link…' : 'Add Image Link…',
+          icon: <Link2 className="w-3.5 h-3.5" />,
+          dividerBefore: true,
+          onClick: () => openImageSettings(pos, 'link', 'link'),
+        },
+        ...(attrs.link
+          ? [
+              {
+                id: 'img-unlink',
+                label: 'Remove Image Link',
+                icon: <Unlink2 className="w-3.5 h-3.5" />,
+                onClick: () => applyImagePatch(pos, { link: null }, 'Image link removed'),
+              } as ContextMenuItem,
+            ]
+          : []),
+        {
+          id: 'img-edit',
+          label: 'Edit Alt Text & Caption…',
+          icon: <Pencil className="w-3.5 h-3.5" />,
+          onClick: () => openImageSettings(pos, 'full'),
+        },
+        {
+          id: 'img-replace',
+          label: 'Replace Image…',
+          icon: <ImageUp className="w-3.5 h-3.5" />,
+          onClick: () => requestReplaceImage(pos),
+        },
+        {
+          id: 'img-copy',
+          label: attrs.link ? 'Copy Image Link' : 'Copy Image Address',
+          icon: <Copy className="w-3.5 h-3.5" />,
+          onClick: () => {
+            void navigator.clipboard?.writeText(attrs.link || attrs.src);
+            showToast(attrs.link ? 'Copied image link' : 'Copied image address');
+          },
+        },
+        {
+          id: 'img-remove',
+          label: 'Remove Image',
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          dividerBefore: true,
+          onClick: () => removeImageAt(pos),
+        },
+      ],
+    });
+  };
+
   /** Right-click menu inside the formatted editor (selection stays visible). */
   const openEditorMenu = (payload: NoteEditorContextMenuPayload) => {
     if (!activeNote) return;
-    const { from, to, text: selText, hasSelection, clientX, clientY } = payload;
+    const { from, to, text: selText, hasSelection, clientX, clientY, image } = payload;
+    if (image) {
+      openImageMenu(image, clientX, clientY);
+      return;
+    }
     const withEditorSelection = (fn: () => void) => () => {
       editorRef.current?.restoreSelection(from, to);
       editorRef.current?.focus();
@@ -4147,6 +4339,19 @@ export function FolioWorkspace() {
                 e.target.value = '';
               }}
             />
+            <input
+              ref={replaceImageInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              aria-label="Replace image file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void uploadAttachmentFile(file);
+                else replaceImagePosRef.current = null;
+                e.target.value = '';
+              }}
+            />
           </>
         )}
 
@@ -4694,6 +4899,8 @@ export function FolioWorkspace() {
                 onUploadFile={(file) => void uploadAttachmentFile(file)}
                 onContextMenu={openEditorMenu}
                 onOpenWikiLink={openWikiLink}
+                onNotify={showToast}
+                onRequestReplaceImage={requestReplaceImage}
               />
             </div>
 
