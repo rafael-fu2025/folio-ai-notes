@@ -32,7 +32,7 @@ import {
 } from '@/lib/offlineQueue';
 import { mergeServerNotes as mergeServerNotesPure, resolveActiveNoteId } from '@/lib/workspaceSync';
 import { isNoteInStructuralView, resolveViewActiveNoteId } from '@/lib/noteViews';
-import { pathnameForView } from '@/lib/workspaceRoutes';
+import { pathnameForView, viewFromPathname } from '@/lib/workspaceRoutes';
 import {
   aiThreadKeyForView,
   defaultScopeForThread,
@@ -49,6 +49,10 @@ const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Keep the browser URL slug in sync with the active workspace screen. */
 function syncViewUrl(view: WorkspaceView): void {
   if (typeof window === 'undefined') return;
+  // Preserve active Study sub-routes (/study/audio, /study/quiz, etc.)
+  if (view === 'study' && viewFromPathname(window.location.pathname) === 'study') {
+    return;
+  }
   const nextPath = pathnameForView(view);
   if (window.location.pathname !== nextPath) {
     try {

@@ -38,6 +38,11 @@ import { Flashcard, Note } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import {
+  pathnameForStudyTab,
+  studyTabFromPathname,
+  type StudyTab,
+} from '@/lib/workspaceRoutes';
+import {
   buildReviewForecast,
   dueCardCount,
   estimateReviewMinutes,
@@ -243,7 +248,30 @@ const WAVE_HEIGHTS = Array.from({ length: 37 }, (_, i) => {
 });
 
 export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
-  const [tab, setTab] = useState<'flashcards' | 'quiz' | 'tutor' | 'audio'>('flashcards');
+  const [tab, setTabState] = useState<StudyTab>(() =>
+    typeof window !== 'undefined' ? studyTabFromPathname(window.location.pathname) : 'flashcards'
+  );
+  const setTab = useCallback((next: StudyTab) => {
+    setTabState(next);
+    if (typeof window !== 'undefined') {
+      const nextPath = pathnameForStudyTab(next);
+      if (window.location.pathname !== nextPath) {
+        try {
+          window.history.pushState({ view: 'study', studyTab: next }, '', nextPath);
+        } catch {
+          // ignore history errors
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setTabState(studyTabFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [selectedNoteId, setSelectedNoteId] = useState<string>(
     activeNoteId || notes.find((n) => !n.archived && !n.isPrivate)?.id || ''
   );
