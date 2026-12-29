@@ -1,17 +1,20 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Eye,
   EyeOff,
   Flag,
   Loader2,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   UserCheck,
@@ -91,13 +94,91 @@ interface RecentRequestRow {
   createdAt: number;
 }
 
+interface PaginationInfo {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
 interface MonitoringPayload {
   window: '24h' | '7d' | '30d';
   windowLabel: string;
   summary: MonitoringSummary;
   models: ModelHealthRow[];
   users: UserUsageRow[];
+  usersPagination: PaginationInfo;
   recent: RecentRequestRow[];
+  recentPagination: PaginationInfo;
+}
+
+function PaginationBar({
+  page,
+  totalPages,
+  total,
+  pageSize,
+  pageSizeOptions,
+  onPageChange,
+  onPageSizeChange,
+  itemLabel,
+  loading,
+}: {
+  page: number;
+  totalPages: number;
+  total: number;
+  pageSize: number;
+  pageSizeOptions: Array<{ value: string; label: string }>;
+  onPageChange: (nextPage: number) => void;
+  onPageSizeChange: (nextSize: number) => void;
+  itemLabel: string;
+  loading?: boolean;
+}) {
+  if (total === 0) return null;
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(total, page * pageSize);
+  return (
+    <div className="px-4 py-2.5 border-t border-paper-200 dark:border-ink-800 bg-paper-50/60 dark:bg-ink-950/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-600 dark:text-ink-400">
+      <div>
+        Showing <span className="font-medium text-ink-900 dark:text-paper-100 tabular-nums">{start}–{end}</span> of{' '}
+        <span className="font-medium text-ink-900 dark:text-paper-100 tabular-nums">{total.toLocaleString()}</span> {itemLabel}
+      </div>
+      <div className="flex items-center gap-2">
+        <CustomSelect
+          ariaLabel={`Rows per page for ${itemLabel}`}
+          size="sm"
+          align="right"
+          value={String(pageSize)}
+          onChange={(v) => onPageSizeChange(Number(v))}
+          options={pageSizeOptions}
+        />
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            disabled={loading || page <= 1}
+            onClick={() => onPageChange(Math.max(1, page - 1))}
+            aria-label={`Previous ${itemLabel} page`}
+            className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1 disabled:opacity-40"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Prev</span>
+          </button>
+          <span className="px-2 tabular-nums text-[11px]">
+            {page} / {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={loading || page >= totalPages}
+            onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+            aria-label={`Next ${itemLabel} page`}
+            className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1 disabled:opacity-40"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 interface Props {
@@ -151,11 +232,34 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
   const [modelFilter, setModelFilter] = useState<string>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [userFilter, setUserFilter] = useState<{ id: string; label: string } | null>(null);
+
+  // Pagination & search state for all 3 sections
+  const [modelQuery, setModelQuery] = useState('');
+  const [modelPage, setModelPage] = useState(1);
+  const [modelPageSize, setModelPageSize] = useState(10);
+
+  const [userQueryInput, setUserQueryInput] = useState('');
+  const [userQuery, setUserQuery] = useState('');
+  const [userPage, setUserPage] = useState(1);
+  const [userPageSize, setUserPageSize] = useState(10);
+
+  const [recentPage, setRecentPage] = useState(1);
+  const [recentPageSize, setRecentPageSize] = useState(25);
+
   const [data, setData] = useState<MonitoringPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+
+  // Debounce user leaderboard search
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setUserQuery(userQueryInput.trim());
+      setUserPage(1);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [userQueryInput]);
 
   // Warning email modal state
   const [warnTarget, setWarnTarget] = useState<UserUsageRow | null>(null);
@@ -167,10 +271,17 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
     setLoading(true);
     setError(null);
     try {
-      const qs = new URLSearchParams({ window: windowKey, limit: '50' });
+      const qs = new URLSearchParams({
+        window: windowKey,
+        recentPage: String(recentPage),
+        recentPageSize: String(recentPageSize),
+        userPage: String(userPage),
+        userPageSize: String(userPageSize),
+      });
       if (modelFilter !== 'all') qs.set('model', modelFilter);
       if (outcomeFilter !== 'all') qs.set('outcome', outcomeFilter);
       if (userFilter) qs.set('userId', userFilter.id);
+      if (userQuery) qs.set('userQuery', userQuery);
 
       const res = await fetch(`/api/admin/ai/monitoring?${qs.toString()}`, {
         cache: 'no-store',
@@ -187,7 +298,17 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
     } finally {
       setLoading(false);
     }
-  }, [windowKey, modelFilter, outcomeFilter, userFilter]);
+  }, [
+    windowKey,
+    modelFilter,
+    outcomeFilter,
+    userFilter,
+    userQuery,
+    userPage,
+    userPageSize,
+    recentPage,
+    recentPageSize,
+  ]);
 
   useEffect(() => {
     void loadMonitoring();
@@ -308,6 +429,25 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
     })),
   ];
 
+  // Client-side search & pagination for Model Health table
+  const filteredModels = useMemo(() => {
+    const all = data?.models || [];
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(
+      (m) =>
+        m.modelId.toLowerCase().includes(q) ||
+        (m.displayName || '').toLowerCase().includes(q)
+    );
+  }, [data?.models, modelQuery]);
+
+  const modelTotalPages = Math.max(1, Math.ceil(filteredModels.length / modelPageSize));
+  const safeModelPage = Math.min(modelPage, modelTotalPages);
+  const pagedModels = useMemo(() => {
+    const start = (safeModelPage - 1) * modelPageSize;
+    return filteredModels.slice(start, start + modelPageSize);
+  }, [filteredModels, safeModelPage, modelPageSize]);
+
   return (
     <div className="max-w-6xl space-y-5 text-xs">
       {/* Header */}
@@ -324,7 +464,11 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
             size="md"
             align="right"
             value={windowKey}
-            onChange={(v) => setWindowKey(v as '24h' | '7d' | '30d')}
+            onChange={(v) => {
+              setWindowKey(v as '24h' | '7d' | '30d');
+              setUserPage(1);
+              setRecentPage(1);
+            }}
             options={[
               { value: '24h', label: 'Last 24 hours' },
               { value: '7d', label: 'Last 7 days' },
@@ -416,7 +560,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
 
       {/* Model Health Table */}
       <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
-        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold flex items-center gap-1.5">
               <Activity className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
@@ -425,6 +569,20 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
             <p className="text-[11px] text-ink-500 dark:text-ink-400">
               Disable misbehaving or silent-empty models in 1 click to hide them from workspace users.
             </p>
+          </div>
+          <div className="relative w-full sm:w-52">
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={modelQuery}
+              onChange={(e) => {
+                setModelQuery(e.target.value);
+                setModelPage(1);
+              }}
+              placeholder="Filter models..."
+              aria-label="Filter models in health table"
+              className="w-full h-7 pl-7 pr-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-[11px] focus:outline-none focus:border-accent-600"
+            />
           </div>
         </div>
 
@@ -442,14 +600,14 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
               </tr>
             </thead>
             <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
-              {!data || data.models.length === 0 ? (
+              {!data || pagedModels.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-6 px-4 text-center text-ink-500">
-                    {loading ? 'Loading models…' : 'No models configured or logged yet.'}
+                    {loading ? 'Loading models…' : 'No matching models found.'}
                   </td>
                 </tr>
               ) : (
-                data.models.map((m) => (
+                pagedModels.map((m) => (
                   <tr
                     key={m.modelId}
                     className={`hover:bg-paper-50/60 dark:hover:bg-ink-950/40 ${
@@ -470,9 +628,10 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() =>
-                                setModelFilter((cur) => (cur === m.modelId ? 'all' : m.modelId))
-                              }
+                              onClick={() => {
+                                setModelFilter((cur) => (cur === m.modelId ? 'all' : m.modelId));
+                                setRecentPage(1);
+                              }}
                               className="font-semibold hover:underline text-left truncate max-w-[220px]"
                               title="Click to filter recent requests by this model"
                             >
@@ -580,18 +739,48 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          page={safeModelPage}
+          totalPages={modelTotalPages}
+          total={filteredModels.length}
+          pageSize={modelPageSize}
+          pageSizeOptions={[
+            { value: '10', label: '10 / page' },
+            { value: '25', label: '25 / page' },
+            { value: '50', label: '50 / page' },
+          ]}
+          onPageChange={setModelPage}
+          onPageSizeChange={(size) => {
+            setModelPageSize(size);
+            setModelPage(1);
+          }}
+          itemLabel="models"
+        />
       </section>
 
       {/* User Usage & Abuse Leaderboard */}
       <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
-        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800">
-          <h2 className="text-sm font-semibold flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
-            User AI Usage &amp; Abuse Watch
-          </h2>
-          <p className="text-[11px] text-ink-500 dark:text-ink-400">
-            Ranked by request volume ({data?.windowLabel || 'last 24 hours'}). Flag heavy or suspicious accounts with a fair-use warning email or temporarily revoke AI access.
-          </p>
+        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+              User AI Usage &amp; Abuse Watch
+            </h2>
+            <p className="text-[11px] text-ink-500 dark:text-ink-400">
+              Ranked by request volume ({data?.windowLabel || 'last 24 hours'}). Flag heavy or suspicious accounts with a fair-use warning email or temporarily revoke AI access.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-56">
+            <Search className="w-3.5 h-3.5 text-ink-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={userQueryInput}
+              onChange={(e) => setUserQueryInput(e.target.value)}
+              placeholder="Search user name or email..."
+              aria-label="Search users in usage leaderboard"
+              className="w-full h-7 pl-7 pr-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-[11px] focus:outline-none focus:border-accent-600"
+            />
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -628,11 +817,12 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
                               setUserFilter((cur) =>
                                 cur?.id === u.userId ? null : { id: u.userId, label: u.email }
-                              )
-                            }
+                              );
+                              setRecentPage(1);
+                            }}
                             className="font-semibold hover:underline text-left"
                             title="Click to filter recent requests by this user"
                           >
@@ -711,6 +901,26 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
             </tbody>
           </table>
         </div>
+        {data?.usersPagination && (
+          <PaginationBar
+            page={data.usersPagination.page}
+            totalPages={data.usersPagination.totalPages}
+            total={data.usersPagination.total}
+            pageSize={userPageSize}
+            pageSizeOptions={[
+              { value: '10', label: '10 / page' },
+              { value: '25', label: '25 / page' },
+              { value: '50', label: '50 / page' },
+            ]}
+            onPageChange={setUserPage}
+            onPageSizeChange={(size) => {
+              setUserPageSize(size);
+              setUserPage(1);
+            }}
+            itemLabel="users"
+            loading={loading}
+          />
+        )}
       </section>
 
       {/* Recent Requests Feed */}
@@ -723,7 +933,10 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                 <span>Filtered to user: {userFilter.label}</span>
                 <button
                   type="button"
-                  onClick={() => setUserFilter(null)}
+                  onClick={() => {
+                    setUserFilter(null);
+                    setRecentPage(1);
+                  }}
                   className="underline hover:no-underline"
                 >
                   Clear
@@ -737,7 +950,10 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
               size="sm"
               align="right"
               value={modelFilter}
-              onChange={setModelFilter}
+              onChange={(v) => {
+                setModelFilter(v);
+                setRecentPage(1);
+              }}
               options={modelFilterOptions}
             />
             <CustomSelect
@@ -745,7 +961,10 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
               size="sm"
               align="right"
               value={outcomeFilter}
-              onChange={setOutcomeFilter}
+              onChange={(v) => {
+                setOutcomeFilter(v);
+                setRecentPage(1);
+              }}
               options={[
                 { value: 'all', label: 'All outcomes' },
                 { value: 'ok', label: 'Succeeded' },
@@ -830,6 +1049,27 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
             </tbody>
           </table>
         </div>
+        {data?.recentPagination && (
+          <PaginationBar
+            page={data.recentPagination.page}
+            totalPages={data.recentPagination.totalPages}
+            total={data.recentPagination.total}
+            pageSize={recentPageSize}
+            pageSizeOptions={[
+              { value: '10', label: '10 / page' },
+              { value: '25', label: '25 / page' },
+              { value: '50', label: '50 / page' },
+              { value: '100', label: '100 / page' },
+            ]}
+            onPageChange={setRecentPage}
+            onPageSizeChange={(size) => {
+              setRecentPageSize(size);
+              setRecentPage(1);
+            }}
+            itemLabel="requests"
+            loading={loading}
+          />
+        )}
       </section>
 
       {/* Fair-Use Warning Email Modal */}
