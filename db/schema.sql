@@ -35,7 +35,13 @@ CREATE TABLE IF NOT EXISTS users (
   disabled_by       UUID REFERENCES users(id) ON DELETE SET NULL,
   disabled_reason   TEXT NOT NULL DEFAULT '',
   disabled_services TEXT[] NOT NULL DEFAULT '{}',
-  last_login_at     TIMESTAMPTZ
+  last_login_at     TIMESTAMPTZ,
+  -- TOTP two-factor authentication (migration 24)
+  mfa_enabled            BOOLEAN NOT NULL DEFAULT false,
+  mfa_secret_enc         TEXT,
+  mfa_pending_secret_enc TEXT,
+  mfa_recovery_hashes    TEXT[] NOT NULL DEFAULT '{}',
+  mfa_last_totp_step     BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS user_sessions (

@@ -461,6 +461,8 @@ export function AdminConsole() {
   // Sign-in form for non-admin screen
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginMfaRequired, setLoginMfaRequired] = useState(false);
+  const [loginTotpCode, setLoginTotpCode] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
 
@@ -1744,15 +1746,25 @@ export function AdminConsole() {
     setLoginBusy(true);
     setLoginErr(null);
     try {
+      const payload: Record<string, string> = { email: loginEmail, password: loginPassword };
+      if (loginMfaRequired && loginTotpCode.trim()) payload.totpCode = loginTotpCode.trim();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+        body: JSON.stringify(payload),
       });
-      const data = await readJsonSafe<{ user?: AuthUser; error?: string; message?: string }>(res);
+      const data = await readJsonSafe<{
+        user?: AuthUser;
+        mfaRequired?: boolean;
+        error?: string;
+        message?: string;
+      }>(res);
       if (!res.ok) {
         setLoginErr(extractError(data, 'Invalid credentials.'));
+      } else if (data?.mfaRequired) {
+        setLoginMfaRequired(true);
+        setLoginErr(null);
       } else if (!data?.user?.isAdmin) {
         // Login sets a session cookie even for members; end that session right
         // away so a non-admin login never leaves an active member session here.
@@ -1767,6 +1779,8 @@ export function AdminConsole() {
         setLoginErr('This account does not have administrator privileges.');
       } else {
         setLoginPassword('');
+        setLoginTotpCode('');
+        setLoginMfaRequired(false);
         await loadOverview();
       }
     } catch {
@@ -1896,6 +1910,25 @@ export function AdminConsole() {
                 className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
               />
             </div>
+            {loginMfaRequired && (
+              <div>
+                <label htmlFor="admin-login-totp" className="block font-semibold mb-1">
+                  Two-Factor Code
+                </label>
+                <input
+                  id="admin-login-totp"
+                  type="text"
+                  required
+                  autoFocus
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={loginTotpCode}
+                  onChange={(e) => setLoginTotpCode(e.target.value)}
+                  placeholder="6-digit code or recovery code"
+                  className="w-full h-9 px-3 r-control font-mono tracking-wider placeholder:font-sans placeholder:tracking-normal bg-paper-50 dark:bg-ink-950 border border-accent-600/60 focus:outline-none focus:border-accent-600"
+                />
+              </div>
+            )}
             {loginErr && (
               <div
                 role="alert"
@@ -1911,7 +1944,7 @@ export function AdminConsole() {
               className="w-full h-9 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {loginBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-              <span>Sign In to Admin Console</span>
+              <span>{loginMfaRequired ? 'Verify & Sign In' : 'Sign In to Admin Console'}</span>
             </button>
           </form>
 

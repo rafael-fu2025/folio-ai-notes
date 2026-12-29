@@ -718,7 +718,11 @@ interface AccountModalProps {
   open: boolean;
   user: AuthUser | null;
   onClose: () => void;
-  onLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onLogin: (
+    email: string,
+    password: string,
+    totpCode?: string
+  ) => Promise<{ ok: boolean; mfaRequired?: boolean; error?: string }>;
   onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onForgotPassword?: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onLogout: () => Promise<void>;
@@ -739,6 +743,8 @@ export function AccountModal({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [forgotBusy, setForgotBusy] = useState(false);
@@ -750,6 +756,8 @@ export function AccountModal({
       setName('');
       setEmail('');
       setPassword('');
+      setMfaRequired(false);
+      setTotpCode('');
       setErr(null);
       setBusy(false);
       setForgotBusy(false);
@@ -791,14 +799,27 @@ export function AccountModal({
     setBusy(true);
     setErr(null);
     try {
-      const res =
-        mode === 'register'
-          ? await onRegister(name.trim(), email.trim(), password)
-          : await onLogin(email.trim(), password);
+      if (mode === 'register') {
+        const res = await onRegister(name.trim(), email.trim(), password);
+        if (res.ok) {
+          onToast('Account created and signed in.');
+          setPassword('');
+          onClose();
+        } else {
+          setErr(res.error || 'Authentication failed.');
+        }
+        return;
+      }
+      const res = await onLogin(email.trim(), password, mfaRequired ? totpCode.trim() : undefined);
       if (res.ok) {
-        onToast(mode === 'register' ? 'Account created and signed in.' : 'Signed in.');
+        onToast('Signed in.');
         setPassword('');
+        setTotpCode('');
+        setMfaRequired(false);
         onClose();
+      } else if (res.mfaRequired) {
+        setMfaRequired(true);
+        setErr(null);
       } else {
         setErr(res.error || 'Authentication failed.');
       }
@@ -858,6 +879,8 @@ export function AccountModal({
                 onClick={() => {
                   setMode('login');
                   setErr(null);
+                  setMfaRequired(false);
+                  setTotpCode('');
                 }}
                 className={`flex-1 py-1 r-tag ${
                   mode === 'login' ? 'bg-white dark:bg-ink-900 font-medium shadow-sm' : 'text-ink-500'
@@ -870,6 +893,8 @@ export function AccountModal({
                 onClick={() => {
                   setMode('register');
                   setErr(null);
+                  setMfaRequired(false);
+                  setTotpCode('');
                 }}
                 className={`flex-1 py-1 r-tag ${
                   mode === 'register' ? 'bg-white dark:bg-ink-900 font-medium shadow-sm' : 'text-ink-500'
@@ -907,6 +932,24 @@ export function AccountModal({
                 placeholder="Password (min 6 characters)"
                 className="w-full h-9 px-3 r-control text-xs bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
               />
+              {mode === 'login' && mfaRequired && (
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="6-digit 2FA or recovery code"
+                    className="w-full h-9 px-3 r-control text-xs font-mono tracking-wider placeholder:font-sans placeholder:tracking-normal bg-paper-50 dark:bg-ink-950 border border-accent-600/60 focus:outline-none focus:border-accent-600"
+                  />
+                  <p className="text-[10px] text-ink-500">
+                    Enter your authenticator app code or a recovery code.
+                  </p>
+                </div>
+              )}
               {mode === 'login' && onForgotPassword && (
                 <div className="flex justify-end -mt-0.5">
                   <button
@@ -941,7 +984,7 @@ export function AccountModal({
                 ) : (
                   <LogIn className="w-3.5 h-3.5" />
                 )}
-                {mode === 'register' ? 'Create Account' : 'Sign In'}
+                {mode === 'register' ? 'Create Account' : mfaRequired ? 'Verify & Sign In' : 'Sign In'}
               </button>
             </form>
           </div>

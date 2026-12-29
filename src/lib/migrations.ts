@@ -972,6 +972,24 @@ const userLifecycleMigration: Migration = {
   },
 };
 
+/**
+ * Version 24: two-factor authentication (RFC 6238 TOTP + hashed recovery codes).
+ */
+const userMfaMigration: Migration = {
+  version: 24,
+  name: 'user-mfa',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS mfa_secret_enc TEXT,
+        ADD COLUMN IF NOT EXISTS mfa_pending_secret_enc TEXT,
+        ADD COLUMN IF NOT EXISTS mfa_recovery_hashes TEXT[] NOT NULL DEFAULT '{}',
+        ADD COLUMN IF NOT EXISTS mfa_last_totp_step BIGINT;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -996,6 +1014,7 @@ export const MIGRATIONS: Migration[] = [
   geminiTtsSettingsMigration,
   studyAudioOverviewsMigration,
   userLifecycleMigration,
+  userMfaMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

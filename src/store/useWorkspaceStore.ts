@@ -380,7 +380,11 @@ export interface WorkspaceState {
   deleteCalendarEvent: (eventId: string) => Promise<void>;
 
   authRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  authLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  authLogin: (
+    email: string,
+    password: string,
+    totpCode?: string
+  ) => Promise<{ ok: boolean; mfaRequired?: boolean; error?: string }>;
   authForgotPassword: (
     email: string
   ) => Promise<{ ok: boolean; message?: string; error?: string }>;
@@ -2056,15 +2060,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  authLogin: async (email, password) => {
+  authLogin: async (email, password, totpCode) => {
     try {
+      const payload: Record<string, string> = { email, password };
+      if (totpCode && totpCode.trim()) payload.totpCode = totpCode.trim();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) return { ok: false, error: data.error || 'Sign in failed.' };
+      if (data.mfaRequired) return { ok: false, mfaRequired: true };
       set({ activeNoteId: null, ...EMPTY_CHAT_STATE });
       await get().hydrate({ silent: true });
       return { ok: true };

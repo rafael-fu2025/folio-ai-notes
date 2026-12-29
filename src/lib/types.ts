@@ -34,6 +34,8 @@ export interface AuthUser {
   tier?: WorkspaceTier;
   isAdmin: boolean;
   isDefaultLocal?: boolean;
+  /** True when two-factor authentication (TOTP) is enabled for this account. */
+  mfaEnabled?: boolean;
   /** Services revoked for this account by an admin (empty = all allowed). */
   disabledServices?: string[];
 }

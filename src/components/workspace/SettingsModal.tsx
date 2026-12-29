@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Database, Loader2, Lock, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Copy, Database, KeyRound, Loader2, Lock, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { SERVICE_CATALOG, serviceLabel } from '@/lib/services';
@@ -45,13 +45,139 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
   const [confirmClear, setConfirmClear] = useState(false);
   const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<{ id: string; name: string } | null>(null);
 
+  // Two-Factor Authentication (TOTP 2FA) state
+  const [mfaLoaded, setMfaLoaded] = useState(false);
+  const [mfaEnabled, setMfaEnabled] = useState(Boolean(user?.mfaEnabled));
+  const [mfaRecoveryRemaining, setMfaRecoveryRemaining] = useState(0);
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaErr, setMfaErr] = useState<string | null>(null);
+  const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[] | null>(null);
+  const [mfaDisableOpen, setMfaDisableOpen] = useState(false);
+  const [mfaDisablePassword, setMfaDisablePassword] = useState('');
+  const [mfaDisableCode, setMfaDisableCode] = useState('');
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setConfirmClear(false);
       setPendingDeleteRecipe(null);
+      setMfaErr(null);
+      setMfaSetup(null);
+      setMfaVerifyCode('');
+      setMfaRecoveryCodes(null);
+      setMfaDisableOpen(false);
+      setMfaDisablePassword('');
+      setMfaDisableCode('');
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open || tab !== 'privacy' || !user || user.isDefaultLocal) return;
+    let cancelled = false;
+    fetch('/api/auth/mfa', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { enabled?: boolean; recoveryCodesRemaining?: number } | null) => {
+        if (cancelled || !data) return;
+        setMfaEnabled(Boolean(data.enabled));
+        setMfaRecoveryRemaining(
+          typeof data.recoveryCodesRemaining === 'number' ? data.recoveryCodesRemaining : 0
+        );
+        setMfaLoaded(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, user]);
+
+  const handleStartMfaSetup = async () => {
+    setMfaBusy(true);
+    setMfaErr(null);
+    try {
+      const res = await fetch('/api/auth/mfa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'setup' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMfaErr(data.error || 'Could not start two-factor setup.');
+        return;
+      }
+      setMfaSetup({ secret: data.secret, otpauthUri: data.otpauthUri });
+      setMfaVerifyCode('');
+    } catch {
+      setMfaErr('Network error while starting two-factor setup.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleEnableMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaVerifyCode.trim() || mfaBusy) return;
+    setMfaBusy(true);
+    setMfaErr(null);
+    try {
+      const res = await fetch('/api/auth/mfa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'enable', code: mfaVerifyCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMfaErr(data.error || 'Invalid verification code.');
+        return;
+      }
+      setMfaEnabled(true);
+      setMfaSetup(null);
+      setMfaVerifyCode('');
+      const codes = Array.isArray(data.recoveryCodes) ? (data.recoveryCodes as string[]) : [];
+      setMfaRecoveryCodes(codes);
+      setMfaRecoveryRemaining(codes.length);
+      onToast('Two-factor authentication enabled. Save your recovery codes.');
+    } catch {
+      setMfaErr('Network error while enabling two-factor authentication.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleDisableMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaDisablePassword || !mfaDisableCode.trim() || mfaBusy) return;
+    setMfaBusy(true);
+    setMfaErr(null);
+    try {
+      const res = await fetch('/api/auth/mfa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'disable',
+          password: mfaDisablePassword,
+          code: mfaDisableCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMfaErr(data.error || 'Could not disable two-factor authentication.');
+        return;
+      }
+      setMfaEnabled(false);
+      setMfaRecoveryRemaining(0);
+      setMfaDisableOpen(false);
+      setMfaDisablePassword('');
+      setMfaDisableCode('');
+      setMfaRecoveryCodes(null);
+      onToast('Two-factor authentication disabled.');
+    } catch {
+      setMfaErr('Network error while disabling two-factor authentication.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -294,6 +420,229 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                     Click the lock icon in any note header to exclude that note from AI chat, summaries, and semantic search indexing.
                   </p>
                 </div>
+
+                {user && !user.isDefaultLocal && (
+                  <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                        Two-Factor Authentication (2FA)
+                      </div>
+                      <span
+                        className={`r-tag px-2 py-0.5 text-[10px] font-semibold ${
+                          mfaEnabled
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300'
+                        }`}
+                      >
+                        {mfaEnabled ? 'Enabled' : 'Off'}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-ink-600 dark:text-ink-400 leading-relaxed">
+                      Protect your account with a 6-digit authenticator code (Google Authenticator, 1Password, Authy, Bitwarden, or Apple Passwords).
+                      {mfaEnabled && mfaLoaded
+                        ? ` ${mfaRecoveryRemaining} single-use recovery code${mfaRecoveryRemaining === 1 ? '' : 's'} remaining.`
+                        : ''}
+                    </p>
+
+                    {mfaErr && (
+                      <div
+                        role="alert"
+                        className="p-2.5 r-control text-[11px] text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900"
+                      >
+                        {mfaErr}
+                      </div>
+                    )}
+
+                    {mfaRecoveryCodes && mfaRecoveryCodes.length > 0 && (
+                      <div className="p-3 r-control bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-amber-900 dark:text-amber-200">
+                            Save these recovery codes now
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(mfaRecoveryCodes.join('\n'));
+                              onToast('Recovery codes copied');
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-700 dark:text-emerald-300 hover:underline"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy All
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          Each code works once if you lose access to your authenticator app. They will not be shown again.
+                        </p>
+                        <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                          {mfaRecoveryCodes.map((code) => (
+                            <div
+                              key={code}
+                              className="px-2 py-1 r-control bg-white dark:bg-ink-900 border border-amber-200 dark:border-amber-900/70 text-center select-all"
+                            >
+                              {code}
+                            </div>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setMfaRecoveryCodes(null)}
+                          className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+                        >
+                          I saved my recovery codes
+                        </button>
+                      </div>
+                    )}
+
+                    {!mfaEnabled && !mfaSetup && (
+                      <button
+                        type="button"
+                        disabled={mfaBusy}
+                        onClick={() => void handleStartMfaSetup()}
+                        className="h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        {mfaBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Set Up Two-Factor Authentication</span>
+                      </button>
+                    )}
+
+                    {!mfaEnabled && mfaSetup && (
+                      <form onSubmit={handleEnableMfa} className="space-y-2.5 pt-1">
+                        <div className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-semibold">1. Add setup key to your authenticator app</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(mfaSetup.secret);
+                                onToast('Secret key copied');
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-600 dark:text-emerald-400 hover:underline"
+                            >
+                              <Copy className="w-3 h-3" />
+                              Copy Key
+                            </button>
+                          </div>
+                          <div className="px-2.5 py-1.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] tracking-wider break-all select-all">
+                            {mfaSetup.secret}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-ink-500 dark:text-ink-400">
+                            <span>Type: Time-based (TOTP, 6 digits, 30s)</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(mfaSetup.otpauthUri);
+                                onToast('otpauth:// URI copied');
+                              }}
+                              className="text-accent-600 dark:text-emerald-400 hover:underline"
+                            >
+                              Copy otpauth:// URI
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label htmlFor="settings-mfa-verify" className="block text-[11px] font-medium">
+                            2. Enter the 6-digit code from your app to activate
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              id="settings-mfa-verify"
+                              type="text"
+                              required
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              value={mfaVerifyCode}
+                              onChange={(e) => setMfaVerifyCode(e.target.value)}
+                              placeholder="123456"
+                              className="flex-1 h-8 px-2.5 r-control font-mono tracking-wider placeholder:font-sans placeholder:tracking-normal bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                            />
+                            <button
+                              type="submit"
+                              disabled={mfaBusy}
+                              className="h-8 px-3 r-control bg-accent-600 hover:bg-accent-700 text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                            >
+                              {mfaBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>Enable 2FA</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMfaSetup(null);
+                                setMfaVerifyCode('');
+                                setMfaErr(null);
+                              }}
+                              className="h-8 px-2.5 r-control border border-paper-300 dark:border-ink-700 text-ink-600 dark:text-ink-300"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    )}
+
+                    {mfaEnabled && !mfaDisableOpen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMfaDisableOpen(true);
+                          setMfaErr(null);
+                        }}
+                        className="h-8 px-3 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
+                      >
+                        Disable Two-Factor Authentication
+                      </button>
+                    )}
+
+                    {mfaEnabled && mfaDisableOpen && (
+                      <form onSubmit={handleDisableMfa} className="space-y-2 pt-1">
+                        <input
+                          type="password"
+                          required
+                          autoComplete="current-password"
+                          value={mfaDisablePassword}
+                          onChange={(e) => setMfaDisablePassword(e.target.value)}
+                          placeholder="Current password"
+                          className="w-full h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                        />
+                        <input
+                          type="text"
+                          required
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          value={mfaDisableCode}
+                          onChange={(e) => setMfaDisableCode(e.target.value)}
+                          placeholder="6-digit authenticator code or recovery code"
+                          className="w-full h-8 px-2.5 r-control font-mono tracking-wider placeholder:font-sans placeholder:tracking-normal bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={mfaBusy}
+                            className="h-8 px-3 r-control bg-red-600 hover:bg-red-700 text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                          >
+                            {mfaBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>Confirm Disable</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMfaDisableOpen(false);
+                              setMfaDisablePassword('');
+                              setMfaDisableCode('');
+                              setMfaErr(null);
+                            }}
+                            className="h-8 px-2.5 r-control border border-paper-300 dark:border-ink-700"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
 
                 <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 flex items-center justify-between gap-3">
                   <div>
