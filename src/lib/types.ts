@@ -174,6 +174,8 @@ export interface AiModelOption {
   logo?: string;
   /** Reference to a reusable entry in the shared model logo library. */
   logoId?: string;
+  /** When true, hidden from the workspace model selector and rejected for client requests. */
+  disabled?: boolean;
 }
 
 /** Reusable, deduplicated model logo stored once in the admin logo library. */

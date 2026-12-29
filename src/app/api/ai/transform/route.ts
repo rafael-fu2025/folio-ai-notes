@@ -3,6 +3,7 @@ import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { AiConfig, EnhanceBlock } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { requireUser } from '@/lib/auth';
 import {
   apiError,
@@ -238,14 +239,16 @@ export async function POST(req: Request) {
       temperature: Math.min(aiConfig.temperature ?? 0.3, 0.2),
     };
 
-    const res = await requestOpenAICompatible(
-      transformConfig,
-      fullUserPrompt,
-      '',
-      strictSystem,
-      undefined,
-      undefined,
-      { signal: req.signal }
+    const res = await runWithAiTelemetryContext({ userId: user.id, feature: 'transform' }, () =>
+      requestOpenAICompatible(
+        transformConfig,
+        fullUserPrompt,
+        '',
+        strictSystem,
+        undefined,
+        undefined,
+        { signal: req.signal }
+      )
     );
     if (!res.ok || !res.text) {
       return NextResponse.json(

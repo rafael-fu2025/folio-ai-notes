@@ -8,6 +8,11 @@ import {
 import { buildUserContentWithImages, isVisionUnsupportedStatus, type ChatContentPart } from '@/lib/ai/contentParts';
 import { wrapAttachmentContextBlock } from '@/lib/ai/chatAttachmentContext';
 import { FOLIO_IDENTITY_INSTRUCTION } from '@/lib/ai/identity';
+import {
+  getAiTelemetryContext,
+  recordAiRequest,
+  wrapStreamResponseWithTelemetry,
+} from '@/lib/ai/telemetry';
 
 export interface CompletionResult {
   ok: boolean;
@@ -463,6 +468,49 @@ export async function requestOpenAICompatible(
   conversationSummary?: string,
   opts: RequestOptions = {}
 ): Promise<CompletionResult> {
+  const startedAt = Date.now();
+  const ctx = getAiTelemetryContext();
+  const res = await requestOpenAICompatibleInternal(
+    config,
+    userPrompt,
+    contextText,
+    systemOverride,
+    history,
+    conversationSummary,
+    opts
+  );
+  if (res.status !== 499) {
+    const modelId = (config.model || '').trim() || 'unknown';
+    const outcome = res.ok
+      ? 'ok'
+      : res.status === 504
+      ? 'timeout'
+      : res.error && /empty completion/i.test(res.error)
+      ? 'empty'
+      : 'error';
+    recordAiRequest({
+      userId: ctx?.userId ?? null,
+      feature: ctx?.feature ?? 'ai',
+      modelId,
+      provider: config.provider || '',
+      outcome,
+      httpStatus: res.ok ? 200 : res.status ?? null,
+      latencyMs: Date.now() - startedAt,
+      errorSummary: res.ok ? '' : res.error || '',
+    });
+  }
+  return res;
+}
+
+async function requestOpenAICompatibleInternal(
+  config: AiConfig,
+  userPrompt: string,
+  contextText: string,
+  systemOverride?: string,
+  history?: ChatTurn[],
+  conversationSummary?: string,
+  opts: RequestOptions = {}
+): Promise<CompletionResult> {
   if (!(await isEndpointAllowed(config))) {
     return {
       ok: false,
@@ -702,6 +750,54 @@ export interface StreamOpenResult {
 }
 
 export async function openOpenAICompatibleStream(
+  config: AiConfig,
+  userPrompt: string,
+  contextText: string,
+  systemOverride?: string,
+  history?: ChatTurn[],
+  conversationSummary?: string,
+  opts: RequestOptions = {}
+): Promise<StreamOpenResult> {
+  const startedAt = Date.now();
+  const ctx = getAiTelemetryContext();
+  const modelId = (config.model || '').trim() || 'unknown';
+  const res = await openOpenAICompatibleStreamInternal(
+    config,
+    userPrompt,
+    contextText,
+    systemOverride,
+    history,
+    conversationSummary,
+    opts
+  );
+  if (res.ok && res.response) {
+    return {
+      ...res,
+      response: wrapStreamResponseWithTelemetry(res.response, {
+        startedAt,
+        userId: ctx?.userId ?? null,
+        feature: ctx?.feature ?? 'chat',
+        modelId,
+        provider: config.provider || '',
+      }),
+    };
+  }
+  if (res.status !== 499) {
+    recordAiRequest({
+      userId: ctx?.userId ?? null,
+      feature: ctx?.feature ?? 'chat',
+      modelId,
+      provider: config.provider || '',
+      outcome: res.status === 504 ? 'timeout' : 'error',
+      httpStatus: res.status ?? null,
+      latencyMs: Date.now() - startedAt,
+      errorSummary: res.error || '',
+    });
+  }
+  return res;
+}
+
+async function openOpenAICompatibleStreamInternal(
   config: AiConfig,
   userPrompt: string,
   contextText: string,

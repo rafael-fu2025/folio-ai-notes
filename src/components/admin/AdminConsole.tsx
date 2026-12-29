@@ -60,6 +60,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Modal } from '@/components/ui/Modal';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
+import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 
 interface AdminStats {
@@ -105,6 +106,7 @@ interface AuditEntry {
 type AdminSection =
   | 'overview'
   | 'ai'
+  | 'monitoring'
   | 'transcription'
   | 'websearch'
   | 'email'
@@ -490,6 +492,7 @@ export function AdminConsole() {
         logo: m.logo || '',
       };
       if (m.logoId) option.logoId = m.logoId;
+      if (m.disabled) option.disabled = true;
       return option;
     });
     const active = next.find((m) => m.id === activeModel) ?? next[0];
@@ -2033,6 +2036,7 @@ export function AdminConsole() {
           {([
             ['overview', 'Overview', LayoutDashboard],
             ['ai', 'AI Configuration', Cpu],
+            ['monitoring', 'AI Monitoring', Activity],
             ['transcription', 'Transcription', Mic],
             ['websearch', 'Web Search', Globe],
             ['email', 'Email', Mail],
@@ -2075,6 +2079,17 @@ export function AdminConsole() {
             >
               {loadError}
             </div>
+          )}
+
+          {section === 'monitoring' && (
+            <AiMonitoringPanel
+              onAiConfigUpdated={(aiConfig) => {
+                setSavedAi(aiConfig);
+                setDraft(aiConfig);
+              }}
+              onUserUpdated={() => void loadOverview()}
+              onToast={showToast}
+            />
           )}
 
           {section === 'overview' && stats && (

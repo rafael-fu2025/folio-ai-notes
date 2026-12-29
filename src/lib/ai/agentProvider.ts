@@ -14,6 +14,11 @@ import {
   isVisionUnsupportedStatus,
   stripImagesFromMessages,
 } from '@/lib/ai/contentParts';
+import {
+  getAiTelemetryContext,
+  recordAiRequest,
+  wrapStreamResponseWithTelemetry,
+} from '@/lib/ai/telemetry';
 import type {
   AgentToolCallRequest,
   AgentToolDefinition,
@@ -283,6 +288,41 @@ export async function openToolChatStream(
   config: AiConfig,
   req: ToolChatRequest
 ): Promise<ToolStreamOpenResult> {
+  const startedAt = Date.now();
+  const ctx = getAiTelemetryContext();
+  const modelId = (config.model || '').trim() || 'unknown';
+  const res = await openToolChatStreamInternal(config, req);
+  if (res.ok && res.response) {
+    return {
+      ...res,
+      response: wrapStreamResponseWithTelemetry(res.response, {
+        startedAt,
+        userId: ctx?.userId ?? null,
+        feature: ctx?.feature ?? 'chat',
+        modelId,
+        provider: config.provider || '',
+      }),
+    };
+  }
+  if (res.status !== 499) {
+    recordAiRequest({
+      userId: ctx?.userId ?? null,
+      feature: ctx?.feature ?? 'chat',
+      modelId,
+      provider: config.provider || '',
+      outcome: res.status === 504 ? 'timeout' : 'error',
+      httpStatus: res.status ?? null,
+      latencyMs: Date.now() - startedAt,
+      errorSummary: res.error || '',
+    });
+  }
+  return res;
+}
+
+async function openToolChatStreamInternal(
+  config: AiConfig,
+  req: ToolChatRequest
+): Promise<ToolStreamOpenResult> {
   if (!(await isEndpointAllowed(config))) {
     return { ok: false, status: 400, error: 'AI endpoint is not configured or not allowed.' };
   }
@@ -414,6 +454,39 @@ export async function openToolChatStream(
  * Non-streaming tool-capable chat completion. Useful for tests and fallbacks.
  */
 export async function requestToolChat(
+  config: AiConfig,
+  req: ToolChatRequest
+): Promise<ToolChatResponse> {
+  const startedAt = Date.now();
+  const ctx = getAiTelemetryContext();
+  const modelId = (config.model || '').trim() || 'unknown';
+  const res = await requestToolChatInternal(config, req);
+  if (res.status !== 499) {
+    const hasOutput = Boolean(
+      (res.content && res.content.trim()) || (res.toolCalls && res.toolCalls.length > 0)
+    );
+    const outcome = res.ok
+      ? hasOutput
+        ? 'ok'
+        : 'empty'
+      : res.status === 504
+      ? 'timeout'
+      : 'error';
+    recordAiRequest({
+      userId: ctx?.userId ?? null,
+      feature: ctx?.feature ?? 'chat',
+      modelId,
+      provider: config.provider || '',
+      outcome,
+      httpStatus: res.ok ? 200 : res.status ?? null,
+      latencyMs: Date.now() - startedAt,
+      errorSummary: res.ok ? (hasOutput ? '' : 'Empty completion.') : res.error || '',
+    });
+  }
+  return res;
+}
+
+async function requestToolChatInternal(
   config: AiConfig,
   req: ToolChatRequest
 ): Promise<ToolChatResponse> {

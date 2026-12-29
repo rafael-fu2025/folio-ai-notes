@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { applyRequestedModel } from '@/lib/modelOptions';
 import { openOpenAICompatibleStream } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson, ValidationError } from '@/lib/api';
 import { aiLiveNoteSchema } from '@/lib/validation';
@@ -71,14 +72,16 @@ export async function POST(req: Request) {
       transcript: noteCtx.transcript,
     });
 
-    const opened = await openOpenAICompatibleStream(
-      aiConfig,
-      prompt.user,
-      prompt.context,
-      prompt.system,
-      undefined,
-      undefined,
-      { signal: req.signal, maxTokens: 1024 }
+    const opened = await runWithAiTelemetryContext({ userId: user.id, feature: 'live-note' }, () =>
+      openOpenAICompatibleStream(
+        aiConfig,
+        prompt.user,
+        prompt.context,
+        prompt.system,
+        undefined,
+        undefined,
+        { signal: req.signal, maxTokens: 1024 }
+      )
     );
     if (!opened.ok || !opened.response) {
       return NextResponse.json(

@@ -1,0 +1,912 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Clock,
+  Eye,
+  EyeOff,
+  Flag,
+  Loader2,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  UserCheck,
+} from 'lucide-react';
+import type { AiConfig } from '@/lib/types';
+import type { ServiceKey } from '@/lib/services';
+import { CustomSelect } from '@/components/ui/CustomSelect';
+import { Modal } from '@/components/ui/Modal';
+
+interface MonitoringSummary {
+  totalRequests: number;
+  okCount: number;
+  emptyCount: number;
+  errorCount: number;
+  timeoutCount: number;
+  successRate: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+}
+
+interface ModelHealthRow {
+  modelId: string;
+  displayName: string;
+  logo: string;
+  configured: boolean;
+  disabled: boolean;
+  isDefault: boolean;
+  totalRequests: number;
+  okCount: number;
+  emptyCount: number;
+  errorCount: number;
+  timeoutCount: number;
+  successRate: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+  avgFirstTokenMs: number | null;
+  lastError: string;
+  lastErrorAt: number | null;
+  lastRequestAt: number | null;
+  health: 'healthy' | 'degraded' | 'failing' | 'idle';
+}
+
+interface UserUsageRow {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  disabled: boolean;
+  disabledServices: ServiceKey[];
+  totalRequests: number;
+  okCount: number;
+  emptyCount: number;
+  errorCount: number;
+  timeoutCount: number;
+  successRate: number;
+  avgLatencyMs: number | null;
+  topModelId: string;
+  topModelLabel: string;
+  lastRequestAt: number;
+  warningsSent: number;
+  lastWarningAt: number | null;
+}
+
+interface RecentRequestRow {
+  id: string;
+  userId: string | null;
+  userName: string;
+  userEmail: string;
+  feature: string;
+  modelId: string;
+  modelLabel: string;
+  outcome: 'ok' | 'empty' | 'error' | 'timeout';
+  httpStatus: number | null;
+  latencyMs: number;
+  firstTokenMs: number | null;
+  errorSummary: string;
+  createdAt: number;
+}
+
+interface MonitoringPayload {
+  window: '24h' | '7d' | '30d';
+  windowLabel: string;
+  summary: MonitoringSummary;
+  models: ModelHealthRow[];
+  users: UserUsageRow[];
+  recent: RecentRequestRow[];
+}
+
+interface Props {
+  onAiConfigUpdated: (aiConfig: AiConfig) => void;
+  onUserUpdated?: () => void;
+  onToast: (msg: string, ok?: boolean) => void;
+}
+
+const WARNING_REASONS = [
+  {
+    value: 'Excessive AI request volume',
+    label: 'Excessive AI request volume',
+    description: 'High burst or sustained usage above normal fair-use levels',
+  },
+  {
+    value: 'Suspected automated or scripted requests',
+    label: 'Suspected automated or scripted requests',
+    description: 'Bot-like or looped API traffic pattern detected',
+  },
+  {
+    value: 'Repeated failed or abusive prompts',
+    label: 'Repeated failed or abusive prompts',
+    description: 'Unusual error rate or policy-violating prompt pattern',
+  },
+  {
+    value: 'Fair-use policy reminder',
+    label: 'Fair-use policy reminder',
+    description: 'General courtesy notice to keep shared models responsive',
+  },
+];
+
+function formatLatency(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
+}
+
+function formatTimeAgo(ts: number | null | undefined): string {
+  if (!ts) return '—';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }: Props) {
+  const [windowKey, setWindowKey] = useState<'24h' | '7d' | '30d'>('24h');
+  const [modelFilter, setModelFilter] = useState<string>('all');
+  const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
+  const [userFilter, setUserFilter] = useState<{ id: string; label: string } | null>(null);
+  const [data, setData] = useState<MonitoringPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
+  const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+
+  // Warning email modal state
+  const [warnTarget, setWarnTarget] = useState<UserUsageRow | null>(null);
+  const [warnReason, setWarnReason] = useState<string>(WARNING_REASONS[0].value);
+  const [warnMessage, setWarnMessage] = useState('');
+  const [sendingWarn, setSendingWarn] = useState(false);
+
+  const loadMonitoring = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const qs = new URLSearchParams({ window: windowKey, limit: '50' });
+      if (modelFilter !== 'all') qs.set('model', modelFilter);
+      if (outcomeFilter !== 'all') qs.set('outcome', outcomeFilter);
+      if (userFilter) qs.set('userId', userFilter.id);
+
+      const res = await fetch(`/api/admin/ai/monitoring?${qs.toString()}`, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(json.error || 'Could not load AI monitoring metrics.');
+        return;
+      }
+      setData(json as MonitoringPayload);
+    } catch {
+      setError('Network error while loading AI monitoring metrics.');
+    } finally {
+      setLoading(false);
+    }
+  }, [windowKey, modelFilter, outcomeFilter, userFilter]);
+
+  useEffect(() => {
+    void loadMonitoring();
+  }, [loadMonitoring]);
+
+  const handleToggleModel = async (row: ModelHealthRow) => {
+    if (togglingModelId) return;
+    setTogglingModelId(row.modelId);
+    try {
+      const nextDisabled = !row.disabled;
+      const res = await fetch('/api/admin/ai/models/toggle', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ modelId: row.modelId, disabled: nextDisabled }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(json.error || 'Could not update model visibility.', false);
+        return;
+      }
+      if (json.aiConfig) {
+        onAiConfigUpdated(json.aiConfig as AiConfig);
+      }
+      onToast(
+        nextDisabled
+          ? `Disabled & hid "${row.displayName || row.modelId}" from the model selector.`
+          : `Re-enabled "${row.displayName || row.modelId}" in the model selector.`
+      );
+      await loadMonitoring();
+    } catch {
+      onToast('Network error while updating model.', false);
+    } finally {
+      setTogglingModelId(null);
+    }
+  };
+
+  const handleToggleUserAiService = async (u: UserUsageRow) => {
+    if (togglingUserId) return;
+    setTogglingUserId(u.userId);
+    try {
+      const hasBlocked = u.disabledServices.includes('ai');
+      const nextServices: ServiceKey[] = hasBlocked
+        ? u.disabledServices.filter((s) => s !== 'ai')
+        : [...u.disabledServices, 'ai'];
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(u.userId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ disabledServices: nextServices }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(json.error || 'Could not update user AI access.', false);
+        return;
+      }
+      onToast(
+        hasBlocked
+          ? `Restored AI access for ${u.email}.`
+          : `Disabled AI access for ${u.email}.`
+      );
+      onUserUpdated?.();
+      await loadMonitoring();
+    } catch {
+      onToast('Network error while updating user AI access.', false);
+    } finally {
+      setTogglingUserId(null);
+    }
+  };
+
+  const handleSendWarning = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!warnTarget || sendingWarn) return;
+    setSendingWarn(true);
+    try {
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(warnTarget.userId)}/warn-usage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            reason: warnReason,
+            message: warnMessage.trim(),
+            requestCount: warnTarget.totalRequests,
+            windowLabel: data?.windowLabel || 'last 24 hours',
+          }),
+        }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(json.error || 'Could not send usage warning email.', false);
+        return;
+      }
+      onToast(`Fair-use warning email sent to ${json.sentTo || warnTarget.email}.`);
+      setWarnTarget(null);
+      setWarnMessage('');
+      await loadMonitoring();
+    } catch {
+      onToast('Network error while sending warning email.', false);
+    } finally {
+      setSendingWarn(false);
+    }
+  };
+
+  const summary = data?.summary;
+  const unhealthyCount = (data?.models || []).filter(
+    (m) => !m.disabled && (m.health === 'failing' || m.health === 'degraded')
+  ).length;
+  const disabledModelCount = (data?.models || []).filter((m) => m.disabled).length;
+
+  const modelFilterOptions = [
+    { value: 'all', label: 'All models' },
+    ...(data?.models || []).map((m) => ({
+      value: m.modelId,
+      label: m.displayName || m.modelId,
+      description: m.displayName ? m.modelId : undefined,
+    })),
+  ];
+
+  return (
+    <div className="max-w-6xl space-y-5 text-xs">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">AI Request Monitoring</h1>
+          <p className="text-xs text-ink-500 dark:text-ink-400">
+            Track model response health, latency, and per-user request volume. Metadata only — prompts and note contents are never stored.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <CustomSelect
+            ariaLabel="Monitoring time range"
+            size="md"
+            align="right"
+            value={windowKey}
+            onChange={(v) => setWindowKey(v as '24h' | '7d' | '30d')}
+            options={[
+              { value: '24h', label: 'Last 24 hours' },
+              { value: '7d', label: 'Last 7 days' },
+              { value: '30d', label: 'Last 30 days' },
+            ]}
+          />
+          <button
+            type="button"
+            onClick={() => void loadMonitoring()}
+            disabled={loading}
+            className="h-9 px-3 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1.5 font-medium disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="p-3 r-control border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Summary KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+          <div className="text-[11px] text-ink-500 dark:text-ink-400">Total Requests</div>
+          <div className="text-2xl font-semibold tabular-nums mt-1">
+            {summary ? summary.totalRequests.toLocaleString() : '—'}
+          </div>
+          <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-1">
+            {summary
+              ? `${summary.okCount} ok · ${summary.emptyCount} empty · ${summary.errorCount + summary.timeoutCount} failed`
+              : 'Loading…'}
+          </div>
+        </div>
+
+        <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+          <div className="text-[11px] text-ink-500 dark:text-ink-400">Success Rate</div>
+          <div
+            className={`text-2xl font-semibold tabular-nums mt-1 ${
+              !summary || summary.totalRequests === 0
+                ? ''
+                : summary.successRate >= 95
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : summary.successRate >= 85
+                ? 'text-amber-700 dark:text-amber-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {summary && summary.totalRequests > 0 ? `${summary.successRate}%` : '—'}
+          </div>
+          <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-1">
+            Counts only non-empty replies
+          </div>
+        </div>
+
+        <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+          <div className="text-[11px] text-ink-500 dark:text-ink-400 flex items-center gap-1">
+            <Clock className="w-3 h-3" />
+            <span>Avg / P95 Latency</span>
+          </div>
+          <div className="text-2xl font-semibold tabular-nums mt-1">
+            {summary ? formatLatency(summary.avgLatencyMs) : '—'}
+          </div>
+          <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-1">
+            P95: {summary ? formatLatency(summary.p95LatencyMs) : '—'}
+          </div>
+        </div>
+
+        <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+          <div className="text-[11px] text-ink-500 dark:text-ink-400">Model Health</div>
+          <div className="text-2xl font-semibold tabular-nums mt-1">
+            {unhealthyCount > 0 ? (
+              <span className="text-red-600 dark:text-red-400">{unhealthyCount} degraded</span>
+            ) : (
+              <span className="text-emerald-700 dark:text-emerald-400">All healthy</span>
+            )}
+          </div>
+          <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-1">
+            {disabledModelCount} hidden from selector
+          </div>
+        </div>
+      </div>
+
+      {/* Model Health Table */}
+      <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
+        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold flex items-center gap-1.5">
+              <Activity className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+              Model Health &amp; Selector Visibility
+            </h2>
+            <p className="text-[11px] text-ink-500 dark:text-ink-400">
+              Disable misbehaving or silent-empty models in 1 click to hide them from workspace users.
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 text-[10px] uppercase tracking-wider text-ink-500">
+                <th className="py-2 px-4 font-semibold">Model</th>
+                <th className="py-2 px-3 font-semibold">Status</th>
+                <th className="py-2 px-3 font-semibold text-right">Requests</th>
+                <th className="py-2 px-3 font-semibold text-right">Success</th>
+                <th className="py-2 px-3 font-semibold text-right">Avg / P95</th>
+                <th className="py-2 px-3 font-semibold">Last Error</th>
+                <th className="py-2 px-4 font-semibold text-right">Selector</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
+              {!data || data.models.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-6 px-4 text-center text-ink-500">
+                    {loading ? 'Loading models…' : 'No models configured or logged yet.'}
+                  </td>
+                </tr>
+              ) : (
+                data.models.map((m) => (
+                  <tr
+                    key={m.modelId}
+                    className={`hover:bg-paper-50/60 dark:hover:bg-ink-950/40 ${
+                      m.disabled ? 'opacity-65' : ''
+                    }`}
+                  >
+                    <td className="py-2.5 px-4">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {m.logo ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={m.logo}
+                            alt=""
+                            className="w-5 h-5 rounded object-contain shrink-0"
+                          />
+                        ) : null}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setModelFilter((cur) => (cur === m.modelId ? 'all' : m.modelId))
+                              }
+                              className="font-semibold hover:underline text-left truncate max-w-[220px]"
+                              title="Click to filter recent requests by this model"
+                            >
+                              {m.displayName || m.modelId}
+                            </button>
+                            {m.isDefault && (
+                              <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                                Default
+                              </span>
+                            )}
+                            {m.disabled && (
+                              <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
+                                Hidden
+                              </span>
+                            )}
+                          </div>
+                          {m.displayName && (
+                            <div className="text-[10px] font-mono text-ink-500 truncate max-w-[240px]">
+                              {m.modelId}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      {m.health === 'failing' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300">
+                          <AlertTriangle className="w-3 h-3" />
+                          Failing
+                        </span>
+                      ) : m.health === 'degraded' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+                          <AlertTriangle className="w-3 h-3" />
+                          Degraded
+                        </span>
+                      ) : m.health === 'healthy' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Healthy
+                        </span>
+                      ) : (
+                        <span className="r-tag px-2 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500">
+                          No traffic
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums">
+                      <div className="font-medium">{m.totalRequests.toLocaleString()}</div>
+                      {(m.emptyCount > 0 || m.errorCount + m.timeoutCount > 0) && (
+                        <div className="text-[10px] text-ink-500">
+                          {m.emptyCount > 0 ? `${m.emptyCount} empty` : ''}
+                          {m.emptyCount > 0 && m.errorCount + m.timeoutCount > 0 ? ' · ' : ''}
+                          {m.errorCount + m.timeoutCount > 0
+                            ? `${m.errorCount + m.timeoutCount} err`
+                            : ''}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums font-medium">
+                      {m.totalRequests > 0 ? `${m.successRate}%` : '—'}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                      <div>{formatLatency(m.avgLatencyMs)}</div>
+                      <div className="text-[10px] text-ink-500">
+                        p95 {formatLatency(m.p95LatencyMs)}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 max-w-[220px]">
+                      {m.lastError ? (
+                        <div className="text-[11px] text-red-700 dark:text-red-300 truncate" title={m.lastError}>
+                          {m.lastError}
+                        </div>
+                      ) : (
+                        <span className="text-ink-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      {m.configured ? (
+                        <button
+                          type="button"
+                          disabled={togglingModelId === m.modelId}
+                          onClick={() => void handleToggleModel(m)}
+                          className={`h-7 px-2.5 r-control text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors disabled:opacity-50 ${
+                            m.disabled
+                              ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                              : 'border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-700 dark:hover:text-red-300 hover:border-red-300 dark:hover:border-red-800'
+                          }`}
+                        >
+                          {togglingModelId === m.modelId ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : m.disabled ? (
+                            <Eye className="w-3 h-3" />
+                          ) : (
+                            <EyeOff className="w-3 h-3" />
+                          )}
+                          <span>{m.disabled ? 'Re-enable' : 'Disable & Hide'}</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-ink-400">Removed</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* User Usage & Abuse Leaderboard */}
+      <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
+        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800">
+          <h2 className="text-sm font-semibold flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+            User AI Usage &amp; Abuse Watch
+          </h2>
+          <p className="text-[11px] text-ink-500 dark:text-ink-400">
+            Ranked by request volume ({data?.windowLabel || 'last 24 hours'}). Flag heavy or suspicious accounts with a fair-use warning email or temporarily revoke AI access.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 text-[10px] uppercase tracking-wider text-ink-500">
+                <th className="py-2 px-4 font-semibold">User</th>
+                <th className="py-2 px-3 font-semibold text-right">Requests</th>
+                <th className="py-2 px-3 font-semibold text-right">Success</th>
+                <th className="py-2 px-3 font-semibold">Top Model</th>
+                <th className="py-2 px-3 font-semibold">Last Request</th>
+                <th className="py-2 px-3 font-semibold text-right">Warnings</th>
+                <th className="py-2 px-4 font-semibold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
+              {!data || data.users.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-6 px-4 text-center text-ink-500">
+                    {loading
+                      ? 'Loading usage leaderboard…'
+                      : 'No user AI requests recorded in this time range yet.'}
+                  </td>
+                </tr>
+              ) : (
+                data.users.map((u) => {
+                  const aiBlocked = u.disabledServices.includes('ai');
+                  return (
+                    <tr
+                      key={u.userId}
+                      className="hover:bg-paper-50/60 dark:hover:bg-ink-950/40"
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setUserFilter((cur) =>
+                                cur?.id === u.userId ? null : { id: u.userId, label: u.email }
+                              )
+                            }
+                            className="font-semibold hover:underline text-left"
+                            title="Click to filter recent requests by this user"
+                          >
+                            {u.name}
+                          </button>
+                          {aiBlocked && (
+                            <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+                              AI Revoked
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-ink-500">{u.email}</div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums font-semibold">
+                        {u.totalRequests.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">
+                        {u.successRate}%
+                      </td>
+                      <td className="py-2.5 px-3 max-w-[180px] truncate" title={u.topModelId}>
+                        {u.topModelLabel || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap text-ink-500">
+                        {formatTimeAgo(u.lastRequestAt)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">
+                        {u.warningsSent > 0 ? (
+                          <span className="r-tag px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
+                            {u.warningsSent}
+                          </span>
+                        ) : (
+                          <span className="text-ink-400">0</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWarnTarget(u);
+                              setWarnReason(WARNING_REASONS[0].value);
+                              setWarnMessage('');
+                            }}
+                            className="h-7 px-2.5 r-control border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-medium inline-flex items-center gap-1"
+                          >
+                            <Flag className="w-3 h-3" />
+                            <span>Warn</span>
+                          </button>
+                          {u.role !== 'owner' && (
+                            <button
+                              type="button"
+                              disabled={togglingUserId === u.userId}
+                              onClick={() => void handleToggleUserAiService(u)}
+                              className={`h-7 px-2.5 r-control border text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 ${
+                                aiBlocked
+                                  ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                  : 'border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40'
+                              }`}
+                            >
+                              {togglingUserId === u.userId ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : aiBlocked ? (
+                                <UserCheck className="w-3 h-3" />
+                              ) : (
+                                <Ban className="w-3 h-3" />
+                              )}
+                              <span>{aiBlocked ? 'Restore AI' : 'Block AI'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Recent Requests Feed */}
+      <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
+        <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">Recent AI Requests</h2>
+            {userFilter && (
+              <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-accent-700 dark:text-emerald-300">
+                <span>Filtered to user: {userFilter.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setUserFilter(null)}
+                  className="underline hover:no-underline"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <CustomSelect
+              ariaLabel="Filter by model"
+              size="sm"
+              align="right"
+              value={modelFilter}
+              onChange={setModelFilter}
+              options={modelFilterOptions}
+            />
+            <CustomSelect
+              ariaLabel="Filter by outcome"
+              size="sm"
+              align="right"
+              value={outcomeFilter}
+              onChange={setOutcomeFilter}
+              options={[
+                { value: 'all', label: 'All outcomes' },
+                { value: 'ok', label: 'Succeeded' },
+                { value: 'empty', label: 'Empty response' },
+                { value: 'error', label: 'Error' },
+                { value: 'timeout', label: 'Timeout' },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 text-[10px] uppercase tracking-wider text-ink-500">
+                <th className="py-2 px-4 font-semibold">Time</th>
+                <th className="py-2 px-3 font-semibold">User</th>
+                <th className="py-2 px-3 font-semibold">Feature</th>
+                <th className="py-2 px-3 font-semibold">Model</th>
+                <th className="py-2 px-3 font-semibold">Outcome</th>
+                <th className="py-2 px-3 font-semibold text-right">Latency</th>
+                <th className="py-2 px-4 font-semibold">Detail</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
+              {!data || data.recent.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-6 px-4 text-center text-ink-500">
+                    {loading ? 'Loading recent requests…' : 'No matching AI requests found.'}
+                  </td>
+                </tr>
+              ) : (
+                data.recent.map((r) => (
+                  <tr key={r.id} className="hover:bg-paper-50/60 dark:hover:bg-ink-950/40">
+                    <td className="py-2 px-4 whitespace-nowrap text-ink-500">
+                      {formatTimeAgo(r.createdAt)}
+                    </td>
+                    <td className="py-2 px-3 max-w-[160px] truncate" title={r.userEmail}>
+                      {r.userName}
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
+                        {r.feature}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 max-w-[180px] truncate" title={r.modelId}>
+                      {r.modelLabel}
+                    </td>
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <span
+                        className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${
+                          r.outcome === 'ok'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                            : r.outcome === 'empty'
+                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                            : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {r.outcome === 'ok'
+                          ? 'OK'
+                          : r.outcome === 'empty'
+                          ? 'Empty'
+                          : r.outcome === 'timeout'
+                          ? 'Timeout'
+                          : r.httpStatus
+                          ? `HTTP ${r.httpStatus}`
+                          : 'Error'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">
+                      {formatLatency(r.latencyMs)}
+                    </td>
+                    <td
+                      className="py-2 px-4 max-w-[240px] truncate text-[11px] text-ink-500"
+                      title={r.errorSummary}
+                    >
+                      {r.errorSummary || '—'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Fair-Use Warning Email Modal */}
+      <Modal
+        open={Boolean(warnTarget)}
+        onClose={() => !sendingWarn && setWarnTarget(null)}
+        busy={sendingWarn}
+        className="max-w-md"
+        title={
+          <span className="inline-flex items-center gap-2">
+            <Flag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            Send Fair-Use Warning Email
+          </span>
+        }
+      >
+        {warnTarget && (
+          <form onSubmit={handleSendWarning} className="p-5 space-y-3.5 text-xs">
+            <div className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-0.5">
+              <div className="font-semibold">{warnTarget.name}</div>
+              <div className="text-[11px] text-ink-500">{warnTarget.email}</div>
+              <div className="text-[10px] text-ink-500 pt-1">
+                {warnTarget.totalRequests.toLocaleString()} AI requests in {data?.windowLabel || 'last 24 hours'} · {warnTarget.warningsSent} prior warning{warnTarget.warningsSent === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-medium">Warning Reason</label>
+              <CustomSelect
+                ariaLabel="Warning reason"
+                size="md"
+                fullWidth
+                value={warnReason}
+                onChange={setWarnReason}
+                options={WARNING_REASONS}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="warn-usage-message" className="block text-[11px] font-medium">
+                Additional Note <span className="font-normal text-ink-500">(optional)</span>
+              </label>
+              <textarea
+                id="warn-usage-message"
+                rows={3}
+                maxLength={1500}
+                value={warnMessage}
+                onChange={(e) => setWarnMessage(e.target.value)}
+                placeholder="Add any specific guidance or follow-up details for this user..."
+                className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 resize-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={sendingWarn}
+                onClick={() => setWarnTarget(null)}
+                className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendingWarn}
+                className="h-8 px-3.5 r-control bg-amber-600 hover:bg-amber-700 text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {sendingWarn ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>Send Warning Email</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+    </div>
+  );
+}

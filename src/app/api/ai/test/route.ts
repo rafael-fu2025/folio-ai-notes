@@ -1,6 +1,7 @@
 import { requireAdminUser } from '@/lib/auth';
 import { NextResponse } from 'next/server';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { mergeAiConfigSecrets, AiConfigMergeInput } from '@/lib/aiConfigMask';
 import { getAvailableModelOptions, modelDisplayLabel } from '@/lib/modelOptions';
@@ -17,7 +18,7 @@ const testBodySchema = z
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    await requireAdminUser();
+    const admin = await requireAdminUser();
     await enforceRateLimitAsync(req, 'ai-test', { max: 30, windowMs: 60_000 });
 
     const parsedBody = await readJson(req, testBodySchema, AI_CONFIG_MAX_REQUEST_BYTES);
@@ -45,14 +46,16 @@ export async function POST(req: Request) {
       throw err;
     }
 
-    const res = await requestOpenAICompatible(
-      merged,
-      'Reply with OK.',
-      'Connection health check',
-      undefined,
-      undefined,
-      undefined,
-      { timeoutMs: 45_000 }
+    const res = await runWithAiTelemetryContext({ userId: admin.id, feature: 'admin-test' }, () =>
+      requestOpenAICompatible(
+        merged,
+        'Reply with OK.',
+        'Connection health check',
+        undefined,
+        undefined,
+        undefined,
+        { timeoutMs: 45_000 }
+      )
     );
     if (res.ok) {
       // Never echo the raw model id back to the admin UI — use its display name.

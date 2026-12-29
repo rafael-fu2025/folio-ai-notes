@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Eye,
+  EyeOff,
   GripVertical,
   Image as ImageIcon,
   Images,
@@ -110,13 +112,33 @@ export function ModelOptionsEditor({
   }, [fetchedModels, search]);
 
   const commit = (nextModels: AiModelOption[], preferredActive?: string) => {
+    const enabled = nextModels.filter((m) => !m.disabled);
+    const pool = enabled.length > 0 ? enabled : nextModels;
     const preferred =
-      preferredActive && nextModels.some((m) => m.id === preferredActive)
+      preferredActive && pool.some((m) => m.id === preferredActive)
         ? preferredActive
-        : nextModels.some((m) => m.id === activeModel)
+        : pool.some((m) => m.id === activeModel)
         ? activeModel
-        : nextModels[0]?.id || '';
+        : pool[0]?.id || '';
     onChange(nextModels, preferred);
+  };
+
+  const toggleDisabled = (id: string) => {
+    const target = models.find((m) => m.id === id);
+    if (!target) return;
+    const nextDisabled = !target.disabled;
+    const nextModels: AiModelOption[] = models.map((m) => {
+      if (m.id !== id) return m;
+      if (nextDisabled) return { ...m, disabled: true };
+      const copy: AiModelOption = { ...m };
+      delete copy.disabled;
+      return copy;
+    });
+    if (nextDisabled && nextModels.every((m) => m.disabled)) {
+      onToast('Keep at least one model enabled for workspace users.', false);
+      return;
+    }
+    commit(nextModels, activeModel === id && nextDisabled ? undefined : activeModel);
   };
 
   const toggleModel = (id: string) => {
@@ -457,17 +479,50 @@ export function ModelOptionsEditor({
                     type="radio"
                     name="admin-active-model"
                     checked={isActive}
+                    disabled={Boolean(m.disabled)}
                     onChange={() => commit(models, m.id)}
                     aria-label={`Use ${m.id} as default model`}
-                    title="Default model used by workspace features"
-                    className="accent-[#2F5D50] shrink-0"
+                    title={
+                      m.disabled
+                        ? 'Re-enable this model before setting it as default'
+                        : 'Default model used by workspace features'
+                    }
+                    className="accent-[#2F5D50] shrink-0 disabled:opacity-40"
                   />
-                  <span className="font-mono text-[11px] truncate flex-1 min-w-0">{m.id}</span>
-                  {isActive && (
+                  <span
+                    className={`font-mono text-[11px] truncate flex-1 min-w-0 ${
+                      m.disabled ? 'line-through text-ink-400' : ''
+                    }`}
+                  >
+                    {m.id}
+                  </span>
+                  {m.disabled && (
+                    <span className="shrink-0 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
+                      Hidden
+                    </span>
+                  )}
+                  {isActive && !m.disabled && (
                     <span className="shrink-0 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-accent-600 text-white">
                       Default
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => toggleDisabled(m.id)}
+                    aria-label={m.disabled ? `Show model ${m.id}` : `Disable and hide model ${m.id}`}
+                    title={m.disabled ? 'Re-enable in selector' : 'Disable & hide from selector'}
+                    className={`shrink-0 p-1 r-tag transition-colors ${
+                      m.disabled
+                        ? 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                        : 'text-ink-500 dark:text-ink-400 hover:text-amber-700 dark:hover:text-amber-300'
+                    }`}
+                  >
+                    {m.disabled ? (
+                      <Eye className="w-3 h-3" aria-hidden="true" />
+                    ) : (
+                      <EyeOff className="w-3 h-3" aria-hidden="true" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => moveBy(index, -1)}

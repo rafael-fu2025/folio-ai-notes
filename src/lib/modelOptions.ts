@@ -22,7 +22,13 @@ export function sanitizeModelOptions(input: unknown): AiModelOption[] {
   const seen = new Set<string>();
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const rec = item as { id?: unknown; displayName?: unknown; logo?: unknown; logoId?: unknown };
+    const rec = item as {
+      id?: unknown;
+      displayName?: unknown;
+      logo?: unknown;
+      logoId?: unknown;
+      disabled?: unknown;
+    };
     const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 200) : '';
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -34,6 +40,7 @@ export function sanitizeModelOptions(input: unknown): AiModelOption[] {
     const logoId = /^[A-Za-z0-9_-]{1,64}$/.test(logoIdRaw) ? logoIdRaw : '';
     const option: AiModelOption = { id, displayName, logo };
     if (logoId) option.logoId = logoId;
+    if (rec.disabled === true) option.disabled = true;
     out.push(option);
     if (out.length >= MAX_MODEL_OPTIONS) break;
   }
@@ -65,38 +72,51 @@ export function getAvailableModelOptions(
   ];
 }
 
-/** Resolve the active model option (requested id -> default -> first available). */
+/** Enabled models only (excludes admin-disabled models hidden from the workspace selector). */
+export function getEnabledModelOptions(
+  config: ModelConfigLike | null | undefined
+): AiModelOption[] {
+  return getAvailableModelOptions(config).filter((m) => !m.disabled);
+}
+
+/** Resolve the active enabled model option (requested id -> default -> first enabled). */
 export function resolveModelSelection(
   config: ModelConfigLike | null | undefined,
   modelId?: string | null
 ): AiModelOption | null {
-  const options = getAvailableModelOptions(config);
-  if (options.length === 0) return null;
+  const all = getAvailableModelOptions(config);
+  if (all.length === 0) return null;
+  const enabled = all.filter((m) => !m.disabled);
+  const pool = enabled.length > 0 ? enabled : all;
   const requested = (modelId || '').trim();
   if (requested) {
-    const match = options.find((m) => m.id === requested);
+    const match = pool.find((m) => m.id === requested);
     if (match) return match;
   }
   const configured = (config?.model || '').trim();
-  return options.find((m) => m.id === configured) ?? options[0];
+  return pool.find((m) => m.id === configured) ?? pool[0];
 }
 
 /**
  * Apply an optional client-requested model id if it belongs to the provider's
- * configured model list. Unknown ids are ignored (default model is used).
+ * enabled model list. Disabled or unknown ids are ignored (active enabled default is used).
  */
 export function applyRequestedModel(config: AiConfig, requestedModel?: string | null): AiConfig {
+  const all = getAvailableModelOptions(config);
+  const enabled = all.filter((m) => !m.disabled);
+  const pool = enabled.length > 0 ? enabled : all;
   const requested = (requestedModel || '').trim();
-  if (!requested) return config;
-  const options = getAvailableModelOptions(config);
-  const match = options.find((m) => m.id === requested);
+  const match =
+    (requested ? pool.find((m) => m.id === requested) : null) ||
+    pool.find((m) => m.id === (config.model || '').trim()) ||
+    pool[0];
   if (!match) return config;
   return {
     ...config,
     model: match.id,
     modelDisplayName: match.displayName || '',
     modelLogo: match.logo || '',
-    models: options,
+    models: pool,
   };
 }
 

@@ -11,6 +11,7 @@ import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { z } from 'zod';
 import { requireServiceUser } from '@/lib/serviceGuards';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 
 const flashcardSchema = z.object({
   front: z.string().trim().min(1).max(5000),
@@ -54,6 +55,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('study');
+    return await runWithAiTelemetryContext({ userId: user.id, feature: 'study' }, async () => {
     await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-study', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiStudySchema, 250_000);
@@ -213,6 +215,7 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ error: 'Unsupported study action.' }, { status: 400 });
+    });
   } catch (err) {
     return apiError(err);
   }

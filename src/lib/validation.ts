@@ -204,6 +204,7 @@ export const aiModelOptionSchema = z.object({
   id: z.string().trim().min(1).max(200),
   displayName: z.string().trim().max(120).optional(),
   logoId: z.string().trim().max(64).optional(),
+  disabled: z.boolean().optional(),
   logo: z
     .string()
     .trim()
