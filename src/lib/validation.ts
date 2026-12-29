@@ -33,16 +33,19 @@ export const registerSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   /** Optional owner-bootstrap token for production deployments (FOLIO_BOOTSTRAP_TOKEN). */
   bootstrapToken: z.string().trim().max(256).optional(),
+  turnstileToken: z.string().trim().max(4096).optional(),
 });
 
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().min(1).max(254),
   password: z.string().min(1).max(128),
   totpCode: z.string().trim().max(32).optional(),
+  turnstileToken: z.string().trim().max(4096).optional(),
 });
 
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
+  turnstileToken: z.string().trim().max(4096).optional(),
 });
 
 export const resetPasswordSchema = z.object({

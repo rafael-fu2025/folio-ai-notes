@@ -17,6 +17,7 @@ import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit
 import { normalizeTier } from '@/lib/tiers';
 import { sanitizeDisabledServices } from '@/lib/services';
 import { findMatchingRecoveryHashIndex, verifyTotpCode } from '@/lib/totp';
+import { verifyTurnstileToken } from '@/lib/turnstile';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +25,8 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     await enforceRateLimitAsync(req, 'auth:login:ip', { max: 10, windowMs: 5 * 60 * 1000 });
-    const { email, password, totpCode } = await readJson(req, loginSchema);
+    const { email, password, totpCode, turnstileToken } = await readJson(req, loginSchema);
+    await verifyTurnstileToken(req, turnstileToken);
     await enforceRateLimitKeyAsync(`auth:login:email:${email}`, { max: 5, windowMs: 15 * 60 * 1000 });
 
     await ensureDatabaseReady();

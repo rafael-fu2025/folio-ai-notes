@@ -25,6 +25,7 @@ import {
 import { AuthUser } from '@/lib/types';
 import { SERVICE_CATALOG } from '@/lib/services';
 import { Modal } from '@/components/ui/Modal';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 
 /* ── Web Clipper Modal ─────────────────────────────────────────── */
 
@@ -721,10 +722,19 @@ interface AccountModalProps {
   onLogin: (
     email: string,
     password: string,
-    totpCode?: string
+    totpCode?: string,
+    turnstileToken?: string
   ) => Promise<{ ok: boolean; mfaRequired?: boolean; error?: string }>;
-  onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  onForgotPassword?: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onRegister: (
+    name: string,
+    email: string,
+    password: string,
+    turnstileToken?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onForgotPassword?: (
+    email: string,
+    turnstileToken?: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onLogout: () => Promise<void>;
   onToast: (msg: string) => void;
 }
@@ -749,6 +759,15 @@ export function AccountModal({
   const [err, setErr] = useState<string | null>(null);
   const [forgotBusy, setForgotBusy] = useState(false);
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const [authProviders, setAuthProviders] = useState<{
+    google: boolean;
+    github: boolean;
+    turnstileSiteKey: string | null;
+  }>({ google: false, github: false, turnstileSiteKey: null });
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
+
+  const isSignedInAccount = Boolean(user && !user.isDefaultLocal);
 
   useEffect(() => {
     if (open) {
@@ -762,12 +781,39 @@ export function AccountModal({
       setBusy(false);
       setForgotBusy(false);
       setForgotMsg(null);
+      setTurnstileToken('');
+      setTurnstileReset((k) => k + 1);
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open || isSignedInAccount) return;
+    let cancelled = false;
+    fetch('/api/auth/providers', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { google?: boolean; github?: boolean; turnstileSiteKey?: string | null } | null) => {
+        if (!cancelled && data) {
+          setAuthProviders({
+            google: Boolean(data.google),
+            github: Boolean(data.github),
+            turnstileSiteKey: data.turnstileSiteKey || null,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isSignedInAccount]);
+
   if (!open) return null;
 
-  const isSignedInAccount = Boolean(user && !user.isDefaultLocal);
+  const resetTurnstile = () => {
+    if (authProviders.turnstileSiteKey) {
+      setTurnstileToken('');
+      setTurnstileReset((k) => k + 1);
+    }
+  };
 
   const handleForgotPassword = async () => {
     const target = email.trim();
@@ -776,11 +822,16 @@ export function AccountModal({
       setErr('Enter your email address first, then choose “Forgot password?”.');
       return;
     }
+    if (authProviders.turnstileSiteKey && !turnstileToken) {
+      setErr('Please complete the bot verification check first.');
+      return;
+    }
     setForgotBusy(true);
     setErr(null);
     setForgotMsg(null);
     try {
-      const res = await onForgotPassword(target);
+      const res = await onForgotPassword(target, turnstileToken || undefined);
+      resetTurnstile();
       if (res.ok) {
         setForgotMsg(
           res.message || 'If an account exists for that email, a password reset link is on its way.'
@@ -796,21 +847,36 @@ export function AccountModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authProviders.turnstileSiteKey && !turnstileToken) {
+      setErr('Please complete the bot verification check.');
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
       if (mode === 'register') {
-        const res = await onRegister(name.trim(), email.trim(), password);
+        const res = await onRegister(
+          name.trim(),
+          email.trim(),
+          password,
+          turnstileToken || undefined
+        );
         if (res.ok) {
           onToast('Account created and signed in.');
           setPassword('');
           onClose();
         } else {
           setErr(res.error || 'Authentication failed.');
+          resetTurnstile();
         }
         return;
       }
-      const res = await onLogin(email.trim(), password, mfaRequired ? totpCode.trim() : undefined);
+      const res = await onLogin(
+        email.trim(),
+        password,
+        mfaRequired ? totpCode.trim() : undefined,
+        turnstileToken || undefined
+      );
       if (res.ok) {
         onToast('Signed in.');
         setPassword('');
@@ -820,8 +886,10 @@ export function AccountModal({
       } else if (res.mfaRequired) {
         setMfaRequired(true);
         setErr(null);
+        resetTurnstile();
       } else {
         setErr(res.error || 'Authentication failed.');
+        resetTurnstile();
       }
     } finally {
       setBusy(false);
@@ -971,11 +1039,25 @@ export function AccountModal({
                   {forgotMsg}
                 </div>
               )}
+              {authProviders.turnstileSiteKey && (
+                <div className="pt-1 flex justify-center">
+                  <TurnstileWidget
+                    siteKey={authProviders.turnstileSiteKey}
+                    darkMode={
+                      typeof document !== 'undefined' &&
+                      document.documentElement.classList.contains('dark')
+                    }
+                    resetKey={turnstileReset}
+                    onToken={setTurnstileToken}
+                    onExpire={() => setTurnstileToken('')}
+                  />
+                </div>
+              )}
               {err && <div className="text-xs text-red-600 dark:text-red-400">{err}</div>}
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full h-9 px-3 r-control text-xs bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-1.5"
+                disabled={busy || (Boolean(authProviders.turnstileSiteKey) && !turnstileToken)}
+                className="w-full h-9 px-3 r-control text-xs bg-ink-900 text-paper-50 dark:bg-paper-100 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
               >
                 {busy ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -986,6 +1068,35 @@ export function AccountModal({
                 )}
                 {mode === 'register' ? 'Create Account' : mfaRequired ? 'Verify & Sign In' : 'Sign In'}
               </button>
+              {(authProviders.google || authProviders.github) && (
+                <div className="pt-2 space-y-2">
+                  <div className="flex items-center gap-2 text-[10px] text-ink-400">
+                    <span className="flex-1 h-px bg-paper-200 dark:bg-ink-800" />
+                    <span>or continue with</span>
+                    <span className="flex-1 h-px bg-paper-200 dark:bg-ink-800" />
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {authProviders.google && (
+                      <button
+                        type="button"
+                        onClick={() => window.location.assign('/api/auth/oauth/google')}
+                        className="w-full h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center justify-center font-medium"
+                      >
+                        Continue with Google
+                      </button>
+                    )}
+                    {authProviders.github && (
+                      <button
+                        type="button"
+                        onClick={() => window.location.assign('/api/auth/oauth/github')}
+                        className="w-full h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center justify-center font-medium"
+                      >
+                        Continue with GitHub
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </form>
           </div>
         )}

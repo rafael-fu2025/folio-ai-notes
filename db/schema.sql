@@ -70,6 +70,19 @@ CREATE TABLE IF NOT EXISTS user_api_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_user_api_tokens_user ON user_api_tokens (user_id, created_at DESC);
 
+-- OAuth provider links for Google & GitHub sign-in (migration 27)
+CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider         TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+  provider_user_id TEXT NOT NULL,
+  email            TEXT NOT NULL DEFAULT '',
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (provider, provider_user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts (user_id);
+
 -- AI request health & usage telemetry (metadata only, migration 26)
 CREATE TABLE IF NOT EXISTS ai_request_logs (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -1043,6 +1043,28 @@ const aiRequestLogsMigration: Migration = {
   },
 };
 
+/**
+ * Version 27: OAuth provider account links (Google & GitHub sign-in).
+ */
+const userOAuthAccountsMigration: Migration = {
+  version: 27,
+  name: 'user-oauth-accounts',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+        id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider         TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+        provider_user_id TEXT NOT NULL,
+        email            TEXT NOT NULL DEFAULT '',
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (provider, provider_user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts (user_id);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1070,6 +1092,7 @@ export const MIGRATIONS: Migration[] = [
   userMfaMigration,
   userMcpTokensMigration,
   aiRequestLogsMigration,
+  userOAuthAccountsMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -12,6 +12,7 @@ import {
   hashResetToken,
   resetTokenExpiry,
 } from '@/lib/passwordReset';
+import { verifyTurnstileToken } from '@/lib/turnstile';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +23,8 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     await enforceRateLimitAsync(req, 'auth:forgot:ip', { max: 5, windowMs: 15 * 60 * 1000 });
-    const { email } = await readJson(req, forgotPasswordSchema);
+    const { email, turnstileToken } = await readJson(req, forgotPasswordSchema);
+    await verifyTurnstileToken(req, turnstileToken);
     await enforceRateLimitKeyAsync(`auth:forgot:email:${email}`, {
       max: 3,
       windowMs: 15 * 60 * 1000,

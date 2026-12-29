@@ -143,6 +143,7 @@ import { ChatThread } from '@/components/workspace/chat/ChatThread';
 import { ChatComposer } from '@/components/workspace/chat/ChatComposer';
 import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, ContextMenuState, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { Tooltip } from '@/components/ui/Tooltip';
@@ -221,16 +222,69 @@ function settleToolCalls(toolCalls?: AgentToolCall[]): AgentToolCall[] | undefin
   );
 }
 
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  oauth_cancelled: 'Sign-in was cancelled.',
+  oauth_state_mismatch: 'Your sign-in session expired. Please try again.',
+  oauth_invalid_callback: 'Incomplete sign-in response. Please try again.',
+  email_not_verified:
+    'Your provider account must have a verified email address to sign in to Folio.',
+  registration_disabled: 'New account registration is currently disabled by an administrator.',
+  account_disabled: 'This account has been disabled. Contact your workspace administrator.',
+  provider_not_configured: 'This sign-in provider is not configured.',
+  oauth_failed: 'Could not complete sign-in with that provider. Please try again.',
+};
+
+function GoogleIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+      />
+    </svg>
+  );
+}
+
+function GitHubIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 1.27a11 11 0 0 0-3.48 21.46c.55.09.73-.28.73-.55v-1.84c-3.03.64-3.67-1.46-3.67-1.46-.55-1.29-1.28-1.65-1.28-1.65-.92-.65.1-.65.1-.65 1.1 0 1.73 1.1 1.73 1.1.92 1.65 2.57 1.2 3.21.92a2 2 0 0 1 .64-1.47c-2.47-.27-5.04-1.19-5.04-5.5 0-1.1.46-2.1 1.2-2.84a3.76 3.76 0 0 1 0-2.93s.91-.28 3.11 1.1c1.8-.49 3.7-.49 5.5 0 2.1-1.38 3.02-1.1 3.02-1.1a3.76 3.76 0 0 1 0 2.93c.83.74 1.2 1.74 1.2 2.94 0 4.21-2.57 5.13-5.04 5.4.45.37.82.92.82 2.02v3.03c0 .27.1.64.73.55A11 11 0 0 0 12 1.27" />
+    </svg>
+  );
+}
+
 interface AuthScreenProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   onLogin: (
     email: string,
     password: string,
-    totpCode?: string
+    totpCode?: string,
+    turnstileToken?: string
   ) => Promise<{ ok: boolean; mfaRequired?: boolean; error?: string }>;
-  onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  onForgotPassword: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onRegister: (
+    name: string,
+    email: string,
+    password: string,
+    turnstileToken?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onCompleteOAuthMfa: (totpCode: string) => Promise<{ ok: boolean; error?: string }>;
+  onForgotPassword: (
+    email: string,
+    turnstileToken?: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onToast: (msg: string) => void;
 }
 
@@ -239,6 +293,7 @@ function AuthScreen({
   onToggleDarkMode,
   onLogin,
   onRegister,
+  onCompleteOAuthMfa,
   onForgotPassword,
   onToast,
 }: AuthScreenProps) {
@@ -247,18 +302,83 @@ function AuthScreen({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [oauthMfaPending, setOauthMfaPending] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [forgotSent, setForgotSent] = useState<string | null>(null);
+  const [providers, setProviders] = useState<{
+    google: boolean;
+    github: boolean;
+    turnstileSiteKey: string | null;
+  }>({ google: false, github: false, turnstileSiteKey: null });
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/providers', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: { google?: boolean; github?: boolean; turnstileSiteKey?: string | null } | null
+        ) => {
+          if (cancelled || !data) return;
+          setProviders({
+            google: Boolean(data.google),
+            github: Boolean(data.github),
+            turnstileSiteKey:
+              typeof data.turnstileSiteKey === 'string' && data.turnstileSiteKey
+                ? data.turnstileSiteKey
+                : null,
+          });
+        }
+      )
+      .catch(() => {});
+
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const authError = params.get('auth_error');
+      const oauthMfa = params.get('oauth_mfa');
+      if (authError) {
+        setErr(OAUTH_ERROR_MESSAGES[authError] || OAUTH_ERROR_MESSAGES.oauth_failed);
+      }
+      if (oauthMfa === '1') {
+        setOauthMfaPending(true);
+        setErr(null);
+      }
+      if (authError || oauthMfa) {
+        params.delete('auth_error');
+        params.delete('oauth_mfa');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`;
+        try {
+          window.history.replaceState(null, '', nextUrl);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const resetTurnstile = () => {
+    setTurnstileToken('');
+    setTurnstileResetKey((k) => k + 1);
+  };
 
   const switchMode = (next: 'login' | 'register' | 'forgot') => {
     setMode(next);
     setErr(null);
     setForgotSent(null);
     setMfaRequired(false);
+    setOauthMfaPending(false);
     setTotpCode('');
+    resetTurnstile();
     if (next === 'forgot') setPassword('');
   };
 
@@ -268,8 +388,20 @@ function AuthScreen({
     setBusy(true);
     setErr(null);
     try {
+      if (oauthMfaPending) {
+        const res = await onCompleteOAuthMfa(totpCode.trim());
+        if (res.ok) {
+          onToast('Signed in.');
+          setTotpCode('');
+          setOauthMfaPending(false);
+        } else {
+          setErr(res.error || 'Verification failed.');
+        }
+        return;
+      }
+      const tokenArg = providers.turnstileSiteKey ? turnstileToken : undefined;
       if (mode === 'forgot') {
-        const res = await onForgotPassword(email.trim());
+        const res = await onForgotPassword(email.trim(), tokenArg);
         if (res.ok) {
           setForgotSent(
             res.message ||
@@ -277,20 +409,27 @@ function AuthScreen({
           );
         } else {
           setErr(res.error || 'Could not send the reset email.');
+          resetTurnstile();
         }
         return;
       }
       if (mode === 'register') {
-        const res = await onRegister(name.trim(), email.trim(), password);
+        const res = await onRegister(name.trim(), email.trim(), password, tokenArg);
         if (res.ok) {
           onToast('Account created and signed in.');
           setPassword('');
         } else {
           setErr(res.error || 'Authentication failed.');
+          resetTurnstile();
         }
         return;
       }
-      const res = await onLogin(email.trim(), password, mfaRequired ? totpCode.trim() : undefined);
+      const res = await onLogin(
+        email.trim(),
+        password,
+        mfaRequired ? totpCode.trim() : undefined,
+        tokenArg
+      );
       if (res.ok) {
         onToast('Signed in.');
         setPassword('');
@@ -299,8 +438,10 @@ function AuthScreen({
       } else if (res.mfaRequired) {
         setMfaRequired(true);
         setErr(null);
+        resetTurnstile();
       } else {
         setErr(res.error || 'Authentication failed.');
+        resetTurnstile();
       }
     } finally {
       setBusy(false);
@@ -405,7 +546,57 @@ function AuthScreen({
               </button>
             )}
 
-            {mode === 'forgot' && forgotSent ? (
+            {oauthMfaPending ? (
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="folio-oauth-totp" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+                    Two-Factor Verification
+                  </label>
+                  <input
+                    id="folio-oauth-totp"
+                    type="text"
+                    required
+                    autoFocus
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="6-digit code or recovery code"
+                    className="w-full h-10 px-3 r-control text-xs font-mono tracking-wider text-ink-900 dark:text-paper-50 placeholder:font-sans placeholder:tracking-normal placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-accent-600/60 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                  />
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                    Enter the 6-digit code from your authenticator app to finish signing in.
+                  </p>
+                </div>
+
+                {err && (
+                  <div
+                    role="alert"
+                    className="p-2.5 r-control text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-start gap-2"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{err}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  aria-busy={busy}
+                  className="relative overflow-hidden w-full h-10 px-4 r-control text-xs font-medium text-white inline-flex items-center justify-center gap-2 border border-white/25 dark:border-emerald-300/20 bg-gradient-to-b from-[#3a7363] via-accent-600 to-accent-700 hover:from-[#407e6d] hover:via-[#2a5448] hover:to-[#1e3f35] shadow-[0_8px_20px_-6px_rgba(47,93,80,0.55),0_1px_0_rgba(255,255,255,0.38)_inset,0_-1px_0_rgba(0,0,0,0.22)_inset] active:scale-[0.99] disabled:opacity-60 transition-all"
+                >
+                  {busy && <Loader2 className="relative z-10 w-3.5 h-3.5 animate-spin" />}
+                  <span className="relative z-10">Verify &amp; Sign In</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="w-full text-center text-[11px] font-medium text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-paper-100"
+                >
+                  Back to sign in
+                </button>
+              </form>
+            ) : mode === 'forgot' && forgotSent ? (
               <div className="space-y-4">
                 <div
                   role="status"
@@ -426,6 +617,41 @@ function AuthScreen({
                 </button>
               </div>
             ) : (
+            <div className="space-y-4">
+              {mode !== 'forgot' && (providers.google || providers.github) && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 gap-2">
+                    {providers.google && (
+                      <button
+                        type="button"
+                        onClick={() => window.location.assign('/api/auth/oauth/google')}
+                        className="w-full h-10 px-3 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-950 hover:bg-paper-50 dark:hover:bg-ink-800 text-xs font-medium text-ink-800 dark:text-paper-100 inline-flex items-center justify-center gap-2.5 transition-colors"
+                      >
+                        <GoogleIcon />
+                        <span>Continue with Google</span>
+                      </button>
+                    )}
+                    {providers.github && (
+                      <button
+                        type="button"
+                        onClick={() => window.location.assign('/api/auth/oauth/github')}
+                        className="w-full h-10 px-3 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-950 hover:bg-paper-50 dark:hover:bg-ink-800 text-xs font-medium text-ink-800 dark:text-paper-100 inline-flex items-center justify-center gap-2.5 transition-colors"
+                      >
+                        <GitHubIcon />
+                        <span>Continue with GitHub</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-grow border-t border-paper-200 dark:border-ink-800" />
+                    <span className="px-2.5 text-[10px] uppercase tracking-wider text-ink-400">
+                      or continue with email
+                    </span>
+                    <div className="flex-grow border-t border-paper-200 dark:border-ink-800" />
+                  </div>
+                </div>
+              )}
+
             <form onSubmit={handleSubmit} className="space-y-4">
               {mode === 'register' && (
                 <div className="space-y-1.5">
@@ -534,6 +760,16 @@ function AuthScreen({
                 </p>
               )}
 
+              {providers.turnstileSiteKey && (
+                <TurnstileWidget
+                  siteKey={providers.turnstileSiteKey}
+                  darkMode={darkMode}
+                  resetKey={turnstileResetKey}
+                  onToken={setTurnstileToken}
+                  onExpire={() => setTurnstileToken('')}
+                />
+              )}
+
               {err && (
                 <div
                   role="alert"
@@ -566,6 +802,7 @@ function AuthScreen({
                 </span>
               </button>
             </form>
+            </div>
             )}
           </div>
         </div>
@@ -3202,6 +3439,7 @@ export function FolioWorkspace() {
         onToggleDarkMode={store.toggleDarkMode}
         onLogin={store.authLogin}
         onRegister={store.authRegister}
+        onCompleteOAuthMfa={store.authCompleteOAuthMfa}
         onForgotPassword={store.authForgotPassword}
         onToast={showToast}
       />
