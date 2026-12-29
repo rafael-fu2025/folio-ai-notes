@@ -62,6 +62,11 @@ import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
 import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
+import {
+  adminSectionFromPathname,
+  pathnameForAdminSection,
+  type AdminSection,
+} from '@/lib/workspaceRoutes';
 
 interface AdminStats {
   totalUsers: number;
@@ -102,17 +107,6 @@ interface AuditEntry {
   metadata: Record<string, unknown>;
   createdAt: number;
 }
-
-type AdminSection =
-  | 'overview'
-  | 'ai'
-  | 'monitoring'
-  | 'transcription'
-  | 'websearch'
-  | 'email'
-  | 'users'
-  | 'audit'
-  | 'system';
 
 const MODELS_CACHE_KEY = 'folio:fetched-models:v1';
 const ADMIN_THEME_KEY = 'folio-admin-theme';
@@ -305,11 +299,38 @@ function buildAiConfigPayload(
   return payload;
 }
 
-export function AdminConsole() {
+export function AdminConsole({ initialSection }: { initialSection?: AdminSection } = {}) {
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [section, setSection] = useState<AdminSection>('overview');
+  const [section, setSectionState] = useState<AdminSection>(
+    () =>
+      initialSection ??
+      (typeof window !== 'undefined'
+        ? adminSectionFromPathname(window.location.pathname)
+        : 'overview')
+  );
+  const setSection = useCallback((next: AdminSection) => {
+    setSectionState(next);
+    if (typeof window !== 'undefined') {
+      const nextPath = pathnameForAdminSection(next);
+      if (window.location.pathname !== nextPath) {
+        try {
+          window.history.pushState({ adminSection: next }, '', nextPath);
+        } catch {
+          // ignore history errors
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setSectionState(adminSectionFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [darkMode, setDarkMode] = useState(false);
   const [toast, setToast] = useState<{ msg: string; ok: boolean } | null>(null);
 

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  adminSectionFromPathname,
+  adminSectionFromSlug,
   isWorkspaceViewPath,
+  pathnameForAdminSection,
+  pathnameForStudyTab,
   pathnameForView,
+  studyTabFromPathname,
   viewFromPathname,
+  type AdminSection,
+  type StudyTab,
 } from '@/lib/workspaceRoutes';
 import type { WorkspaceView } from '@/lib/types';
 
@@ -60,5 +67,41 @@ describe('workspace view routes', () => {
     expect(isWorkspaceViewPath('/share/abc')).toBe(false);
     expect(isWorkspaceViewPath('/reset-password')).toBe(false);
     expect(isWorkspaceViewPath('/notebook/')).toBe(false);
+  });
+
+  it('round-trips Study sub-routes and resolves them to the study view', () => {
+    const tabs: StudyTab[] = ['flashcards', 'quiz', 'tutor', 'audio'];
+    for (const tab of tabs) {
+      const path = pathnameForStudyTab(tab);
+      expect(studyTabFromPathname(path)).toBe(tab);
+      expect(viewFromPathname(path)).toBe('study');
+      expect(isWorkspaceViewPath(path)).toBe(true);
+    }
+    expect(studyTabFromPathname('/study')).toBe('flashcards');
+    expect(studyTabFromPathname('/study/audio/')).toBe('audio');
+    expect(studyTabFromPathname('/study/unknown')).toBe('flashcards');
+  });
+
+  it('round-trips Admin section sub-routes', () => {
+    const sections: AdminSection[] = [
+      'overview',
+      'ai',
+      'monitoring',
+      'transcription',
+      'websearch',
+      'email',
+      'users',
+      'audit',
+      'system',
+    ];
+    for (const section of sections) {
+      const path = pathnameForAdminSection(section);
+      expect(adminSectionFromPathname(path)).toBe(section);
+      expect(adminSectionFromSlug(section)).toBe(section);
+      expect(isWorkspaceViewPath(path)).toBe(false);
+    }
+    expect(adminSectionFromPathname('/admin')).toBe('overview');
+    expect(adminSectionFromPathname('/admin/monitoring/')).toBe('monitoring');
+    expect(adminSectionFromSlug('unknown')).toBeNull();
   });
 });

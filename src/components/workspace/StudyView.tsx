@@ -26,8 +26,8 @@ import {
   Plus,
   RotateCcw,
   Send,
+  SkipBack,
   Sparkles,
-  Target,
   Trash2,
   Trophy,
   Volume2,
@@ -37,6 +37,11 @@ import {
 import { Flashcard, Note } from '@/lib/types';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import {
+  pathnameForStudyTab,
+  studyTabFromPathname,
+  type StudyTab,
+} from '@/lib/workspaceRoutes';
 import {
   buildReviewForecast,
   dueCardCount,
@@ -179,14 +184,6 @@ function formatNextDue(ts: number): string {
   return `in ${days} days`;
 }
 
-function speechSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    typeof window.SpeechSynthesisUtterance !== 'undefined'
-  );
-}
-
 function ProgressRing({
   value,
   size = 96,
@@ -243,18 +240,44 @@ function SkeletonLine({ className = '' }: { className?: string }) {
   return <div className={`animate-pulse rounded bg-paper-200/80 dark:bg-ink-800 ${className}`} />;
 }
 
-const WAVE_HEIGHTS = Array.from({ length: 36 }, (_, i) =>
-  Math.round(8 + Math.abs(Math.sin(i * 0.9) * Math.cos(i * 0.37)) * 22)
-);
+const WAVE_HEIGHTS = Array.from({ length: 37 }, (_, i) => {
+  const center = 18;
+  const dist = Math.abs(i - center) / center;
+  const envelope = 1 - 0.62 * dist * dist;
+  return Math.round(6 + envelope * (14 + 10 * Math.abs(Math.cos(dist * Math.PI * 2.2))));
+});
 
 export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
-  const [tab, setTab] = useState<'flashcards' | 'quiz' | 'tutor' | 'audio'>('flashcards');
+  const [tab, setTabState] = useState<StudyTab>(() =>
+    typeof window !== 'undefined' ? studyTabFromPathname(window.location.pathname) : 'flashcards'
+  );
+  const setTab = useCallback((next: StudyTab) => {
+    setTabState(next);
+    if (typeof window !== 'undefined') {
+      const nextPath = pathnameForStudyTab(next);
+      if (window.location.pathname !== nextPath) {
+        try {
+          window.history.pushState({ view: 'study', studyTab: next }, '', nextPath);
+        } catch {
+          // ignore history errors
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setTabState(studyTabFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [selectedNoteId, setSelectedNoteId] = useState<string>(
     activeNoteId || notes.find((n) => !n.archived && !n.isPrivate)?.id || ''
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [localStats, setLocalStats] = useState<LocalStudyStats>({
+  const [, setLocalStats] = useState<LocalStudyStats>({
     lastDate: '',
     streak: 0,
     reviewedToday: 0,
@@ -307,12 +330,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   const [audioProgress, setAudioProgress] = useState(0);
   const [activeSegment, setActiveSegment] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [audioSource, setAudioSource] = useState<'gemini' | 'browser' | null>(null);
-  const [audioVoiceName, setAudioVoiceName] = useState('');
+  const [audioSource, setAudioSource] = useState<'gemini' | null>(null);
   const [audioDuration, setAudioDuration] = useState(0);
   const [loadingSavedAudio, setLoadingSavedAudio] = useState(false);
-  const speechUtterRef = useRef<SpeechSynthesisUtterance | null>(null);
-  const speechOffsetRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -415,10 +435,6 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     ((reviewMode === 'all' && deck.length > 0 && reviewIdx >= deck.length) ||
       (reviewMode === 'due' && dueCards.length === 0 && scopedCards.length > 0));
   const totalDue = dueCardCount(cards, nowTick);
-  const matureCount = useMemo(
-    () => cards.filter((c) => c.intervalDays >= 7).length,
-    [cards]
-  );
   const forecast = useMemo(() => buildReviewForecast(cards, 7, nowTick), [cards, nowTick]);
   const nextDueAt = useMemo(() => {
     if (scopedCards.length === 0) return null;
@@ -462,12 +478,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   };
 
   const stopSpeech = (reset = false) => {
-    speechUtterRef.current = null;
-    if (speechSupported()) window.speechSynthesis.cancel();
     setSpeaking(false);
     setPaused(false);
     if (reset) {
-      speechOffsetRef.current = 0;
       setAudioProgress(0);
       setActiveSegment(0);
     }
@@ -481,7 +494,6 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     stopSpeech(true);
     setAudioObjectUrl(null);
     setAudioSource(null);
-    setAudioVoiceName('');
     setAudioDuration(0);
   };
 
@@ -523,122 +535,50 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     }
   }, [audioSource, audioUrl]);
 
-  const startSpeech = (rate: number, offset = 0) => {
-    if (!speechSupported()) {
-      onToast('Spoken playback is not supported in this browser.');
-      return;
-    }
-    const script = audioScript;
-    if (!script.trim()) return;
-    const start = Math.max(0, Math.min(script.length, Math.floor(offset)));
-    const slice = script.slice(start);
-    if (!slice.trim()) {
-      setSpeaking(false);
-      setPaused(false);
-      setAudioProgress(1);
-      return;
-    }
-    speechUtterRef.current = null;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(slice);
-    utter.rate = rate;
-    utter.onboundary = (event) => {
-      if (speechUtterRef.current !== utter) return;
-      const absolute = start + (typeof event.charIndex === 'number' ? event.charIndex : 0);
-      speechOffsetRef.current = absolute;
-      setAudioProgress(Math.min(1, absolute / Math.max(1, script.length)));
-      setActiveSegment(segmentIndexAtOffset(audioSegments, absolute));
-    };
-    utter.onend = () => {
-      if (speechUtterRef.current !== utter) return;
-      speechUtterRef.current = null;
-      setSpeaking(false);
-      setPaused(false);
-      setAudioProgress(1);
-      setActiveSegment(Math.max(0, audioSegments.length - 1));
-    };
-    utter.onerror = () => {
-      if (speechUtterRef.current !== utter) return;
-      speechUtterRef.current = null;
-      setSpeaking(false);
-      setPaused(false);
-    };
-    speechUtterRef.current = utter;
-    speechOffsetRef.current = start;
-    setAudioProgress(start / Math.max(1, script.length));
-    setSpeaking(true);
-    setPaused(false);
-    window.speechSynthesis.speak(utter);
-  };
+  const audioLoading = loadingSavedAudio || (generatingAudio && audioStage === 'voice');
+  const audioReady = Boolean(audioUrl && audioSource === 'gemini' && !audioLoading);
 
   const toggleSpeech = () => {
-    if (audioUrl && audioRef.current) {
-      const el = audioRef.current;
-      if (speaking) {
-        el.pause();
-        setSpeaking(false);
-        setPaused(true);
-      } else {
-        if (el.ended || audioProgress >= 0.999) {
-          el.currentTime = 0;
-          setAudioProgress(0);
-          setActiveSegment(0);
-        }
-        setupAnalyser();
-        void el.play().catch(() => {
-          setSpeaking(false);
-          setPaused(false);
-        });
-      }
-      return;
-    }
-    if (!speechSupported()) {
-      onToast('Spoken playback is not supported in this browser.');
-      return;
-    }
+    if (!audioReady || !audioUrl || !audioRef.current) return;
+    const el = audioRef.current;
     if (speaking) {
-      if (paused) {
-        window.speechSynthesis.resume();
-        setPaused(false);
-      } else {
-        window.speechSynthesis.pause();
-        setPaused(true);
+      el.pause();
+      setSpeaking(false);
+      setPaused(true);
+    } else {
+      if (el.ended || audioProgress >= 0.999) {
+        el.currentTime = 0;
+        setAudioProgress(0);
+        setActiveSegment(0);
       }
-      return;
+      setupAnalyser();
+      void el.play().catch(() => {
+        setSpeaking(false);
+        setPaused(false);
+      });
     }
-    const start = audioProgress >= 0.999 ? 0 : speechOffsetRef.current;
-    startSpeech(speechRate, start);
   };
 
   const handleRateChange = (rate: number) => {
     setSpeechRate(rate);
     if (audioUrl && audioRef.current) {
       audioRef.current.playbackRate = rate;
-      return;
-    }
-    const offset = speaking ? speechOffsetRef.current : 0;
-    if (speaking && audioScript.trim()) {
-      startSpeech(rate, offset);
     }
   };
 
   const jumpToSegment = (index: number) => {
     const segment = audioSegments[index];
-    if (!segment) return;
+    if (!segment || !audioReady || !audioUrl || !audioRef.current) return;
     setActiveSegment(index);
     setAudioProgress(segment.start / Math.max(1, audioScript.length));
-    if (audioUrl && audioRef.current) {
-      const el = audioRef.current;
-      const duration =
-        Number.isFinite(el.duration) && el.duration > 0 ? el.duration : audioDuration;
-      if (duration > 0) {
-        el.currentTime = (segment.start / Math.max(1, audioScript.length)) * duration;
-      }
-      void el.play().catch(() => {});
-      return;
+    const el = audioRef.current;
+    const duration =
+      Number.isFinite(el.duration) && el.duration > 0 ? el.duration : audioDuration;
+    if (duration > 0) {
+      el.currentTime = (segment.start / Math.max(1, audioScript.length)) * duration;
     }
-    speechOffsetRef.current = segment.start;
-    startSpeech(speechRate, segment.start);
+    setupAnalyser();
+    void el.play().catch(() => {});
   };
 
   // ---------- Flashcard handlers ----------
@@ -1042,50 +982,77 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
         return;
       }
       const script = data.script;
-      setAudioStage('voice');
-
-      // Prefer Gemini TTS (uses the transcription Gemini keys); fall back to
-      // the browser's built-in voice when Gemini voice is unavailable.
-      let nextUrl: string | null = null;
-      let nextSource: 'gemini' | 'browser' = 'browser';
-      let voiceName = '';
-      try {
-        const ttsRes = await fetch('/api/ai/study/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: script, noteId: selectedNote.id }),
-        });
-        if (noteEpochRef.current !== epoch) return;
-        if (ttsRes.ok) {
-          const blob = await ttsRes.blob();
-          if (noteEpochRef.current !== epoch) return;
-          if (blob.size > 0) {
-            nextUrl = URL.createObjectURL(blob);
-            nextSource = 'gemini';
-            voiceName = ttsRes.headers.get('x-folio-voice') || '';
-          }
-        }
-      } catch {
-        // Gemini voice failed — keep the browser voice fallback.
-      }
-      if (noteEpochRef.current !== epoch) {
-        if (nextUrl) URL.revokeObjectURL(nextUrl);
-        return;
-      }
       stopSpeech(true);
       setAudioScript(script);
-      setAudioObjectUrl(nextUrl);
-      setAudioSource(nextSource);
-      setAudioVoiceName(voiceName);
-      setAudioDuration(0);
-      setAudioProgress(0);
-      setActiveSegment(0);
+      setAudioStage('voice');
+
+      // Synthesize Gemini TTS audio only (no browser speechSynthesis fallback).
+      await synthesizeGeminiVoice(selectedNote.id, script, epoch);
     } catch {
       if (noteEpochRef.current !== epoch) return;
       const msg = 'Network error while generating audio overview.';
       setAudioError(msg);
       setErrorMsg(msg);
       onToast(msg);
+    } finally {
+      if (noteEpochRef.current === epoch) {
+        setGeneratingAudio(false);
+        setAudioStage(null);
+      }
+    }
+  };
+
+  const synthesizeGeminiVoice = async (noteId: string, script: string, epoch: number) => {
+    let nextUrl: string | null = null;
+    let ttsErr = '';
+    try {
+      const ttsRes = await fetch('/api/ai/study/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: script, noteId }),
+      });
+      if (noteEpochRef.current !== epoch) return;
+      if (ttsRes.ok) {
+        const blob = await ttsRes.blob();
+        if (noteEpochRef.current !== epoch) return;
+        if (blob.size > 0) {
+          nextUrl = URL.createObjectURL(blob);
+        } else {
+          ttsErr = 'Gemini returned empty audio. Try retrying.';
+        }
+      } else {
+        const errData = await readJsonSafe<{ error?: string }>(ttsRes);
+        ttsErr = errData.error || 'Gemini voice is unavailable right now.';
+      }
+    } catch {
+      ttsErr = 'Network error while generating Gemini voice.';
+    }
+    if (noteEpochRef.current !== epoch) {
+      if (nextUrl) URL.revokeObjectURL(nextUrl);
+      return;
+    }
+    if (nextUrl) {
+      setAudioObjectUrl(nextUrl);
+      setAudioSource('gemini');
+      setAudioDuration(0);
+      setAudioProgress(0);
+      setActiveSegment(0);
+      setAudioError(null);
+    } else {
+      setAudioObjectUrl(null);
+      setAudioSource(null);
+      setAudioError(ttsErr || 'Gemini voice could not be generated.');
+    }
+  };
+
+  const handleRetryGeminiVoice = async () => {
+    if (!selectedNote?.id || !audioScript.trim() || generatingAudio || loadingSavedAudio) return;
+    const epoch = noteEpochRef.current;
+    setGeneratingAudio(true);
+    setAudioStage('voice');
+    setAudioError(null);
+    try {
+      await synthesizeGeminiVoice(selectedNote.id, audioScript, epoch);
     } finally {
       if (noteEpochRef.current === epoch) {
         setGeneratingAudio(false);
@@ -1150,7 +1117,6 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
           return;
         }
         setAudioScript(overview.script);
-        setAudioVoiceName(typeof overview.voice === 'string' ? overview.voice : '');
         if (overview.hasAudio) {
           const audioRes = await fetch(`/api/notes/${noteId}/audio-overview?audio=1`, {
             cache: 'no-store',
@@ -1166,7 +1132,8 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             }
           }
         }
-        setAudioSource('browser');
+        // Saved script exists without Gemini audio yet — synthesize Gemini voice now.
+        await synthesizeGeminiVoice(noteId, overview.script, epoch);
       } catch {
         // Saved overview could not be loaded; the tab stays usable.
       } finally {
@@ -1181,11 +1148,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     setErrorMsg(null);
   }, [tab]);
 
-  // Stop speech/audio, release object URLs, and close the audio analyser on unmount.
+  // Stop audio, release object URLs, and close the audio analyser on unmount.
   useEffect(
     () => () => {
-      speechUtterRef.current = null;
-      if (speechSupported()) window.speechSynthesis.cancel();
       if (audioRef.current) audioRef.current.pause();
       if (waveRafRef.current) cancelAnimationFrame(waveRafRef.current);
       try {
@@ -1231,28 +1196,32 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
 
     const tick = (now: number) => {
       const elapsed = (now - startedAt) / 1000;
+      const center = (barCount - 1) / 2;
       if (analyser && data) {
         analyser.getByteFrequencyData(data);
         const bins = data.length;
         for (let i = 0; i < barCount; i += 1) {
           const el = bars[i];
           if (!el) continue;
-          const t = i / Math.max(1, barCount - 1);
-          const bin = Math.min(bins - 1, Math.floor(Math.pow(t, 1.6) * bins * 0.78));
+          const dist = Math.abs(i - center) / Math.max(1, center);
+          const bin = Math.min(bins - 1, Math.floor(Math.pow(dist, 1.35) * bins * 0.62));
           const level = data[bin] / 255;
-          const wobble = 0.78 + 0.22 * Math.sin(elapsed * 5 + i * 0.55);
-          const height = 4 + level * 29 * wobble;
+          const envelope = 1 - 0.55 * dist * dist;
+          const wobble = 0.8 + 0.2 * Math.sin(elapsed * 5.2 - dist * 6);
+          const height = 4 + level * 30 * envelope * wobble;
           el.style.height = `${Math.max(4, Math.min(34, height))}px`;
-          el.style.opacity = String(0.55 + level * 0.45);
+          el.style.opacity = String(0.45 + level * 0.55 * envelope);
         }
       } else {
         for (let i = 0; i < barCount; i += 1) {
           const el = bars[i];
           if (!el) continue;
+          const dist = Math.abs(i - center) / Math.max(1, center);
+          const envelope = 1 - 0.55 * dist * dist;
           const base = WAVE_HEIGHTS[i];
-          const wave = 0.5 + 0.5 * Math.abs(Math.sin(elapsed * 3.4 + i * 0.58));
-          el.style.height = `${Math.max(4, Math.min(34, base * 0.45 + wave * 22))}px`;
-          el.style.opacity = String(0.65 + wave * 0.35);
+          const wave = 0.5 + 0.5 * Math.abs(Math.sin(elapsed * 3.6 - dist * 5.2));
+          el.style.height = `${Math.max(4, Math.min(34, (base * 0.4 + wave * 24) * envelope))}px`;
+          el.style.opacity = String(0.55 + wave * 0.45 * envelope);
         }
       }
       raf = requestAnimationFrame(tick);
@@ -1481,7 +1450,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
               <CustomSelect
                 value={selectedNote?.id || ''}
                 onChange={(v) => setSelectedNoteId(v)}
-                size="sm"
+                size="md"
                 fullWidth
                 placeholder="Choose a note..."
                 ariaLabel="Study source note"
@@ -1494,48 +1463,24 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
           </div>
         </header>
 
-        {/* Study Desk hero */}
-        <section className="relative overflow-hidden rounded-2xl border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 shadow-sm">
-          <div
-            className="pointer-events-none absolute inset-0 opacity-[0.55] dark:opacity-[0.35]"
-            aria-hidden="true"
-            style={{
-              backgroundImage:
-                'radial-gradient(circle at 1px 1px, rgba(47,93,80,0.18) 1px, transparent 0)',
-              backgroundSize: '16px 16px',
-            }}
-          />
-          <div className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-accent-50 blur-2xl dark:bg-accent-900/20" aria-hidden="true" />
-          <div className="relative grid gap-6 p-5 sm:p-6 lg:grid-cols-[1.2fr_1fr] lg:items-center">
-            <div className="min-w-0 space-y-4">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-accent-600/20 bg-accent-50 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-accent-700 dark:border-emerald-500/20 dark:bg-accent-900/30 dark:text-emerald-300">
-                <Target className="h-3 w-3" aria-hidden="true" />
-                <span>Today&apos;s focus</span>
-              </div>
-              <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-                <div className="flex items-baseline gap-2">
-                  <span className="tabular-nums text-4xl font-semibold leading-none tracking-tight text-ink-950 dark:text-paper-50 sm:text-5xl">
-                    {totalDue}
-                  </span>
-                  <span className="text-sm font-medium text-ink-600 dark:text-paper-300">
-                    {totalDue === 1 ? 'card due' : 'cards due'}
-                  </span>
-                </div>
+        {/* Compact visual-only Study Desk overview bar */}
+        <section className="rounded-2xl border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 shadow-sm px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-baseline gap-1.5">
+                <span className="tabular-nums text-3xl font-semibold leading-none tracking-tight text-ink-950 dark:text-paper-50">
+                  {totalDue}
+                </span>
+                <span className="text-xs font-medium text-ink-500 dark:text-ink-400">due</span>
                 {totalDue > 0 && (
-                  <span className="inline-flex items-center gap-1 pb-0.5 text-[11px] text-ink-500 dark:text-ink-400">
+                  <span className="ml-1 inline-flex items-center gap-1 text-[11px] text-ink-400 dark:text-ink-400">
                     <Clock className="h-3 w-3" aria-hidden="true" />
-                    ~{estimateReviewMinutes(totalDue)} min
+                    ~{estimateReviewMinutes(totalDue)}m
                   </span>
                 )}
               </div>
-              <p className="max-w-md text-xs leading-relaxed text-ink-500 dark:text-ink-400">
-                {totalDue > 0
-                  ? `Keep your memory fresh — ${selectedNote ? `studying "${selectedNote.title || 'Untitled'}" and your deck` : 'your deck'} is ready for a quick session.`
-                  : cards.length > 0
-                  ? `You're caught up for now. ${cards.length} card${cards.length === 1 ? '' : 's'} in your deck.`
-                  : 'Build your deck from a note, then come back here to review with spaced repetition.'}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
+
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1543,99 +1488,69 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     setReviewMode(totalDue > 0 ? 'due' : 'all');
                     resetReviewSession();
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink-900 px-4 text-xs font-semibold text-paper-50 shadow-sm transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 text-xs font-semibold text-paper-50 shadow-sm transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white"
                 >
-                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                   <span>{totalDue > 0 ? 'Start due review' : 'Open flashcards'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setTab('quiz')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3.5 text-xs font-medium text-ink-700 transition-colors hover:bg-paper-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:border-ink-700 dark:bg-ink-950 dark:text-paper-200 dark:hover:bg-ink-800"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3 text-xs font-medium text-ink-700 transition-colors hover:bg-paper-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:border-ink-700 dark:bg-ink-950 dark:text-paper-200 dark:hover:bg-ink-800"
                 >
                   <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Quiz me</span>
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-[11px] text-ink-500 dark:text-ink-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <Layers className="h-3 w-3" aria-hidden="true" />
-                  {cards.length} card{cards.length === 1 ? '' : 's'} total
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Brain className="h-3 w-3" aria-hidden="true" />
-                  {matureCount} mature
-                </span>
-                {localStats.streak > 0 && (
-                  <span className="inline-flex items-center gap-1.5 text-accent-700 dark:text-emerald-400">
-                    <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    {localStats.streak}-day streak
-                  </span>
-                )}
-                {localStats.reviewedToday > 0 && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                    {localStats.reviewedToday} reviewed today
-                  </span>
-                )}
-                {selectedNote && (
-                  <span className="inline-flex max-w-full items-center gap-1.5 truncate">
-                    <BookOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {selectedNote.title || 'Untitled'}
-                      {selectedNote.folder ? ` · ${selectedNote.folder}` : ''}
-                    </span>
-                  </span>
-                )}
-              </div>
             </div>
 
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between lg:justify-end">
-              <div className="flex items-center gap-4">
-                <ProgressRing value={dueRatio} size={108} stroke={9}>
-                  <span className="tabular-nums text-xl font-semibold leading-none text-ink-950 dark:text-paper-50">
-                    {Math.round(dueRatio * 100)}%
+            <div className="flex items-center gap-4">
+              <ProgressRing value={dueRatio} size={62} stroke={6}>
+                <span className="tabular-nums text-xs font-semibold leading-none text-ink-950 dark:text-paper-50">
+                  {Math.round(dueRatio * 100)}%
+                </span>
+              </ProgressRing>
+
+              <div className="relative hidden h-12 w-14 sm:block" aria-hidden="true">
+                <div className="absolute left-3 top-2.5 h-9 w-11 -rotate-6 rounded-lg border border-paper-200 bg-paper-100 dark:border-ink-800 dark:bg-ink-800" />
+                <div className="absolute left-1.5 top-1.5 h-9 w-11 rotate-3 rounded-lg border border-paper-200 bg-paper-50 dark:border-ink-700 dark:bg-ink-950" />
+                <div className="absolute left-0.5 top-0.5 flex h-9 w-11 -rotate-2 flex-col justify-between rounded-lg border border-paper-200 bg-white p-1.5 shadow-sm dark:border-ink-700 dark:bg-ink-900">
+                  <span className="h-1 w-4 rounded-full bg-accent-600/60 dark:bg-emerald-400/60" />
+                  <span className="space-y-0.5">
+                    <span className="block h-1 w-full rounded-full bg-paper-200 dark:bg-ink-700" />
+                    <span className="block h-1 w-3/4 rounded-full bg-paper-200 dark:bg-ink-700" />
                   </span>
-                  <span className="mt-0.5 text-[9px] uppercase tracking-wider text-ink-500 dark:text-ink-400">
-                    due
-                  </span>
-                </ProgressRing>
-                <div className="relative hidden h-24 w-28 sm:block" aria-hidden="true">
-                  <div className="absolute left-5 top-5 h-16 w-20 -rotate-6 rounded-xl border border-paper-200 bg-paper-100 shadow-sm dark:border-ink-800 dark:bg-ink-800" />
-                  <div className="absolute left-3 top-3 h-16 w-20 rotate-3 rounded-xl border border-paper-200 bg-paper-50 shadow-sm dark:border-ink-700 dark:bg-ink-950" />
-                  <div className="absolute left-1.5 top-1.5 flex h-16 w-20 -rotate-2 flex-col justify-between rounded-xl border border-paper-200 bg-white p-2.5 shadow-md dark:border-ink-700 dark:bg-ink-900">
-                    <span className="h-1.5 w-8 rounded-full bg-accent-600/60 dark:bg-emerald-400/60" />
-                    <span className="space-y-1">
-                      <span className="block h-1.5 w-full rounded-full bg-paper-200 dark:bg-ink-700" />
-                      <span className="block h-1.5 w-3/4 rounded-full bg-paper-200 dark:bg-ink-700" />
-                    </span>
-                  </div>
                 </div>
               </div>
-              <div className="min-w-0 flex-1 sm:max-w-[190px]">
-                <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wider text-ink-500 dark:text-ink-400">
-                  <span>Next 7 days</span>
-                  <span className="tabular-nums">{forecast.reduce((s, d) => s + d.count, 0)}</span>
-                </div>
-                <div className="flex h-12 items-end gap-1.5">
-                  {forecast.map((day, i) => (
-                    <div key={`${day.label}-${i}`} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1" title={`${day.label}: ${day.count} card${day.count === 1 ? '' : 's'}`}>
-                      <div
-                        className={`w-full rounded-t-sm transition-all ${
-                          day.count > 0
-                            ? day.isToday
-                              ? 'bg-accent-600 dark:bg-emerald-400'
-                              : 'bg-accent-600/35 dark:bg-emerald-400/35'
-                            : 'bg-paper-200/80 dark:bg-ink-800'
-                        }`}
-                        style={{ height: `${Math.max(4, Math.round((day.count / maxForecast) * 32))}px` }}
-                      />
-                      <span className={`w-full truncate text-center text-[8px] ${day.isToday ? 'font-semibold text-accent-700 dark:text-emerald-400' : 'text-ink-400'}`}>
-                        {day.label.slice(0, 3)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+
+              <div className="flex h-10 w-32 items-end gap-1" aria-label="Next 7 days review forecast">
+                {forecast.map((day, i) => (
+                  <div
+                    key={`${day.label}-${i}`}
+                    className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-0.5"
+                    title={`${day.label}: ${day.count} card${day.count === 1 ? '' : 's'}`}
+                  >
+                    <div
+                      className={`w-full rounded-t-sm transition-all ${
+                        day.count > 0
+                          ? day.isToday
+                            ? 'bg-accent-600 dark:bg-emerald-400'
+                            : 'bg-accent-600/35 dark:bg-emerald-400/35'
+                          : 'bg-paper-200/80 dark:bg-ink-800'
+                      }`}
+                      style={{ height: `${Math.max(3, Math.round((day.count / maxForecast) * 24))}px` }}
+                    />
+                    <span
+                      className={`w-full truncate text-center text-[8px] ${
+                        day.isToday
+                          ? 'font-semibold text-accent-700 dark:text-emerald-400'
+                          : 'text-ink-400'
+                      }`}
+                    >
+                      {day.label.slice(0, 2)}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
@@ -2774,9 +2689,18 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             {audioError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
               >
-                {audioError}
+                <span>{audioError}</span>
+                {audioScript && !audioReady && !audioLoading && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryGeminiVoice()}
+                    className="rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-ink-900 dark:text-red-300 dark:hover:bg-red-950/60"
+                  >
+                    Retry Gemini voice
+                  </button>
+                )}
               </div>
             )}
 
@@ -2855,12 +2779,31 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   <button
                     type="button"
                     onClick={toggleSpeech}
+                    disabled={!audioReady}
+                    aria-busy={audioLoading}
                     aria-label={
-                      speaking ? (paused ? 'Resume playback' : 'Pause playback') : 'Play overview'
+                      audioLoading
+                        ? 'Loading Gemini voice audio'
+                        : !audioReady
+                        ? 'Gemini voice unavailable'
+                        : speaking
+                        ? paused
+                          ? 'Resume playback'
+                          : 'Pause playback'
+                        : 'Play overview'
                     }
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-600 text-paper-50 shadow-sm transition-colors hover:bg-accent-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:ring-offset-2 dark:bg-emerald-500 dark:text-ink-950 dark:hover:bg-emerald-400"
+                    title={
+                      audioLoading
+                        ? 'Preparing Gemini voice...'
+                        : !audioReady
+                        ? 'Gemini voice is not ready'
+                        : undefined
+                    }
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-600 text-paper-50 shadow-sm transition-colors hover:bg-accent-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-emerald-500 dark:text-ink-950 dark:hover:bg-emerald-400"
                   >
-                    {speaking && !paused ? (
+                    {audioLoading ? (
+                      <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                    ) : speaking && !paused ? (
                       <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
                     ) : (
                       <Play className="h-5 w-5 fill-current" aria-hidden="true" />
@@ -2868,45 +2811,27 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   </button>
                   <button
                     type="button"
+                    disabled={!audioReady}
                     onClick={() => {
-                      if (audioUrl && audioRef.current) {
-                        const el = audioRef.current;
-                        el.currentTime = 0;
-                        setAudioProgress(0);
-                        setActiveSegment(0);
-                        void el.play().catch(() => {});
-                        return;
-                      }
-                      stopSpeech(true);
-                      startSpeech(speechRate, 0);
+                      if (!audioReady || !audioUrl || !audioRef.current) return;
+                      const el = audioRef.current;
+                      el.currentTime = 0;
+                      setAudioProgress(0);
+                      setActiveSegment(0);
+                      setupAnalyser();
+                      void el.play().catch(() => {});
                     }}
                     aria-label="Restart from beginning"
                     title="Restart"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-paper-200 text-ink-500 transition-colors hover:bg-paper-100 hover:text-ink-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:border-ink-800 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-paper-100"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-paper-200 text-ink-500 transition-colors hover:bg-paper-100 hover:text-ink-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-ink-800 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-paper-100"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <SkipBack className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   </button>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-ink-500 dark:text-ink-400">
                       <span className="inline-flex items-center gap-1.5">
                         <Volume2 className="h-3 w-3" aria-hidden="true" />
                         Spoken overview
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
-                            audioSource === 'gemini'
-                              ? 'border-accent-600/25 bg-accent-50 text-accent-700 dark:border-emerald-500/20 dark:bg-accent-900/30 dark:text-emerald-300'
-                              : 'border-paper-200 bg-paper-100 text-ink-500 dark:border-ink-800 dark:bg-ink-800 dark:text-ink-400'
-                          }`}
-                          title={
-                            audioSource === 'gemini'
-                              ? 'Generated with Gemini voice'
-                              : 'Gemini voice unavailable — using your browser voice'
-                          }
-                        >
-                          {audioSource === 'gemini'
-                            ? `Gemini voice${audioVoiceName ? ` · ${audioVoiceName}` : ''}`
-                            : 'Browser voice'}
-                        </span>
                       </span>
                       <span className="tabular-nums">
                         {formatDurationSeconds(audioElapsedSeconds)} /{' '}

@@ -17,6 +17,10 @@ const WINDOW_HOURS: Record<string, { hours: number; label: string }> = {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function escapeLike(value: string): string {
+  return value.replace(/[!%_]/g, '!$&');
+}
+
 export async function GET(req: Request) {
   try {
     await requireAdminUser();
@@ -38,29 +42,77 @@ export async function GET(req: Request) {
       filterOutcomeRaw === 'timeout'
         ? filterOutcomeRaw
         : 'all';
-    const recentLimit = Math.min(
+
+    const recentPageSize = Math.min(
       100,
-      Math.max(1, parseIntParam(searchParams.get('limit'), { name: 'limit', min: 1, defaultValue: 50 }))
+      Math.max(
+        1,
+        parseIntParam(searchParams.get('recentPageSize') ?? searchParams.get('limit'), {
+          name: 'recentPageSize',
+          min: 1,
+          defaultValue: 25,
+        })
+      )
     );
+    const recentPage = parseIntParam(searchParams.get('recentPage'), {
+      name: 'recentPage',
+      min: 1,
+      defaultValue: 1,
+    });
+    const recentOffset = (recentPage - 1) * recentPageSize;
+
+    const userPageSize = Math.min(
+      100,
+      Math.max(
+        1,
+        parseIntParam(searchParams.get('userPageSize'), {
+          name: 'userPageSize',
+          min: 1,
+          defaultValue: 10,
+        })
+      )
+    );
+    const userPage = parseIntParam(searchParams.get('userPage'), {
+      name: 'userPage',
+      min: 1,
+      defaultValue: 1,
+    });
+    const userOffset = (userPage - 1) * userPageSize;
+    const userQuery = (searchParams.get('userQuery') || '').trim().slice(0, 120);
 
     const pool = getPool();
     const aiConfig = await getAiConfigFromDb();
     const configuredModels = getAvailableModelOptions(aiConfig);
     const activeDefaultId = (aiConfig.model || '').trim();
 
-    // 1. Summary + per-model stats + per-user leaderboard + recent requests
+    // Recent requests filter clause (shared by count + page query)
     const recentConditions = ['l.created_at >= $1'];
-    const recentParams: unknown[] = [since.toISOString()];
+    const recentFilterParams: unknown[] = [since.toISOString()];
     const addRecentParam = (v: unknown) => {
-      recentParams.push(v);
-      return `$${recentParams.length}`;
+      recentFilterParams.push(v);
+      return `$${recentFilterParams.length}`;
     };
     if (filterModel) recentConditions.push(`l.model_id = ${addRecentParam(filterModel)}`);
     if (filterUserId) recentConditions.push(`l.user_id = ${addRecentParam(filterUserId)}`);
     if (filterOutcome !== 'all') recentConditions.push(`l.outcome = ${addRecentParam(filterOutcome)}`);
-    const limitParam = addRecentParam(recentLimit);
+    const recentWhere = recentConditions.join(' AND ');
 
-    const [summaryRes, modelsRes, usersRes, warningsRes, recentRes] = await Promise.all([
+    const recentPageParams = [...recentFilterParams, recentPageSize, recentOffset];
+    const recentLimitIdx = recentFilterParams.length + 1;
+    const recentOffsetIdx = recentFilterParams.length + 2;
+
+    // Users leaderboard filter clause
+    const userParams: unknown[] = [since.toISOString()];
+    let userWhereSql = '';
+    if (userQuery) {
+      userParams.push(`%${escapeLike(userQuery)}%`);
+      userWhereSql = `WHERE (u.name ILIKE $${userParams.length} ESCAPE '!' OR u.email ILIKE $${userParams.length} ESCAPE '!')`;
+    }
+    userParams.push(userPageSize, userOffset);
+    const userLimitIdx = userParams.length - 1;
+    const userOffsetIdx = userParams.length;
+
+    const [summaryRes, modelsRes, usersRes, warningsRes, recentCountRes, recentRes] = await Promise.all([
       pool.query<{
         total_requests: string;
         ok_count: string;
@@ -127,6 +179,7 @@ export async function GET(req: Request) {
         avg_latency_ms: string | null;
         last_request_at: Date;
         top_model_id: string | null;
+        total_users: string;
       }>(
         `WITH user_stats AS (
            SELECT user_id,
@@ -164,13 +217,15 @@ export async function GET(req: Request) {
                 s.timeout_count::text,
                 s.avg_latency_ms::text,
                 s.last_request_at,
-                tm.top_model_id
+                tm.top_model_id,
+                COUNT(*) OVER()::text AS total_users
          FROM user_stats s
          JOIN users u ON u.id = s.user_id
          LEFT JOIN top_models tm ON tm.user_id = s.user_id
+         ${userWhereSql}
          ORDER BY s.total_requests DESC, s.last_request_at DESC
-         LIMIT 50`,
-        [since.toISOString()]
+         LIMIT $${userLimitIdx} OFFSET $${userOffsetIdx}`,
+        userParams
       ),
       pool.query<{
         target_id: string;
@@ -183,6 +238,12 @@ export async function GET(req: Request) {
          FROM audit_logs
          WHERE action = 'user.usage_warning'
          GROUP BY target_id`
+      ),
+      pool.query<{ total: string }>(
+        `SELECT COUNT(*)::text AS total
+         FROM ai_request_logs l
+         WHERE ${recentWhere}`,
+        recentFilterParams
       ),
       pool.query<{
         id: string;
@@ -212,10 +273,10 @@ export async function GET(req: Request) {
                 l.created_at
          FROM ai_request_logs l
          LEFT JOIN users u ON u.id = l.user_id
-         WHERE ${recentConditions.join(' AND ')}
+         WHERE ${recentWhere}
          ORDER BY l.created_at DESC
-         LIMIT ${limitParam}`,
-        recentParams
+         LIMIT $${recentLimitIdx} OFFSET $${recentOffsetIdx}`,
+        recentPageParams
       ),
     ]);
 
@@ -355,6 +416,9 @@ export async function GET(req: Request) {
       };
     });
 
+    const usersTotal = Number(usersRes.rows[0]?.total_users || 0);
+    const recentTotal = Number(recentCountRes.rows[0]?.total || 0);
+
     return NextResponse.json({
       window: windowKey in WINDOW_HOURS ? windowKey : '24h',
       windowLabel: windowSpec.label,
@@ -370,7 +434,19 @@ export async function GET(req: Request) {
       },
       models,
       users,
+      usersPagination: {
+        page: userPage,
+        pageSize: userPageSize,
+        total: usersTotal,
+        totalPages: Math.max(1, Math.ceil(usersTotal / userPageSize)),
+      },
       recent,
+      recentPagination: {
+        page: recentPage,
+        pageSize: recentPageSize,
+        total: recentTotal,
+        totalPages: Math.max(1, Math.ceil(recentTotal / recentPageSize)),
+      },
     });
   } catch (err) {
     return apiError(err);

@@ -31,6 +31,18 @@ const DEFAULT_TIMEOUT_MS = 45_000;
 const STREAM_TIMEOUT_MS = 120_000;
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 200;
+
+function retryBackoffMs(attempt: number): number {
+  if (process.env.VITEST === 'true') return RETRY_DELAY_MS;
+  return attempt === 0 ? 750 : 2000;
+}
+
+function formatUpstreamStatusError(status: number): string {
+  if (status === 530) {
+    return 'AI tunnel disconnected (HTTP 530). Check that your AI gateway tunnel is running and try again.';
+  }
+  return `AI endpoint returned HTTP ${status}.`;
+}
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 function buildAuthHeaders(key: string, extra?: Record<string, string>): Record<string, string> {
@@ -381,7 +393,7 @@ async function openToolChatStreamInternal(
             return lastError;
           }
           try {
-            await sleep(RETRY_DELAY_MS, signal);
+            await sleep(retryBackoffMs(attempt), signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
@@ -417,7 +429,7 @@ async function openToolChatStreamInternal(
         }
         cleanup();
         const status = response.status;
-        lastError = { ok: false, status, error: `AI endpoint returned HTTP ${status}.` };
+        lastError = { ok: false, status, error: formatUpstreamStatusError(status) };
         // Some local models/proxies reject image parts in multipart content.
         // Retry once without images so the answer still works.
         if (!visionRejected && isVisionUnsupportedStatus(status, detail)) {
@@ -429,7 +441,7 @@ async function openToolChatStreamInternal(
         if (failover && k < apiKeys.length - 1) break;
         if (status >= 500 && attempt < MAX_RETRIES) {
           try {
-            await sleep(RETRY_DELAY_MS, signal);
+            await sleep(retryBackoffMs(attempt), signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
@@ -539,7 +551,7 @@ async function requestToolChatInternal(
             return lastError;
           }
           try {
-            await sleep(RETRY_DELAY_MS, signal);
+            await sleep(retryBackoffMs(attempt), signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
@@ -562,7 +574,7 @@ async function requestToolChatInternal(
         }
         const status = fetched.status;
         const detail = fetched.text.slice(0, 500);
-        lastError = { ok: false, status, error: `AI endpoint returned HTTP ${status}.` };
+        lastError = { ok: false, status, error: formatUpstreamStatusError(status) };
         if (!visionRejected && isVisionUnsupportedStatus(status, detail)) {
           visionRejected = true;
           attempt -= 1;
@@ -572,7 +584,7 @@ async function requestToolChatInternal(
         if (failover && k < apiKeys.length - 1) break;
         if (status >= 500 && attempt < MAX_RETRIES) {
           try {
-            await sleep(RETRY_DELAY_MS, signal);
+            await sleep(retryBackoffMs(attempt), signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }

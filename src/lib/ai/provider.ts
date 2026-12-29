@@ -43,6 +43,18 @@ const EMBEDDING_TIMEOUT_MS = 8_000;
 /** Retries after the initial attempt for transient network/5xx failures. */
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 200;
+
+function retryBackoffMs(attempt: number): number {
+  if (process.env.VITEST === 'true') return RETRY_DELAY_MS;
+  return attempt === 0 ? 750 : 2000;
+}
+
+function formatUpstreamStatusError(status: number): string {
+  if (status === 530) {
+    return 'AI tunnel disconnected (HTTP 530). Check that your AI gateway tunnel is running and try again.';
+  }
+  return `AI endpoint returned HTTP ${status}.`;
+}
 const MAX_OUTPUT_TOKENS = 2048;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const EMBEDDING_MAX_BYTES = 1024 * 1024;
@@ -620,7 +632,7 @@ async function requestOpenAICompatibleInternal(
             return lastError;
           }
           try {
-            await sleep(RETRY_DELAY_MS, opts.signal);
+            await sleep(retryBackoffMs(attempt), opts.signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
@@ -656,7 +668,7 @@ async function requestOpenAICompatibleInternal(
         lastError = {
           ok: false,
           status,
-          error: `AI endpoint returned HTTP ${status}.`,
+          error: formatUpstreamStatusError(status),
         };
         if (!visionRejected && isVisionUnsupportedStatus(status, detail)) {
           visionRejected = true;
@@ -671,7 +683,7 @@ async function requestOpenAICompatibleInternal(
 
         if (status >= 500 && attempt < MAX_RETRIES) {
           try {
-            await sleep(RETRY_DELAY_MS, opts.signal);
+            await sleep(retryBackoffMs(attempt), opts.signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
@@ -916,7 +928,7 @@ async function openOpenAICompatibleStreamInternal(
             return lastError;
           }
           try {
-            await sleep(RETRY_DELAY_MS, opts.signal);
+            await sleep(retryBackoffMs(attempt), opts.signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
@@ -962,7 +974,7 @@ async function openOpenAICompatibleStreamInternal(
         lastError = {
           ok: false,
           status,
-          error: `AI endpoint returned HTTP ${status}.`,
+          error: formatUpstreamStatusError(status),
         };
         if (!visionRejected && isVisionUnsupportedStatus(status, detail)) {
           visionRejected = true;
@@ -977,7 +989,7 @@ async function openOpenAICompatibleStreamInternal(
 
         if (status >= 500 && attempt < MAX_RETRIES) {
           try {
-            await sleep(RETRY_DELAY_MS, opts.signal);
+            await sleep(retryBackoffMs(attempt), opts.signal);
           } catch {
             return { ok: false, status: 499, error: 'Request was cancelled.' };
           }
