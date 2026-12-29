@@ -17,11 +17,11 @@ export const dynamic = 'force-dynamic';
  * POST /api/notes/[id]/share/email
  * Creates/reuses the note's public share link and emails it to a recipient.
  */
-export async function POST(req: Request, context: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireServiceUser('sharing');
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const noteId = parseUuidParam((await context.params).id, 'id');
     await enforceRateLimitKeyAsync(`share-email:user:${user.id}`, {
       max: 10,
       windowMs: 60_000,

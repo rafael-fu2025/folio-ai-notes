@@ -10,9 +10,72 @@ export const DEFAULT_USER_ID =
   process.env.FOLIO_USER_ID || '00000000-0000-0000-0000-000000000001';
 
 function resolvePoolMax(): number {
-  const parsed = Number.parseInt(process.env.FOLIO_DB_POOL_MAX || '10', 10);
-  if (!Number.isFinite(parsed)) return 10;
+  const defaultMax = process.env.VERCEL === '1' ? 3 : 10;
+  const parsed = Number.parseInt(process.env.FOLIO_DB_POOL_MAX || String(defaultMax), 10);
+  if (!Number.isFinite(parsed)) return defaultMax;
   return Math.min(100, Math.max(1, parsed));
+}
+
+function isSupabaseConnectionUrl(connectionString: string): boolean {
+  try {
+    const parsed = new URL(connectionString);
+    const host = parsed.hostname.toLowerCase();
+    return host.endsWith('.supabase.co') || host.endsWith('.supabase.com');
+  } catch {
+    return false;
+  }
+}
+
+function urlRequestsSsl(connectionString: string): boolean {
+  try {
+    const parsed = new URL(connectionString);
+    const mode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+    return ['require', 'verify-ca', 'verify-full', 'prefer'].includes(mode);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve TLS options for node-postgres (`pg`).
+ * - Enables TLS automatically when `DATABASE_SSL=true`, `sslmode=require`, or
+ *   when connecting to Supabase (`*.supabase.co` / `*.supabase.com`).
+ * - Supports optional `DATABASE_SSL_CA` (PEM or base64-encoded PEM) for strict
+ *   certificate pinning on managed Postgres providers.
+ */
+export function buildPgSslConfig(
+  connectionString: string
+): false | { rejectUnauthorized: boolean; ca?: string } {
+  const supabase = isSupabaseConnectionUrl(connectionString);
+  const useSsl =
+    process.env.DATABASE_SSL === 'true' ||
+    (process.env.DATABASE_SSL !== 'false' && (supabase || urlRequestsSsl(connectionString)));
+
+  if (!useSsl) return false;
+
+  const rawCa = (process.env.DATABASE_SSL_CA || '').trim();
+  let ca: string | undefined;
+  if (rawCa) {
+    ca = rawCa.includes('BEGIN CERTIFICATE')
+      ? rawCa.replace(/\\n/g, '\n')
+      : Buffer.from(rawCa, 'base64').toString('utf8');
+  }
+
+  const explicitReject = process.env.DATABASE_SSL_REJECT_UNAUTHORIZED;
+  let rejectUnauthorized: boolean;
+  if (explicitReject === 'true') {
+    rejectUnauthorized = true;
+  } else if (explicitReject === 'false') {
+    rejectUnauthorized = false;
+  } else if (ca) {
+    rejectUnauthorized = true;
+  } else {
+    // Supabase pooler certificates are signed by Supabase's root CA rather than
+    // Node's default bundle; avoid SELF_SIGNED_CERT_IN_CHAIN unless CA is pinned.
+    rejectUnauthorized = !supabase;
+  }
+
+  return ca ? { rejectUnauthorized, ca } : { rejectUnauthorized };
 }
 
 export function getPool(): Pool {
@@ -24,20 +87,13 @@ export function getPool(): Pool {
       );
     }
 
-    const useSsl = process.env.DATABASE_SSL === 'true';
+    const ssl = buildPgSslConfig(connectionString);
     globalForPg.folioPgPool = new Pool({
       connectionString,
       max: resolvePoolMax(),
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000,
-      ...(useSsl
-        ? {
-            ssl: {
-              rejectUnauthorized:
-                process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
-            },
-          }
-        : {}),
+      idleTimeoutMillis: process.env.VERCEL === '1' ? 10000 : 30000,
+      connectionTimeoutMillis: 10000,
+      ...(ssl ? { ssl } : {}),
     });
   }
   return globalForPg.folioPgPool;
@@ -46,10 +102,29 @@ export function getPool(): Pool {
 /**
  * Apply pending versioned migrations once per process. The advisory lock taken
  * inside runMigrations makes this safe when multiple processes start together.
+ * Prefers `DIRECT_URL` (e.g. Supabase direct/session pooler) when configured.
  */
 export async function ensureDatabaseReady(): Promise<void> {
   if (!globalForPg.folioSchemaReady) {
     globalForPg.folioSchemaReady = (async () => {
+      const directUrl = (process.env.DIRECT_URL || '').trim();
+      if (directUrl && directUrl !== (process.env.DATABASE_URL || '').trim()) {
+        const ssl = buildPgSslConfig(directUrl);
+        const migrationPool = new Pool({
+          connectionString: directUrl,
+          max: 1,
+          connectionTimeoutMillis: 10000,
+          ...(ssl ? { ssl } : {}),
+        });
+        const client = await migrationPool.connect();
+        try {
+          await runMigrations(client);
+        } finally {
+          client.release();
+          await migrationPool.end().catch(() => {});
+        }
+        return;
+      }
       const pool = getPool();
       const client = await pool.connect();
       try {

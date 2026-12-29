@@ -178,7 +178,7 @@ export function ImageSettingsModal({
     });
   };
 
-  const alignmentOptions: Array<{ value: ImageAlign | null; label: string; icon: JSX.Element }> = [
+  const alignmentOptions: Array<{ value: ImageAlign | null; label: string; icon: React.ReactNode }> = [
     { value: null, label: 'Default', icon: <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" /> },
     { value: 'left', label: 'Left', icon: <AlignLeft className="w-3.5 h-3.5" aria-hidden="true" /> },
     { value: 'center', label: 'Center', icon: <AlignCenter className="w-3.5 h-3.5" aria-hidden="true" /> },

@@ -21,7 +21,10 @@ import { getActiveToolDefinitions } from '@/lib/ai/agentTools';
 import { getSerperEndpointOverride, getWebSearchConfig } from '@/lib/webSearchConfig';
 import {
   createPendingApproval,
+  extractUrlsFromText,
+  fetchUrlRequiresApproval,
   linkApprovalsToMessage,
+  normalizeTrustedUrl,
   toolRequiresApproval,
 } from '@/lib/ai/agentApprovals';
 import { prepareAgentApproval } from '@/lib/ai/approvalPreview';
@@ -43,7 +46,7 @@ import {
 import { aiChatSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContent, noteTitle } from '@/lib/ai/noteContext';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { loadOwnedChatAttachments } from '@/lib/chatAttachmentStore';
 import { applyRequestedModel } from '@/lib/modelOptions';
 import {
@@ -217,6 +220,7 @@ export async function POST(req: Request) {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'ai-chat', CHAT_RATE_LIMIT);
+    await enforceRateLimitKeyAsync(`ai-chat:user:${user.id}`, CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
 
     const userId = user.id;
@@ -442,9 +446,16 @@ export async function POST(req: Request) {
       });
       // Web results become numbered citation sources appended after note sources,
       // deduplicated by URL so repeated searches keep stable numbers.
+      // Also track URLs explicitly provided by the user or returned by web_search
+      // so prompt-injected URLs in notes/attachments require explicit approval (F-10).
+      const trustedWebUrls = new Set<string>(extractUrlsFromText(question));
       const webSourceByUrl = new Map<string, number>();
       const registerWebSources = (incoming: AgentWebSource[]): number[] =>
         incoming.map((src) => {
+          if (src.via === 'search') {
+            const norm = normalizeTrustedUrl(src.url);
+            if (norm) trustedWebUrls.add(norm);
+          }
           const existing = webSourceByUrl.get(src.url);
           if (existing) return existing;
           const num = sources.length + 1;
@@ -486,7 +497,11 @@ export async function POST(req: Request) {
         name: string;
         arguments: Record<string, unknown>;
       }) => {
-        if (!toolRequiresApproval(call.name)) return null;
+        const needsWriteApproval = toolRequiresApproval(call.name);
+        const needsFetchApproval =
+          call.name === 'fetch_web_page' &&
+          fetchUrlRequiresApproval(call.arguments?.url, trustedWebUrls);
+        if (!needsWriteApproval && !needsFetchApproval) return null;
         // Pre-approval check: an unconfirmed non-empty delete, a missing or
         // private target, or an impossible find/replace is NOT turned into an
         // approval card — the tool runs right away and returns its guard error

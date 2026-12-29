@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
 import {
@@ -34,7 +34,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('study');
-    await enforceRateLimitAsync(req, 'ai-study-tts', TTS_RATE_LIMIT);
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-study-tts', TTS_RATE_LIMIT);
 
     const body = await readJson(req, aiStudyTtsSchema, 64_000);
     const text = body.text.trim();

@@ -13,10 +13,11 @@ import {
 
 describe('validation schemas', () => {
   it('normalizes email and enforces password length on register', () => {
-    const parsed = registerSchema.parse({ email: '  User@Example.COM ', password: 'secret1' });
+    const parsed = registerSchema.parse({ email: '  User@Example.COM ', password: 'secret1234' });
     expect(parsed.email).toBe('user@example.com');
     expect(() => registerSchema.parse({ email: 'a@b.com', password: '123' })).toThrow();
-    expect(() => registerSchema.parse({ email: 'not-an-email', password: 'secret1' })).toThrow();
+    expect(() => registerSchema.parse({ email: 'a@b.com', password: 'short6' })).toThrow();
+    expect(() => registerSchema.parse({ email: 'not-an-email', password: 'secret1234' })).toThrow();
   });
 
   it('caps login lengths', () => {

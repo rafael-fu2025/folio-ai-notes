@@ -1,11 +1,18 @@
-import * as cheerio from 'cheerio';
+import {
+  parse as parseHtml,
+  NodeType,
+  type HTMLElement,
+  type Node as HtmlNode,
+} from 'node-html-parser';
 
 /**
  * Turn a raw HTML document into readable Markdown-ish text. Shared by the web
  * clipper and the assistant's `fetch_web_page` tool. Everything here treats
- * the HTML as untrusted data: scripts/styles/forms are dropped and the output
- * is plain text.
+ * the HTML as untrusted data: scripts/styles/forms are dropped, recursion depth
+ * is capped against deeply nested HTML DoS (F-07), and the output is plain text.
  */
+
+const MAX_DOM_DEPTH = 128;
 
 export interface DomNode {
   type?: string;
@@ -58,13 +65,44 @@ export const BLOCK_TAGS = new Set([
   'summary',
 ]);
 
-export function collectRawText(node: DomNode): string {
-  if (node.type === 'text') return node.data || '';
-  if (!node.children) return '';
-  return node.children.map(collectRawText).join('');
+function toDomNode(node: HtmlNode, depth = 0): DomNode | null {
+  if (depth > MAX_DOM_DEPTH) return null;
+  if (node.nodeType === NodeType.TEXT_NODE) {
+    return { type: 'text', data: node.text };
+  }
+  if (node.nodeType === NodeType.COMMENT_NODE) {
+    return { type: 'comment' };
+  }
+  if (node.nodeType === NodeType.ELEMENT_NODE) {
+    const el = node as HTMLElement;
+    const tag = (el.rawTagName || '').toLowerCase();
+    if (tag && SKIP_TAGS.has(tag)) {
+      return { type: 'tag', name: tag, children: [] };
+    }
+    const children: DomNode[] = [];
+    for (const child of el.childNodes) {
+      const converted = toDomNode(child, depth + 1);
+      if (converted) children.push(converted);
+    }
+    return {
+      type: 'tag',
+      name: tag,
+      attribs: el.attributes,
+      children,
+    };
+  }
+  return null;
 }
 
-export function serializeNode(node: DomNode, baseUrl: string): string {
+export function collectRawText(node: DomNode, depth = 0): string {
+  if (depth > MAX_DOM_DEPTH) return '';
+  if (node.type === 'text') return node.data || '';
+  if (!node.children) return '';
+  return node.children.map((c) => collectRawText(c, depth + 1)).join('');
+}
+
+export function serializeNode(node: DomNode, baseUrl: string, depth = 0): string {
+  if (depth > MAX_DOM_DEPTH) return '';
   if (node.type === 'text') {
     return (node.data || '').replace(/\s+/g, ' ');
   }
@@ -80,14 +118,14 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
   if (tag === 'hr') return '\n\n---\n\n';
 
   if (tag === 'pre') {
-    const raw = collectRawText(node).replace(/\r\n?/g, '\n').trim();
+    const raw = collectRawText(node, depth + 1).replace(/\r\n?/g, '\n').trim();
     return `\n\n\`\`\`\n${raw}\n\`\`\`\n\n`;
   }
 
   if (tag === 'a') {
     const href = node.attribs?.href;
     const text = children
-      .map((c) => serializeNode(c, baseUrl))
+      .map((c) => serializeNode(c, baseUrl, depth + 1))
       .join('')
       .replace(/\s+/g, ' ')
       .trim();
@@ -109,7 +147,7 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
   if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
     const level = Number(tag[1]);
     const text = children
-      .map((c) => serializeNode(c, baseUrl))
+      .map((c) => serializeNode(c, baseUrl, depth + 1))
       .join('')
       .replace(/\s+/g, ' ')
       .trim();
@@ -119,7 +157,7 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
 
   if (tag === 'h4' || tag === 'h5' || tag === 'h6') {
     const text = children
-      .map((c) => serializeNode(c, baseUrl))
+      .map((c) => serializeNode(c, baseUrl, depth + 1))
       .join('')
       .replace(/\s+/g, ' ')
       .trim();
@@ -129,7 +167,7 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
 
   if (tag === 'li') {
     const text = children
-      .map((c) => serializeNode(c, baseUrl))
+      .map((c) => serializeNode(c, baseUrl, depth + 1))
       .join('')
       .replace(/\s+/g, ' ')
       .trim();
@@ -139,7 +177,7 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
 
   if (tag === 'blockquote') {
     const text = children
-      .map((c) => serializeNode(c, baseUrl))
+      .map((c) => serializeNode(c, baseUrl, depth + 1))
       .join('')
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
@@ -153,7 +191,7 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
 
   if (tag === 'td' || tag === 'th') {
     const text = children
-      .map((c) => serializeNode(c, baseUrl))
+      .map((c) => serializeNode(c, baseUrl, depth + 1))
       .join('')
       .replace(/\s+/g, ' ')
       .trim();
@@ -162,7 +200,7 @@ export function serializeNode(node: DomNode, baseUrl: string): string {
 
   if (tag === 'img') return '';
 
-  const inner = children.map((c) => serializeNode(c, baseUrl)).join('');
+  const inner = children.map((c) => serializeNode(c, baseUrl, depth + 1)).join('');
   if (tag && BLOCK_TAGS.has(tag)) {
     return `\n\n${inner}\n\n`;
   }
@@ -183,29 +221,30 @@ export function extractReadablePage(
   opts: { maxChars?: number } = {}
 ): ExtractedPage {
   const maxChars = opts.maxChars ?? 20_000;
-  const $ = cheerio.load(html);
+  const root = parseHtml(html, {
+    blockTextElements: {
+      script: false,
+      noscript: false,
+      style: false,
+      pre: true,
+    },
+  });
 
   const ogTitle =
-    $('meta[property="og:title"]').attr('content') ||
-    $('meta[name="og:title"]').attr('content');
-  const rawTitle = ((ogTitle || $('title').first().text()) || '').replace(/\s+/g, ' ').trim();
+    root.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+    root.querySelector('meta[name="og:title"]')?.getAttribute('content');
+  const rawTitle = ((ogTitle || root.querySelector('title')?.text) || '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const title = (rawTitle || sourceUrl).slice(0, 140);
 
-  const article = $('article').first();
-  const main = $('main').first();
-  const body = $('body').first();
+  const selected =
+    root.querySelector('article') ||
+    root.querySelector('main') ||
+    root.querySelector('body') ||
+    root;
 
-  let rootNode: DomNode | undefined;
-  if (article.length) {
-    rootNode = article.get(0) as unknown as DomNode;
-  } else if (main.length) {
-    rootNode = main.get(0) as unknown as DomNode;
-  } else if (body.length) {
-    rootNode = body.get(0) as unknown as DomNode;
-  } else {
-    rootNode = $.root().get(0) as unknown as DomNode;
-  }
-
+  const rootNode = toDomNode(selected);
   let markdown = rootNode ? serializeNode(rootNode, sourceUrl) : '';
   markdown = markdown
     .replace(/[ \t]+\n/g, '\n')

@@ -1844,9 +1844,12 @@ async function handleFetchWebPage(args: Record<string, unknown>, ctx: AgentToolC
   const parsed = parseArgs(fetchWebPageArgs, args);
   if (parsed.error || !parsed.data) return fail(parsed.error || 'Invalid arguments.');
   try {
-    // Page reads target public URLs. Local URLs are permitted only when an
-    // explicit loopback Serper endpoint override is configured (dev/tests).
-    const allowLocal = Boolean(ctx.webSearch?.allowLocalEndpoint);
+    // Security (F-19): NEVER couple fetch_web_page's allowLocal policy to
+    // FOLIO_SERPER_ENDPOINT_URL. Page reads always target public URLs unless an
+    // explicit non-production test flag is enabled.
+    const allowLocal =
+      process.env.NODE_ENV !== 'production' &&
+      process.env.FOLIO_TEST_ALLOW_LOCAL_FETCH === 'true';
     const page = await fetchWebPage(parsed.data.url, { allowLocal });
     const num = ctx.registerWebSources?.([
       { title: page.title, url: page.url, snippet: page.content.slice(0, 240), via: 'page' as const },

@@ -9,12 +9,12 @@ export const dynamic = 'force-dynamic';
 /** Permanently delete one trashed note (cannot be undone). */
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const trashId = parseUuidParam(context.params.id, 'id');
+    const trashId = parseUuidParam((await context.params).id, 'id');
     await ensureDatabaseReady();
     const removed = await withTransaction(async (client) => {
       const res = await client.query<{ id: string }>(

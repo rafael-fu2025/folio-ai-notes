@@ -9,7 +9,7 @@ import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiProposalsSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
@@ -67,7 +67,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'ai-proposals', { max: 30, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-proposals', { max: 30, windowMs: 60_000 });
 
     const body = await readJson(req, aiProposalsSchema, 100_000);
     const clientId = req.headers.get('x-folio-client-id') || undefined;

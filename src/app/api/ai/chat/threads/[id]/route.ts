@@ -8,11 +8,11 @@ import { deleteThread, loadThread } from '@/lib/ai/chatThreads';
 export const dynamic = 'force-dynamic';
 
 /** GET /api/ai/chat/threads/[id] — one thread's messages and compaction state. */
-export async function GET(_req: Request, context: { params: { id: string } }) {
+export async function GET(_req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
     await ensureDatabaseReady();
-    const threadId = parseUuidParam(context.params.id, 'threadId');
+    const threadId = parseUuidParam((await context.params).id, 'threadId');
     const loaded = await loadThread(getPool(), user.id, threadId);
     return NextResponse.json(loaded);
   } catch (err) {
@@ -25,12 +25,12 @@ export async function GET(_req: Request, context: { params: { id: string } }) {
  * and compaction state cascade with it). Used for previous chats whose
  * notebook was deleted; a live notebook simply gets a fresh thread when reopened.
  */
-export async function DELETE(req: Request, context: { params: { id: string } }) {
+export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
     await ensureDatabaseReady();
-    const threadId = parseUuidParam(context.params.id, 'threadId');
+    const threadId = parseUuidParam((await context.params).id, 'threadId');
     await deleteThread(getPool(), user.id, threadId);
     publishWorkspaceEvent(user.id, {
       resource: 'workspace',

@@ -13,7 +13,7 @@ import {
 } from '@/lib/api';
 
 /** POST /api/admin/users/[id]/revoke-sessions — sign a user out of every device. */
-export async function POST(req: Request, context: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(req);
     const admin = await requireAdminUser();
@@ -21,7 +21,7 @@ export async function POST(req: Request, context: { params: { id: string } }) {
       max: 60,
       windowMs: 60_000,
     });
-    const targetId = parseUuidParam(context.params.id);
+    const targetId = parseUuidParam((await context.params).id);
 
     await ensureDatabaseReady();
     const found = await getPool().query<{ id: string; email: string; password_hash: string }>(

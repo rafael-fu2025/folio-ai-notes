@@ -8,7 +8,7 @@ import { aiBriefSchema, type briefLayoutSchema } from '@/lib/validation';
 import type { z } from 'zod';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { requireServiceUser } from '@/lib/serviceGuards';
 
 type SummaryLayout = z.infer<typeof briefLayoutSchema>;
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'ai-brief', { max: 60, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-brief', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiBriefSchema, 100_000);
     const layout: SummaryLayout = body.layout || 'executive';

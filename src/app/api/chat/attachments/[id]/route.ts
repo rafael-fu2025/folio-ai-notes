@@ -22,11 +22,11 @@ function toSafeImageMime(mime: string): string {
 
 export async function GET(
   _req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
-    const attachmentId = parseUuidParam(context.params.id);
+    const attachmentId = parseUuidParam((await context.params).id);
     const row = await getOwnedChatAttachment(user.id, attachmentId);
     if (!row) {
       throw new NotFoundError('Attachment not found.');
@@ -55,12 +55,12 @@ export async function GET(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const attachmentId = parseUuidParam(context.params.id);
+    const attachmentId = parseUuidParam((await context.params).id);
     const deleted = await deleteChatAttachmentRecord(user.id, attachmentId);
     if (!deleted) {
       throw new NotFoundError('Attachment not found.');

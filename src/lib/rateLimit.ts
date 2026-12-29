@@ -197,3 +197,19 @@ export async function enforceRateLimitAsync(
 ): Promise<void> {
   await enforceRateLimitKeyAsync(`${scope}:${getRequestIp(req)}`, config, now);
 }
+
+/**
+ * Enforce both per-IP and per-user rate limits (F-05 defense-in-depth).
+ * Ensures an authenticated user cannot bypass AI/TTS/import limits by rotating
+ * network addresses or proxy headers.
+ */
+export async function enforceUserAndIpRateLimitAsync(
+  req: Request,
+  userId: string,
+  scope: string,
+  config: RateLimitConfig,
+  now = Date.now()
+): Promise<void> {
+  await enforceRateLimitKeyAsync(`${scope}:user:${userId}`, config, now);
+  await enforceRateLimitKeyAsync(`${scope}:${getRequestIp(req)}`, config, now);
+}

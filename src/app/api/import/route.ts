@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import matter from 'gray-matter';
+import { parseFrontmatterSafe } from '@/lib/frontmatter';
 import { withTransaction } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { resolveNotebookIdByName, syncNoteDerivedTables } from '@/lib/workspaceRepo';
 import { assertNoteCapacity } from '@/lib/tierGuards';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { apiError, assertSameOrigin, readJson, ValidationError } from '@/lib/api';
 import { importPayloadSchema, NOTE_TYPES } from '@/lib/validation';
@@ -199,19 +199,7 @@ function parseJsonFile(filename: string, raw: string): NoteDraft[] {
 }
 
 function parseMatterSafe(raw: string): { data: Record<string, unknown>; content: string } {
-  try {
-    const parsed = matter(raw);
-    return {
-      data:
-        parsed.data && typeof parsed.data === 'object'
-          ? (parsed.data as Record<string, unknown>)
-          : {},
-      content: typeof parsed.content === 'string' ? parsed.content : '',
-    };
-  } catch {
-    // Malformed frontmatter: treat the whole file as plain content.
-    return { data: {}, content: raw };
-  }
+  return parseFrontmatterSafe(raw);
 }
 
 function getCaseInsensitive(
@@ -272,7 +260,7 @@ export async function POST(req: Request) {
     const user = await requireServiceUser('imports');
     const userId = user.id;
     assertSameOrigin(req);
-    await enforceRateLimitAsync(req, 'import', { max: 20, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, userId, 'import', { max: 20, windowMs: 60_000 });
 
     const body = await readJson(req, importPayloadSchema, MAX_IMPORT_BODY_BYTES);
 

@@ -49,12 +49,12 @@ function mapCalendarEvent(r: CalendarEventRow) {
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const eventId = parseUuidParam(context.params.id, 'id');
+    const eventId = parseUuidParam((await context.params).id, 'id');
     const body = await readJson(req, calendarPatchSchema, 16 * 1024);
 
     await ensureDatabaseReady();
@@ -153,12 +153,12 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const eventId = parseUuidParam(context.params.id, 'id');
+    const eventId = parseUuidParam((await context.params).id, 'id');
 
     await ensureDatabaseReady();
     const res = await getPool().query<{ id: string }>(

@@ -28,11 +28,25 @@ function isLoopbackAddress(ip: string): boolean {
 
 function isLocalModeRequest(req: NextRequest): boolean {
   if (process.env.FOLIO_LOCAL_MODE !== 'true') return false;
+  if (process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV)) return false;
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.FOLIO_ALLOW_LOCAL_MODE_IN_PROD !== 'true'
+  ) {
+    return false;
+  }
   if (req.headers.get('forwarded')) return false;
+  if (
+    req.headers.get('x-vercel-forwarded-for') ||
+    req.headers.get('cf-connecting-ip') ||
+    req.headers.get('true-client-ip')
+  ) {
+    return false;
+  }
   const xff = req.headers.get('x-forwarded-for');
   if (xff) {
     const parts = xff.split(',').map((p) => p.trim()).filter(Boolean);
-    if (parts.length === 0 || !parts.every(isLoopbackAddress)) return false;
+    if (parts.length !== 1 || !isLoopbackAddress(parts[0])) return false;
   }
   const xfh = req.headers.get('x-forwarded-host');
   if (xfh) {
@@ -43,6 +57,21 @@ function isLocalModeRequest(req: NextRequest): boolean {
   if (xri && !isLoopbackAddress(xri)) return false;
   return isLoopbackHost(req.headers.get('host'));
 }
+
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data: https:",
+  "media-src 'self' blob: data:",
+  "connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -70,6 +99,16 @@ export function middleware(req: NextRequest) {
   res.headers.set('X-Content-Type-Options', 'nosniff');
   res.headers.set('X-Frame-Options', 'DENY');
   res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.headers.set('Permissions-Policy', 'microphone=(self), camera=(), geolocation=(), payment=()');
+  if (!pathname.startsWith('/api/attachments/') && !pathname.startsWith('/api/chat/attachments/') && !pathname.startsWith('/api/share/')) {
+    res.headers.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  }
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https')
+  ) {
+    res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   return res;
 }
 

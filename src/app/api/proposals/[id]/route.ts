@@ -8,14 +8,15 @@ import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
     await enforceRateLimitAsync(req, 'proposals-update', { max: 120, windowMs: 60_000 });
 
-    const proposalId = parseUuidParam(context.params?.id, 'proposal id');
+    const { id } = await context.params;
+    const proposalId = parseUuidParam(id, 'proposal id');
     const { status } = await readJson(req, proposalUpdateSchema, 10_000);
     await ensureDatabaseReady();
 

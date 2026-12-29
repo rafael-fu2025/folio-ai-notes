@@ -8,7 +8,7 @@ import {
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { withTransaction } from '@/lib/db';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { safeFetchBuffer, UnsafeUrlError, validateOutboundUrl } from '@/lib/safeFetch';
 import { assertNoteCapacity } from '@/lib/tierGuards';
@@ -37,7 +37,7 @@ export async function POST(req: Request) {
   try {
     const user = await requireServiceUser('imports');
     assertSameOrigin(req);
-    await enforceRateLimitAsync(req, 'clip', { max: 20, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'clip', { max: 20, windowMs: 60_000 });
 
     const body = await readJson(req, clipCreateSchema, 2 * 1024 * 1024);
 

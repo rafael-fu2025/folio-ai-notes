@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { parse as parseHtml } from 'node-html-parser';
 import { NextResponse } from 'next/server';
 import {
   HttpError,
@@ -6,12 +6,11 @@ import {
   ValidationError,
   apiError,
   assertSameOrigin,
+  readFormDataWithLimit,
   readJson,
-  requireContentLength,
 } from '@/lib/api';
-import { requireUser } from '@/lib/auth';
 import { withTransaction } from '@/lib/db';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import {
   safeFetchBuffer,
@@ -33,7 +32,7 @@ import {
   syncNoteDerivedTables,
 } from '@/lib/workspaceRepo';
 import type { AuthUser, Note, NoteType } from '@/lib/types';
-import { requireServiceUser } from '@/lib/serviceGuards';
+import { assertServiceAllowed, requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
 
@@ -210,19 +209,15 @@ export async function POST(req: Request) {
     const user = await requireServiceUser('imports');
     assertSameOrigin(req);
     await enforceRateLimitAsync(req, 'media-import', { max: 20, windowMs: 60_000 });
+    await enforceRateLimitKeyAsync(`media-import:user:${user.id}`, { max: 20, windowMs: 60_000 });
 
     const contentType = (req.headers.get('content-type') || '').toLowerCase();
 
     // 1. Photo / Document OCR via a vision-capable global AI endpoint
     if (contentType.includes('multipart/form-data')) {
-      requireContentLength(req, MAX_OCR_IMAGE_BYTES);
-
-      let form: FormData;
-      try {
-        form = await req.formData();
-      } catch {
-        throw new ValidationError('Invalid multipart form data.');
-      }
+      // OCR invokes the global AI provider and consumes AI credits; require AI access too (F-18).
+      assertServiceAllowed(user, 'ai');
+      const form = await readFormDataWithLimit(req, MAX_OCR_IMAGE_BYTES);
 
       const fileValue = form.get('file');
       if (!(fileValue instanceof Blob)) {
@@ -412,14 +407,16 @@ export async function POST(req: Request) {
         throw new HttpError(502, `Could not fetch video page (HTTP ${pageResult.status}).`);
       }
 
-      const $ = cheerio.load(pageResult.text);
-      let title = $('title').first().text().replace(/\s+/g, ' ').trim();
+      const doc = parseHtml(pageResult.text, {
+        blockTextElements: { script: false, style: false, noscript: false },
+      });
+      let title = (doc.querySelector('title')?.text || '').replace(/\s+/g, ' ').trim();
       title = title.replace(/\s*-\s*YouTube\s*$/i, '').trim() || 'Imported Video';
       title = title.slice(0, 300);
 
       const rawDescription =
-        $('meta[name="description"]').attr('content') ||
-        $('meta[property="og:description"]').attr('content') ||
+        doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
+        doc.querySelector('meta[property="og:description"]')?.getAttribute('content') ||
         '';
       const description = rawDescription.replace(/\s+/g, ' ').trim().slice(0, 2000);
 

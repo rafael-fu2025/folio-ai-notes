@@ -14,7 +14,7 @@ import {
 import { aiTransformSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { requireServiceUser } from '@/lib/serviceGuards';
 
 type TransformMode =
@@ -183,7 +183,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'ai-transform', { max: 60, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-transform', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiTransformSchema, 1_000_000);
     const { mode, selectedText, targetLanguage, customPrompt } = body;

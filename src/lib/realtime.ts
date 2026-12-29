@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Client } from 'pg';
-import { getPool } from './db';
+import { buildPgSslConfig, getPool } from './db';
 
 export interface WorkspaceSyncEvent {
   type: 'sync';
@@ -78,14 +78,33 @@ function scheduleListenerReconnect(bus: RealtimeBus): void {
   }, delay);
 }
 
+function isPgListenDisabled(): boolean {
+  if (process.env.FOLIO_DISABLE_PG_LISTEN === 'true') return true;
+  // On Vercel serverless lambdas, persistent LISTEN connections cannot outlive
+  // short-lived invocations and can exhaust managed Postgres pooler slots.
+  if (process.env.VERCEL === '1' && process.env.FOLIO_ENABLE_PG_LISTEN !== 'true') {
+    return true;
+  }
+  return false;
+}
+
 async function ensureListenerClient(): Promise<void> {
   const bus = getBus();
   if (bus.listenerClient) return;
   if (bus.listenerConnecting) return bus.listenerConnecting;
-  if (!process.env.DATABASE_URL) return;
+  if (isPgListenDisabled()) return;
+
+  // Prefer DIRECT_URL (session-capable) over DATABASE_URL (which may be a
+  // transaction pooler like Supabase port 6543 that does not support LISTEN).
+  const connectionString = (process.env.DIRECT_URL || process.env.DATABASE_URL || '').trim();
+  if (!connectionString) return;
 
   bus.listenerConnecting = (async () => {
-    const client = new Client({ connectionString: process.env.DATABASE_URL });
+    const ssl = buildPgSslConfig(connectionString);
+    const client = new Client({
+      connectionString,
+      ...(ssl ? { ssl } : {}),
+    });
     client.on('notification', (msg) => {
       if (msg.channel !== CHANNEL || !msg.payload) return;
       try {

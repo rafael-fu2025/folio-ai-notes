@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import matter from 'gray-matter';
+import { stringifyFrontmatterSafe } from '@/lib/frontmatter';
 import { loadWorkspace } from '@/lib/workspaceRepo';
 import { createZipBuffer, safeSlug, ZipEntry } from '@/lib/zip';
 import { Note } from '@/lib/types';
@@ -78,7 +78,7 @@ function noteToMarkdown(note: Note): string {
   const body = parts.join('\n\n');
 
   try {
-    return matter.stringify(body, data);
+    return stringifyFrontmatterSafe(body, data);
   } catch {
     // Fallback: never fail an export because a frontmatter value is unusual.
     const safeData: Record<string, string | boolean | string[]> = {
@@ -90,7 +90,7 @@ function noteToMarkdown(note: Note): string {
       updated: String(data.updated),
     };
     if (Array.isArray(data.tags)) safeData.tags = data.tags.map(String);
-    return matter.stringify(body, safeData);
+    return stringifyFrontmatterSafe(body, safeData);
   }
 }
 

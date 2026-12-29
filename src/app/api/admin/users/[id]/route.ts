@@ -50,7 +50,7 @@ interface TargetRow {
 
 const TARGET_COLUMNS = `id, email, name, role, tier, password_hash, disabled_at, disabled_reason, disabled_services`;
 
-export async function PATCH(req: Request, context: { params: { id: string } }) {
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(req);
     const admin = await requireAdminUser();
@@ -58,113 +58,135 @@ export async function PATCH(req: Request, context: { params: { id: string } }) {
       max: 60,
       windowMs: 60_000,
     });
-    const targetId = parseUuidParam(context.params.id);
+    const { id } = await context.params;
+    const targetId = parseUuidParam(id);
     const body = await readJson(req, adminUpdateUserSchema);
 
     await ensureDatabaseReady();
-    const pool = getPool();
 
-    const found = await pool.query<TargetRow>(
-      `SELECT ${TARGET_COLUMNS} FROM users WHERE id = $1`,
-      [targetId]
-    );
-    const target = found.rows[0];
-    if (!target) {
-      throw new NotFoundError('User not found.');
-    }
-    if (isPlaceholderUser(target)) {
-      throw new HttpError(400, 'System accounts cannot be modified.');
-    }
+    // Perform lookup, last-admin guard, and update atomically under a transaction
+    // advisory lock so concurrent admin mutations cannot leave zero active admins (F-12).
+    const txResult = await withTransaction(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('folio_admin_users_mutate'))`);
 
-    const currentRole = normalizeRole(target.role, target.email);
-    if (currentRole === 'owner') {
-      throw new HttpError(400, 'Owner account cannot be modified.');
-    }
-    const isSelf = target.id === admin.id;
-    if (isSelf && body.role !== undefined && body.role !== 'admin') {
-      throw new HttpError(400, 'You cannot demote your own admin account.');
-    }
-    if (isSelf && body.disabled === true) {
-      throw new HttpError(400, 'You cannot disable your own account.');
-    }
-
-    const wasAdmin = currentRole === 'admin';
-    const wasDisabled = Boolean(target.disabled_at);
-    const willDisable = body.disabled === true ? true : body.disabled === false ? false : wasDisabled;
-    if (willDisable && !wasDisabled && wasAdmin && !isSelf) {
-      const others = await countOtherActiveAdmins(pool, target.id);
-      if (others === 0) {
-        throw new HttpError(400, 'At least one active admin account must remain.');
+      const found = await client.query<TargetRow>(
+        `SELECT ${TARGET_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+        [targetId]
+      );
+      const target = found.rows[0];
+      if (!target) {
+        throw new NotFoundError('User not found.');
       }
-    }
-    if (body.role === 'member' && wasAdmin && !isSelf) {
-      const others = await countOtherActiveAdmins(pool, target.id);
-      if (others === 0) {
-        throw new HttpError(400, 'At least one active admin account must remain.');
+      if (isPlaceholderUser(target)) {
+        throw new HttpError(400, 'System accounts cannot be modified.');
       }
-    }
 
-    const nextRole = body.role ?? currentRole;
-    const nextName = body.name !== undefined ? body.name : target.name;
-    const nextTier = body.tier !== undefined ? body.tier : normalizeTier(target.tier);
-    const nextDisabledAt =
-      body.disabled === true
-        ? target.disabled_at ?? new Date()
-        : body.disabled === false
-        ? null
-        : target.disabled_at;
-    const nextDisabledBy =
-      body.disabled === true ? admin.id : body.disabled === false ? null : null;
-    const nextDisabledReason =
-      body.disabled === false
-        ? ''
-        : body.disabledReason !== undefined
-        ? body.disabledReason
-        : body.disabled === true
-        ? target.disabled_reason || ''
-        : target.disabled_reason || '';
-    const nextDisabledServices =
-      body.disabledServices !== undefined
-        ? sanitizeDisabledServices(body.disabledServices)
-        : sanitizeDisabledServices(target.disabled_services);
+      const currentRole = normalizeRole(target.role, target.email);
+      if (currentRole === 'owner') {
+        throw new HttpError(400, 'Owner account cannot be modified.');
+      }
+      const isSelf = target.id === admin.id;
+      if (isSelf && body.role !== undefined && body.role !== 'admin') {
+        throw new HttpError(400, 'You cannot demote your own admin account.');
+      }
+      if (isSelf && body.disabled === true) {
+        throw new HttpError(400, 'You cannot disable your own account.');
+      }
 
-    const updated = await withTransaction(async (client) => {
+      const wasAdmin = currentRole === 'admin';
+      const wasDisabled = Boolean(target.disabled_at);
+      const willDisable = body.disabled === true ? true : body.disabled === false ? false : wasDisabled;
+      if (willDisable && !wasDisabled && wasAdmin && !isSelf) {
+        const others = await countOtherActiveAdmins(client, target.id);
+        if (others === 0) {
+          throw new HttpError(400, 'At least one active admin account must remain.');
+        }
+      }
+      if (body.role === 'member' && wasAdmin && !isSelf) {
+        const others = await countOtherActiveAdmins(client, target.id);
+        if (others === 0) {
+          throw new HttpError(400, 'At least one active admin account must remain.');
+        }
+      }
+
+      const nextRole = body.role ?? currentRole;
+      const nextName = body.name !== undefined ? body.name : target.name;
+      const nextTier = body.tier !== undefined ? body.tier : normalizeTier(target.tier);
+      const nextDisabledAt =
+        body.disabled === true
+          ? target.disabled_at ?? new Date()
+          : body.disabled === false
+          ? null
+          : target.disabled_at;
+      const nextDisabledReason =
+        body.disabled === false
+          ? ''
+          : body.disabledReason !== undefined
+          ? body.disabledReason
+          : target.disabled_reason || '';
+      const nextDisabledServices =
+        body.disabledServices !== undefined
+          ? sanitizeDisabledServices(body.disabledServices)
+          : sanitizeDisabledServices(target.disabled_services);
+
       const res = await client.query<TargetRow>(
         `UPDATE users
          SET role = $1, name = $2, tier = $3,
              disabled_at = $4,
-             disabled_by = CASE WHEN $5::uuid IS NULL THEN disabled_by ELSE $5::uuid END,
-             disabled_reason = $6,
-             disabled_services = $7::text[]
-         WHERE id = $8
+             disabled_by = CASE
+               WHEN $5::boolean = true THEN $6::uuid
+               WHEN $5::boolean = false THEN NULL
+               ELSE disabled_by
+             END,
+             disabled_reason = $7,
+             disabled_services = $8::text[]
+         WHERE id = $9
          RETURNING ${TARGET_COLUMNS}`,
         [
           nextRole,
           nextName,
           nextTier,
           nextDisabledAt ? nextDisabledAt.toISOString() : null,
-          nextDisabledBy,
+          body.disabled === undefined ? null : body.disabled,
+          admin.id,
           nextDisabledReason,
           nextDisabledServices,
           targetId,
         ]
       );
-      return res.rows[0];
+
+      let sessionsRevoked = 0;
+      if (body.disabled === true && !wasDisabled) {
+        const rev = await client.query(`DELETE FROM user_sessions WHERE user_id = $1`, [targetId]);
+        sessionsRevoked = rev.rowCount ?? 0;
+      }
+
+      return {
+        target,
+        currentRole,
+        wasDisabled,
+        nextRole,
+        nextName,
+        nextTier,
+        nextDisabledReason,
+        nextDisabledServices,
+        updated: res.rows[0],
+        sessionsRevoked,
+      };
     });
 
-    // Disabling an account ends every active session immediately.
-    let sessionsRevoked = 0;
-    if (body.disabled === true && !wasDisabled) {
-      sessionsRevoked = await revokeUserSessions(targetId);
-    }
-    if (body.disabled === false && wasDisabled) {
-      await pool.query(`UPDATE users SET disabled_by = NULL WHERE id = $1`, [targetId]);
-    }
-    if (body.disabled === false) {
-      await pool.query(`UPDATE users SET disabled_at = NULL, disabled_by = NULL, disabled_reason = '' WHERE id = $1`, [targetId]);
-    }
-
-    const u = updated;
+    const {
+      target,
+      currentRole,
+      wasDisabled,
+      nextRole,
+      nextName,
+      nextTier,
+      nextDisabledReason,
+      nextDisabledServices,
+      updated: u,
+      sessionsRevoked,
+    } = txResult;
     const normalizedRole = normalizeRole(u.role, u.email);
     const normalizedTier = normalizeTier(u.tier);
 
@@ -219,7 +241,7 @@ export async function PATCH(req: Request, context: { params: { id: string } }) {
   }
 }
 
-export async function DELETE(req: Request, context: { params: { id: string } }) {
+export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(req);
     const admin = await requireAdminUser();
@@ -227,40 +249,47 @@ export async function DELETE(req: Request, context: { params: { id: string } }) 
       max: 60,
       windowMs: 60_000,
     });
-    const targetId = parseUuidParam(context.params.id);
+    const { id } = await context.params;
+    const targetId = parseUuidParam(id);
 
     if (targetId === admin.id) {
       throw new HttpError(400, 'You cannot delete your own account.');
     }
 
     await ensureDatabaseReady();
-    const pool = getPool();
-    const found = await pool.query<{
-      id: string;
-      email: string;
-      role: string;
-      password_hash: string;
-      disabled_at: Date | null;
-    }>(`SELECT id, email, role, password_hash, disabled_at FROM users WHERE id = $1`, [targetId]);
-    const target = found.rows[0];
-    if (!target) {
-      throw new NotFoundError('User not found.');
-    }
-    if (isPlaceholderUser(target)) {
-      throw new HttpError(400, 'System accounts cannot be deleted.');
-    }
-    const currentRole = normalizeRole(target.role, target.email);
-    if (currentRole === 'owner') {
-      throw new HttpError(400, 'The workspace owner account cannot be deleted.');
-    }
-    if (currentRole === 'admin' && !target.disabled_at) {
-      const others = await countOtherActiveAdmins(pool, targetId);
-      if (others === 0) {
-        throw new HttpError(400, 'At least one active admin account must remain.');
-      }
-    }
 
-    await withTransaction(async (client) => {
+    // Perform lookup, last-admin guard, and deletion atomically under a transaction lock (F-12).
+    const deletedEmail = await withTransaction(async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('folio_admin_users_mutate'))`);
+
+      const found = await client.query<{
+        id: string;
+        email: string;
+        role: string;
+        password_hash: string;
+        disabled_at: Date | null;
+      }>(
+        `SELECT id, email, role, password_hash, disabled_at FROM users WHERE id = $1 FOR UPDATE`,
+        [targetId]
+      );
+      const target = found.rows[0];
+      if (!target) {
+        throw new NotFoundError('User not found.');
+      }
+      if (isPlaceholderUser(target)) {
+        throw new HttpError(400, 'System accounts cannot be deleted.');
+      }
+      const currentRole = normalizeRole(target.role, target.email);
+      if (currentRole === 'owner') {
+        throw new HttpError(400, 'The workspace owner account cannot be deleted.');
+      }
+      if (currentRole === 'admin' && !target.disabled_at) {
+        const others = await countOtherActiveAdmins(client, targetId);
+        if (others === 0) {
+          throw new HttpError(400, 'At least one active admin account must remain.');
+        }
+      }
+
       await client.query(`DELETE FROM action_proposals WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM ai_recipes WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM ai_settings WHERE user_id = $1`, [targetId]);
@@ -282,10 +311,11 @@ export async function DELETE(req: Request, context: { params: { id: string } }) 
       await client.query(`DELETE FROM chat_attachments WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM whiteboard_boards WHERE user_id = $1`, [targetId]);
       await client.query(`DELETE FROM users WHERE id = $1`, [targetId]);
+      return target.email;
     });
 
     await writeAuditLog(admin.id, 'user.delete', 'user', targetId, {
-      email: target.email,
+      email: deletedEmail,
     });
 
     return NextResponse.json({ ok: true });

@@ -19,12 +19,12 @@ const MAX_EASE = 3.0;
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireServiceUser('study');
     assertSameOrigin(req);
-    const cardId = parseUuidParam(context.params.id, 'id');
+    const cardId = parseUuidParam((await context.params).id, 'id');
     const body = await readJson(req, flashcardRatingSchema, 16 * 1024);
 
     await ensureDatabaseReady();
@@ -89,12 +89,12 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireServiceUser('study');
     assertSameOrigin(req);
-    const cardId = parseUuidParam(context.params.id, 'id');
+    const cardId = parseUuidParam((await context.params).id, 'id');
 
     await ensureDatabaseReady();
     const res = await getPool().query<{ id: string }>(

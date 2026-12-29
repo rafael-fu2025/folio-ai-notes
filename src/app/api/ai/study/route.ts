@@ -7,7 +7,7 @@ import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
 import { aiStudySchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { z } from 'zod';
 import { requireServiceUser } from '@/lib/serviceGuards';
@@ -54,7 +54,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('study');
-    await enforceRateLimitAsync(req, 'ai-study', { max: 60, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-study', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiStudySchema, 250_000);
     const { action, question, history, count } = body;

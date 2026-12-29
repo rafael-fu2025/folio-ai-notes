@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  HttpError,
   NotFoundError,
   apiError,
   assertSameOrigin,
@@ -8,6 +9,7 @@ import {
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, withTransaction } from '@/lib/db';
+import { getOwnedNote } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { transcriptSegmentPatchSchema } from '@/lib/validation';
 
@@ -15,18 +17,26 @@ export const dynamic = 'force-dynamic';
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string; segmentId: string } }
+  context: { params: Promise<{ id: string; segmentId: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
-    const segmentId = parseUuidParam(context.params.segmentId, 'segmentId');
+    const params = await context.params;
+    const noteId = parseUuidParam(params.id, 'id');
+    const segmentId = parseUuidParam(params.segmentId, 'segmentId');
     const body = await readJson(req, transcriptSegmentPatchSchema, 64 * 1024);
 
     await ensureDatabaseReady();
 
     const segment = await withTransaction(async (client) => {
+      const note = await getOwnedNote(client, user.id, noteId);
+      if (note.is_private) {
+        throw new HttpError(
+          403,
+          'This note is privacy-locked. Unlock it before modifying transcripts.'
+        );
+      }
       const res = await client.query<{ id: string; speaker: string; text: string }>(
         `UPDATE transcript_segments
          SET speaker = COALESCE($1, speaker), text = COALESCE($2, text)
@@ -59,17 +69,25 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string; segmentId: string } }
+  context: { params: Promise<{ id: string; segmentId: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
-    const segmentId = parseUuidParam(context.params.segmentId, 'segmentId');
+    const params = await context.params;
+    const noteId = parseUuidParam(params.id, 'id');
+    const segmentId = parseUuidParam(params.segmentId, 'segmentId');
 
     await ensureDatabaseReady();
 
     await withTransaction(async (client) => {
+      const note = await getOwnedNote(client, user.id, noteId);
+      if (note.is_private) {
+        throw new HttpError(
+          403,
+          'This note is privacy-locked. Unlock it before modifying transcripts.'
+        );
+      }
       const res = await client.query<{ id: string }>(
         `DELETE FROM transcript_segments
          WHERE id = $1 AND note_id = $2 AND user_id = $3

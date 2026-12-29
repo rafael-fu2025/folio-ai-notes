@@ -7,7 +7,7 @@ import { apiError, assertSameOrigin, AuthError, readJson, ValidationError } from
 import { aiTranscriptCorrectSchema } from '@/lib/validation';
 import { getOwnedNote } from '@/lib/ownership';
 import { getPool } from '@/lib/db';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { TranscriptCorrection } from '@/lib/types';
 import {
   buildTranscriptCorrectionPrompt,
@@ -38,7 +38,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'ai-transcript-correct', { max: 30, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-transcript-correct', { max: 30, windowMs: 60_000 });
 
     const body = await readJson(req, aiTranscriptCorrectSchema, 16 * 1024);
     const pool = getPool();

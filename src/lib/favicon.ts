@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { parse as parseHtml } from 'node-html-parser';
 import { safeFetchBuffer, safeFetchResponse } from '@/lib/safeFetch';
 
 /**
@@ -87,19 +87,19 @@ export function sniffImageType(buf: Buffer): string | null {
  * apple-touch-icon-precomposed. Relative hrefs resolve against `baseUrl`.
  */
 export function parseIconLinks(html: string, baseUrl: string): string[] {
-  const $ = cheerio.load(html);
+  const root = parseHtml(html);
   const found: Array<{ href: string; priority: number }> = [];
-  $('link[href]').each((_, el) => {
-    const rel = ($(el).attr('rel') || '').toLowerCase().trim();
-    const href = ($(el).attr('href') || '').trim();
-    if (!href || !rel) return;
+  for (const el of root.querySelectorAll('link[href]')) {
+    const rel = (el.getAttribute('rel') || '').toLowerCase().trim();
+    const href = (el.getAttribute('href') || '').trim();
+    if (!href || !rel) continue;
     const tokens = rel.split(/\s+/);
-    if (tokens.includes('mask-icon')) return;
+    if (tokens.includes('mask-icon')) continue;
     let priority = -1;
     if (tokens.includes('icon')) priority = 0;
     else if (tokens.includes('apple-touch-icon')) priority = 1;
     else if (tokens.includes('apple-touch-icon-precomposed')) priority = 2;
-    if (priority < 0) return;
+    if (priority < 0) continue;
 
     let absolute: string | null = null;
     if (/^data:/i.test(href)) {
@@ -115,7 +115,7 @@ export function parseIconLinks(html: string, baseUrl: string): string[] {
       }
     }
     if (absolute) found.push({ href: absolute, priority });
-  });
+  }
   found.sort((a, b) => a.priority - b.priority);
   const out: string[] = [];
   for (const f of found) {

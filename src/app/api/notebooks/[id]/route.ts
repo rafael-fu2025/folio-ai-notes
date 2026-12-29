@@ -17,13 +17,13 @@ export const dynamic = 'force-dynamic';
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     const userId = user.id;
     assertSameOrigin(req);
-    const notebookId = parseUuidParam(context.params.id);
+    const notebookId = parseUuidParam((await context.params).id);
     const { name } = await readJson(req, notebookCreateSchema);
     const clean = name.trim();
     if (!clean) {
@@ -77,13 +77,13 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     const userId = user.id;
     assertSameOrigin(req);
-    const notebookId = parseUuidParam(context.params.id);
+    const notebookId = parseUuidParam((await context.params).id);
 
     await withTransaction(async (client) => {
       const res = await client.query<{ id: string }>(

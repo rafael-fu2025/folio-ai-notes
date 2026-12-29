@@ -51,6 +51,68 @@ export async function buildApprovalPreview(
   ctx: PreviewContext
 ): Promise<ApprovalPreview> {
   if (!KNOWN_GATED.has(toolName)) {
+    if (toolName === 'fetch_web_page') {
+      const url = asString(args.url).slice(0, 500);
+      return {
+        kind: 'unknown',
+        action: toolName,
+        targetId: '',
+        title: url || 'External web page',
+        displayTitle: url || 'External web page',
+        summary: url
+          ? `Fetch external URL: ${url}`
+          : 'Fetch an external web page.',
+      };
+    }
+    if (toolName === 'create_note') {
+      const title = asString(args.title).trim() || 'Untitled note';
+      const folder = asString(args.folder).trim() || undefined;
+      const content = asString(args.content);
+      return {
+        kind: 'unknown',
+        action: toolName,
+        targetId: '',
+        title,
+        displayTitle: title,
+        folder,
+        preview: content.slice(0, 240),
+        summary: `Create note "${title}"${folder ? ` in ${folder}` : ''}.`,
+      };
+    }
+    if (toolName === 'append_to_note') {
+      const noteId = asString(args.noteId);
+      const content = asString(args.content);
+      return {
+        kind: 'unknown',
+        action: toolName,
+        targetId: noteId,
+        title: 'Append to note',
+        displayTitle: 'Append to note',
+        preview: content.slice(0, 240),
+        summary: `Append ${content.length} characters to note.`,
+      };
+    }
+    if (toolName === 'add_flashcards') {
+      const count = Array.isArray(args.cards) ? args.cards.length : 0;
+      return {
+        kind: 'unknown',
+        action: toolName,
+        targetId: asString(args.noteId),
+        title: `Add ${count || ''} flashcards`.trim(),
+        summary: `Add ${count || 'new'} study flashcards.`,
+      };
+    }
+    if (toolName === 'create_calendar_event') {
+      const title = asString(args.title).trim() || 'Calendar event';
+      return {
+        kind: 'unknown',
+        action: toolName,
+        targetId: '',
+        title,
+        displayTitle: title,
+        summary: `Create calendar event "${title}".`,
+      };
+    }
     return {
       kind: 'unknown',
       action: toolName,

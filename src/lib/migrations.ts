@@ -24,8 +24,15 @@ const baselineMigration: Migration = {
   name: 'baseline',
   up: async (client) => {
     await client.query(`
-      CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-      CREATE EXTENSION IF NOT EXISTS "vector";
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
+          CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+          CREATE EXTENSION IF NOT EXISTS "vector";
+        END IF;
+      END $$;
 
       CREATE TABLE IF NOT EXISTS users (
         id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -998,6 +1005,26 @@ export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.versi
  * lock, so multiple processes can start concurrently without racing.
  */
 export async function runMigrations(client: PoolClient): Promise<void> {
+  // Fast path: if schema_migrations already exists and all migrations are applied,
+  // skip DDL and advisory locking so least-privileged app roles work cleanly and
+  // serverless cold starts avoid unnecessary write transactions.
+  try {
+    const existsRes = await client.query<{ reg: string | null }>(
+      `SELECT to_regclass('public.schema_migrations')::text AS reg`
+    );
+    if (existsRes.rows[0]?.reg) {
+      const appliedRes = await client.query<{ version: number }>(
+        `SELECT version FROM schema_migrations`
+      );
+      const applied = new Set(appliedRes.rows.map((r) => Number(r.version)));
+      if (MIGRATIONS.every((m) => applied.has(m.version))) {
+        return;
+      }
+    }
+  } catch {
+    // Fall through to full locked migration runner.
+  }
+
   await client.query('BEGIN');
   try {
     await client.query(`SELECT pg_advisory_xact_lock(hashtext('folio_schema_migrations'))`);

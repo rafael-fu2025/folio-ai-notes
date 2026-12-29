@@ -7,14 +7,14 @@ import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiRecipeRunSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildNoteContext } from '@/lib/ai/noteContext';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { requireServiceUser } from '@/lib/serviceGuards';
 
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'ai-recipe', { max: 60, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-recipe', { max: 60, windowMs: 60_000 });
 
     const body = await readJson(req, aiRecipeRunSchema, 100_000);
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);

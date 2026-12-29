@@ -7,7 +7,7 @@ import { apiError, assertSameOrigin, readJson, ValidationError } from '@/lib/api
 import { aiLiveNoteSchema } from '@/lib/validation';
 import { loadOwnedNoteForAi } from '@/lib/ownership';
 import { buildLiveNotePrompt, extractOpenAiText } from '@/lib/ai/liveNote';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { requireServiceUser } from '@/lib/serviceGuards';
 
 export const dynamic = 'force-dynamic';
@@ -54,7 +54,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'ai-live-note', { max: 120, windowMs: 60_000 });
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'ai-live-note', { max: 120, windowMs: 60_000 });
 
     const body = await readJson(req, aiLiveNoteSchema, 8_500_000);
     // Ownership + privacy lock enforced; foreign/missing -> 404, private -> 403.

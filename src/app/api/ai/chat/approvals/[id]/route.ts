@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, HttpError, parseUuidParam, readJson } from '@/lib/api';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { executeAgentTool } from '@/lib/ai/agentTools';
 import {
   claimApproval,
@@ -40,13 +40,18 @@ const decisionSchema = z.object({
  */
 export async function POST(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
     await enforceRateLimitAsync(req, 'agent-tool-approval', { max: 120, windowMs: 60_000 });
-    const approvalId = parseUuidParam(context.params.id, 'id');
+    await enforceRateLimitKeyAsync(`agent-tool-approval:user:${user.id}`, {
+      max: 120,
+      windowMs: 60_000,
+    });
+    const { id } = await context.params;
+    const approvalId = parseUuidParam(id, 'id');
     const { decision } = await readJson(req, decisionSchema);
 
     await ensureDatabaseReady();

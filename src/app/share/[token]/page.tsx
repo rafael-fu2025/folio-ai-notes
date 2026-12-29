@@ -12,7 +12,8 @@ import { remarkNoteImages } from '@/lib/remarkNoteImages';
 
 export const dynamic = 'force-dynamic';
 
-export default async function SharedNotePage({ params }: { params: { token: string } }) {
+export default async function SharedNotePage({ params }: { params: Promise<{ token: string }> }) {
+  const { token } = await params;
   await ensureDatabaseReady();
   const res = await getPool().query<{
     title: string;
@@ -23,14 +24,16 @@ export default async function SharedNotePage({ params }: { params: { token: stri
     is_private: boolean;
     share_expires_at: Date | string | null;
     owner_sharing_revoked: boolean;
+    owner_disabled: boolean;
   }>(
     `SELECT n.title, n.note_type, n.content_md, n.tags, n.updated_at, n.is_private, n.share_expires_at,
-            COALESCE(('sharing' = ANY(u.disabled_services)), false) AS owner_sharing_revoked
+            COALESCE(('sharing' = ANY(u.disabled_services)), false) AS owner_sharing_revoked,
+            (u.disabled_at IS NOT NULL) AS owner_disabled
      FROM notes n
      LEFT JOIN users u ON u.id = n.user_id
      WHERE n.share_token = $1 AND n.is_archived = false
      LIMIT 1`,
-    [params.token]
+    [token]
   );
 
   const note = res.rows[0];
@@ -38,7 +41,7 @@ export default async function SharedNotePage({ params }: { params: { token: stri
     note?.share_expires_at != null ? new Date(note.share_expires_at).getTime() : null;
   const hasExpiry = expiresAtMs !== null;
   const isExpired = hasExpiry && (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now());
-  if (!note || note.is_private || isExpired || note.owner_sharing_revoked) {
+  if (!note || note.is_private || isExpired || note.owner_sharing_revoked || note.owner_disabled) {
     return (
       <div className="h-full overflow-y-auto bg-paper-50 text-ink-900 flex items-center justify-center px-4">
         <div className="max-w-md w-full r-panel bg-white border border-paper-200 p-6 text-center space-y-3 shadow-sm">
@@ -112,7 +115,7 @@ export default async function SharedNotePage({ params }: { params: { token: stri
                   remarkNoteImages,
                   remarkLineBreaks,
                   remarkWikiLinks,
-                  [remarkShareAttachments, { shareToken: params.token }],
+                  [remarkShareAttachments, { shareToken: token }],
                 ]}
                 components={{
                   a: ({ href, children }) => {

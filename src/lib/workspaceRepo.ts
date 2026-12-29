@@ -248,10 +248,14 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
     };
   });
 
-  // Never expose endpoint URLs or API keys to regular workspace clients.
+  // Never expose endpoint URLs, API keys, or admin-only details (hints, system
+  // prompt, backup counts) to non-admin workspace clients (F-13).
   const settingsRow = settingsRes.rows[0];
   const realAiConfig: AiConfig = settingsRow ? rowToAiConfig(settingsRow) : { ...EMPTY_AI_CONFIG };
-  const aiConfig: AiConfig = maskAiConfig(realAiConfig, { includeEndpointUrl: false });
+  const aiConfig: AiConfig = maskAiConfig(realAiConfig, {
+    includeEndpointUrl: false,
+    includeAdminDetails: user.isAdmin,
+  });
 
   const recipes: AiRecipe[] = recipesRes.rows.map((r) => ({
     id: r.id,
@@ -291,11 +295,14 @@ export async function loadWorkspace(): Promise<WorkspacePayload> {
   const trash = await listTrashSummaries(pool, userId);
   const transcriptionCfg = await getTranscriptionConfig();
   const geminiKeyCount = getGeminiApiKeys(transcriptionCfg).length;
+  // Regular workspace members only need availability & model; keep global vocabulary
+  // and key counts admin-only (F-13; live transcription receives vocabulary from the
+  // gated /api/transcribe/gemini-token endpoint when transcription is allowed).
   const transcription = {
     geminiConfigured: geminiKeyCount > 0,
     geminiModel: transcriptionCfg.geminiModel,
-    vocabulary: transcriptionCfg.vocabulary,
-    keyCount: geminiKeyCount,
+    vocabulary: user.isAdmin ? transcriptionCfg.vocabulary : '',
+    ...(user.isAdmin ? { keyCount: geminiKeyCount } : {}),
   };
 
   return {

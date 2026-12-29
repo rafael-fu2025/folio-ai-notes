@@ -103,11 +103,15 @@ describe('getAppOrigin', () => {
     ).toBe('https://notes.example.com');
   });
 
-  it('falls back to the request host and forwarded proto', () => {
+  it('ignores spoofed request host and forwarded headers (F-04)', () => {
     const req = new Request('http://127.0.0.1:3101/api/auth/forgot-password', {
-      headers: { host: 'folio.example.com', 'x-forwarded-proto': 'https' },
+      headers: {
+        host: 'attacker.example.com',
+        'x-forwarded-host': 'evil.example.com',
+        'x-forwarded-proto': 'https',
+      },
     });
-    expect(getAppOrigin(req, {})).toBe('https://folio.example.com');
+    expect(getAppOrigin(req, {})).toBe('http://127.0.0.1:3101');
   });
 
   it('uses the request origin when no env or host header is set', () => {

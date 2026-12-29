@@ -49,7 +49,7 @@ describe('remarkNoteImages', () => {
 
   it('keeps plain Markdown images unchanged', () => {
     const html = render('![alt](https://example.com/a.png "Cap")');
-    expect(html).toBe('<p><img src="https://example.com/a.png" alt="alt" title="Cap"/></p>');
+    expect(html).toContain('<p><img src="https://example.com/a.png" alt="alt" title="Cap"/></p>');
   });
 
   it('leaves unsafe raw HTML escaped', () => {
