@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Copy, Database, KeyRound, Loader2, Lock, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Copy, Database, KeyRound, Loader2, Lock, Plus, Settings, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { SERVICE_CATALOG, serviceLabel } from '@/lib/services';
@@ -58,6 +58,27 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
   const [mfaDisablePassword, setMfaDisablePassword] = useState('');
   const [mfaDisableCode, setMfaDisableCode] = useState('');
 
+  // Per-user MCP Personal Access Tokens state
+  const [mcpTokens, setMcpTokens] = useState<
+    Array<{
+      id: string;
+      name: string;
+      tokenPrefix: string;
+      scope: 'read' | 'read_write';
+      lastUsedAt: number | null;
+      expiresAt: number | null;
+      createdAt: number;
+    }>
+  >([]);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpErr, setMcpErr] = useState<string | null>(null);
+  const [newTokenName, setNewTokenName] = useState('');
+  const [newTokenScope, setNewTokenScope] = useState<'read' | 'read_write'>('read');
+  const [newTokenExpiry, setNewTokenExpiry] = useState<string>('90');
+  const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
+  const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null);
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
@@ -70,8 +91,88 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
       setMfaDisableOpen(false);
       setMfaDisablePassword('');
       setMfaDisableCode('');
+      setMcpErr(null);
+      setNewTokenName('');
+      setNewTokenScope('read');
+      setNewTokenExpiry('90');
+      setNewlyCreatedToken(null);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open || tab !== 'mcp' || !user || user.isDefaultLocal) return;
+    let cancelled = false;
+    setMcpLoading(true);
+    fetch('/api/mcp/tokens', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { tokens?: typeof mcpTokens } | null) => {
+        if (cancelled || !data) return;
+        setMcpTokens(Array.isArray(data.tokens) ? data.tokens : []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setMcpLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, user]);
+
+  const handleCreateMcpToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTokenName.trim() || mcpBusy) return;
+    setMcpBusy(true);
+    setMcpErr(null);
+    try {
+      const expiresInDays = newTokenExpiry === 'never' ? null : Number(newTokenExpiry);
+      const res = await fetch('/api/mcp/tokens', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newTokenName.trim(),
+          scope: newTokenScope,
+          expiresInDays,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMcpErr(data.error || 'Could not create MCP access token.');
+        return;
+      }
+      if (data.record) {
+        setMcpTokens((prev) => [data.record, ...prev]);
+      }
+      setNewlyCreatedToken(typeof data.token === 'string' ? data.token : null);
+      setNewTokenName('');
+      onToast('MCP access token created. Copy it now — it will not be shown again.');
+    } catch {
+      setMcpErr('Network error while creating MCP access token.');
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleRevokeMcpToken = async (id: string, name: string) => {
+    if (revokingTokenId) return;
+    setRevokingTokenId(id);
+    setMcpErr(null);
+    try {
+      const res = await fetch(`/api/mcp/tokens/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMcpErr(data.error || 'Could not revoke token.');
+        return;
+      }
+      setMcpTokens((prev) => prev.filter((t) => t.id !== id));
+      onToast(`Revoked MCP token "${name}"`);
+    } catch {
+      setMcpErr('Network error while revoking token.');
+    } finally {
+      setRevokingTokenId(null);
+    }
+  };
 
   useEffect(() => {
     if (!open || tab !== 'privacy' || !user || user.isDefaultLocal) return;
@@ -193,12 +294,17 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
 
   if (!open) return null;
 
+  const mcpEndpointUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : 'https://<your-folio-host>/api/mcp';
+
   const mcpJson = JSON.stringify(
     {
       mcpServers: {
         'folio-notes': {
-          command: 'npx',
-          args: ['-y', 'folio-mcp-server', '--db', 'postgresql://<user>:<password>@<host>:5432/<db>'],
+          url: mcpEndpointUrl,
+          headers: {
+            Authorization: `Bearer ${newlyCreatedToken || '<YOUR_PERSONAL_MCP_TOKEN>'}`,
+          },
         },
       },
     },
@@ -339,26 +445,194 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
             )}
 
             {tab === 'mcp' && (
-              <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">MCP Server Configuration</span>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard?.writeText(mcpJson);
-                      onToast('MCP JSON copied');
-                    }}
-                    className="text-[11px] font-medium text-accent-600 dark:text-emerald-400 hover:underline"
-                  >
-                    Copy JSON
-                  </button>
+              <div className="space-y-4">
+                <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">Remote HTTP MCP Server</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(mcpJson);
+                        onToast('MCP JSON copied');
+                      }}
+                      className="text-[11px] font-medium text-accent-600 dark:text-emerald-400 hover:underline"
+                    >
+                      Copy JSON
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400 leading-relaxed">
+                    Connect Claude Desktop, Cursor, VS Code, or Antigravity directly to your personal Folio workspace via Streamable HTTP. Each token is strictly isolated to your account and automatically excludes notes marked{' '}
+                    <span className="font-medium text-ink-700 dark:text-paper-200">Private</span>.
+                  </p>
+                  <pre className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
+                    {mcpJson}
+                  </pre>
                 </div>
-                <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Connect external AI tools like Claude Desktop or Cursor to your Folio notes. Replace the placeholders with your own{' '}
-                  <code className="font-mono">DATABASE_URL</code> connection details — never commit real credentials.
-                </p>
-                <pre className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
-                  {mcpJson}
-                </pre>
+
+                {user && !user.isDefaultLocal ? (
+                  <div className="r-panel border border-paper-200 dark:border-ink-800 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <KeyRound className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                        Personal MCP Access Tokens
+                      </div>
+                      <span className="text-[10px] text-ink-500 dark:text-ink-400">
+                        SHA-256 hashed · revocable anytime
+                      </span>
+                    </div>
+
+                    {mcpErr && (
+                      <div
+                        role="alert"
+                        className="p-2.5 r-control text-[11px] text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900"
+                      >
+                        {mcpErr}
+                      </div>
+                    )}
+
+                    {newlyCreatedToken && (
+                      <div className="p-3 r-control bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-amber-900 dark:text-amber-200">
+                            Copy your new token now (shown once)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(newlyCreatedToken);
+                              onToast('MCP token copied');
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-700 dark:text-emerald-300 hover:underline"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy Token
+                          </button>
+                        </div>
+                        <div className="px-2.5 py-1.5 r-control bg-white dark:bg-ink-900 border border-amber-200 dark:border-amber-900/70 font-mono text-[11px] break-all select-all">
+                          {newlyCreatedToken}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(mcpJson);
+                              onToast('Full MCP JSON with token copied');
+                            }}
+                            className="h-7 px-2.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium"
+                          >
+                            Copy JSON with Token
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNewlyCreatedToken(null)}
+                            className="h-7 px-2.5 r-control border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleCreateMcpToken} className="space-y-2.5 p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
+                      <div className="font-medium text-[11px]">Generate New Token</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          required
+                          maxLength={80}
+                          value={newTokenName}
+                          onChange={(e) => setNewTokenName(e.target.value)}
+                          placeholder="Label (e.g. Cursor Laptop)"
+                          className="h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                        />
+                        <select
+                          aria-label="Token scope"
+                          value={newTokenScope}
+                          onChange={(e) => setNewTokenScope(e.target.value as 'read' | 'read_write')}
+                          className="h-8 px-2 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                        >
+                          <option value="read">Read-Only (Recommended)</option>
+                          <option value="read_write">Read &amp; Write Notes</option>
+                        </select>
+                        <select
+                          aria-label="Token expiration"
+                          value={newTokenExpiry}
+                          onChange={(e) => setNewTokenExpiry(e.target.value)}
+                          className="h-8 px-2 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                        >
+                          <option value="30">Expires in 30 days</option>
+                          <option value="90">Expires in 90 days</option>
+                          <option value="365">Expires in 1 year</option>
+                          <option value="never">No expiration</option>
+                        </select>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={mcpBusy}
+                        className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        {mcpBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                        <span>Create Token</span>
+                      </button>
+                    </form>
+
+                    {mcpLoading ? (
+                      <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Loading tokens…
+                      </div>
+                    ) : mcpTokens.length === 0 ? (
+                      <div className="p-3 r-control border border-dashed border-paper-300 dark:border-ink-700 text-center text-[11px] text-ink-500">
+                        No active MCP access tokens yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {mcpTokens.map((t) => (
+                          <div
+                            key={t.id}
+                            className="p-2.5 r-control border border-paper-200 dark:border-ink-800 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold truncate">{t.name}</span>
+                                <span className="font-mono text-[10px] text-ink-500">{t.tokenPrefix}…</span>
+                                <span
+                                  className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${
+                                    t.scope === 'read_write'
+                                      ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
+                                      : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {t.scope === 'read_write' ? 'Read & Write' : 'Read-Only'}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-0.5">
+                                {t.lastUsedAt
+                                  ? `Last used ${new Date(t.lastUsedAt).toLocaleDateString()}`
+                                  : 'Never used'}
+                                {t.expiresAt
+                                  ? ` · Expires ${new Date(t.expiresAt).toLocaleDateString()}`
+                                  : ' · No expiry'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={revokingTokenId === t.id}
+                              onClick={() => void handleRevokeMcpToken(t.id, t.name)}
+                              className="h-7 px-2.5 shrink-0 r-control border border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-medium disabled:opacity-60"
+                            >
+                              {revokingTokenId === t.id ? 'Revoking…' : 'Revoke'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 r-control border border-paper-200 dark:border-ink-800 text-[11px] text-ink-500">
+                    Sign in to a personal Folio account to generate scoped MCP access tokens.
+                  </div>
+                )}
               </div>
             )}
 

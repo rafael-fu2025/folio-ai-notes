@@ -990,6 +990,31 @@ const userMfaMigration: Migration = {
   },
 };
 
+/**
+ * Version 25: per-user revocable MCP Personal Access Tokens (SHA-256 hashed).
+ */
+const userMcpTokensMigration: Migration = {
+  version: 25,
+  name: 'user-mcp-tokens',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_api_tokens (
+        id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name         TEXT NOT NULL,
+        token_prefix TEXT NOT NULL,
+        token_hash   TEXT NOT NULL UNIQUE,
+        scope        TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'read_write')),
+        last_used_at TIMESTAMPTZ,
+        expires_at   TIMESTAMPTZ,
+        revoked_at   TIMESTAMPTZ,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_api_tokens_user ON user_api_tokens (user_id, created_at DESC);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1015,6 +1040,7 @@ export const MIGRATIONS: Migration[] = [
   studyAudioOverviewsMigration,
   userLifecycleMigration,
   userMfaMigration,
+  userMcpTokensMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

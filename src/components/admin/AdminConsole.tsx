@@ -115,7 +115,6 @@ type AdminSection =
 const MODELS_CACHE_KEY = 'folio:fetched-models:v1';
 const ADMIN_THEME_KEY = 'folio-admin-theme';
 const SHARED_THEME_KEY = 'folio-theme';
-const MCP_DB_URL_PLACEHOLDER = 'postgresql://<user>:<password>@<host>:5432/<db>';
 
 function normalizeEndpointKey(url: string): string {
   return url.trim().replace(/\/+$/, '').toLowerCase();
@@ -1800,12 +1799,19 @@ export function AdminConsole() {
     }
   };
 
+  const mcpEndpointUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/mcp`
+      : 'https://<your-folio-host>/api/mcp';
+
   const mcpJson = JSON.stringify(
     {
       mcpServers: {
         'folio-notes': {
-          command: 'npx',
-          args: ['-y', 'folio-mcp-server', '--db', MCP_DB_URL_PLACEHOLDER],
+          url: mcpEndpointUrl,
+          headers: {
+            Authorization: 'Bearer <YOUR_PERSONAL_MCP_TOKEN>',
+          },
         },
       },
     },
@@ -4079,7 +4085,7 @@ export function AdminConsole() {
 
               <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold">MCP Server Configuration</span>
+                  <span className="font-semibold">Remote HTTP MCP Server (Per-User Isolated)</span>
                   <button
                     type="button"
                     onClick={() => void handleCopyMcpJson(mcpJson)}
@@ -4089,8 +4095,9 @@ export function AdminConsole() {
                     Copy JSON
                   </button>
                 </div>
-                <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Connect external AI tools like Claude Desktop or Cursor to your Folio database. Replace the placeholders in <code className="font-mono">--db</code> with your own PostgreSQL connection string (the same value as <code className="font-mono">DATABASE_URL</code>). Real credentials are never embedded here.
+                <p className="text-[11px] text-ink-500 dark:text-ink-400 leading-relaxed">
+                  External AI tools (Claude Desktop, Cursor, VS Code, Antigravity) connect over HTTPS using per-user Personal Access Tokens created in{' '}
+                  <span className="font-medium text-ink-700 dark:text-paper-200">Workspace Settings → MCP &amp; Integrations</span>. Database credentials are never shared, every query is isolated to the token owner, and Private-locked notes are automatically excluded.
                 </p>
                 <pre className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
                   {mcpJson}
