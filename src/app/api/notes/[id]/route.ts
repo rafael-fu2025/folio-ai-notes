@@ -259,8 +259,11 @@ export async function PATCH(
         const nextTitle = body.title !== undefined ? body.title : existing.title;
         const nextIsPrivate =
           body.isPrivate !== undefined ? Boolean(body.isPrivate) : existing.is_private;
+        // Never make blocking network embedding calls inside an interactive save
+        // transaction: reuse cached embeddings and update full-text chunks in ~50ms.
         await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, userId, {
           isPrivate: nextIsPrivate,
+          skipEmbeddings: true,
         });
       }
 

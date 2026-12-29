@@ -333,19 +333,14 @@ async function syncWikiLinks(
   if (links.length === 0) return;
 
   const lowerLinks = Array.from(new Set(links.map((l) => l.toLowerCase())));
-  const targets = await client.query<{ id: string }>(
-    `SELECT id FROM notes
-     WHERE user_id = $1 AND id != $2 AND LOWER(title) = ANY($3::text[])`,
+  await client.query(
+    `INSERT INTO note_links (source_note_id, target_note_id, user_id)
+     SELECT $2, id, $1
+     FROM notes
+     WHERE user_id = $1 AND id != $2 AND LOWER(title) = ANY($3::text[])
+     ON CONFLICT DO NOTHING`,
     [userId, noteId, lowerLinks]
   );
-  for (const row of targets.rows) {
-    await client.query(
-      `INSERT INTO note_links (source_note_id, target_note_id, user_id)
-       VALUES ($1, $2, $3)
-       ON CONFLICT DO NOTHING`,
-      [noteId, row.id, userId]
-    );
-  }
 }
 
 type SyncNoteChunksWithOptions = (
@@ -355,12 +350,9 @@ type SyncNoteChunksWithOptions = (
   title: string,
   content: string,
   aiConfig: AiConfig | null | undefined,
-  options: { transcriptText?: string }
+  options: { transcriptText?: string; skipEmbeddings?: boolean }
 ) => Promise<number>;
 
-// rag.ts is updated concurrently to accept a 7th `{ transcriptText }` argument.
-// Typing the call this way keeps this module compiling either way; plain JS
-// ignores the extra argument on the older signature.
 const syncChunks: SyncNoteChunksWithOptions =
   syncNoteChunks as unknown as SyncNoteChunksWithOptions;
 
@@ -368,6 +360,8 @@ export interface SyncNoteDerivedOptions {
   aiConfig?: AiConfig | null;
   isPrivate?: boolean;
   transcriptText?: string;
+  /** Skip network embedding calls inside interactive save transactions. */
+  skipEmbeddings?: boolean;
 }
 
 async function loadAiConfigForClient(client: PoolClient): Promise<AiConfig> {
@@ -406,18 +400,25 @@ export async function syncNoteDerivedTables(
   const isPrivate =
     options?.isPrivate !== undefined ? Boolean(options.isPrivate) : Boolean(noteRow?.is_private);
 
-  // 1. Sync tasks
+  // 1. Sync tasks (batched into a single INSERT for long notes)
   await client.query(`DELETE FROM tasks WHERE user_id = $1 AND note_id = $2`, [
     userId,
     noteId,
   ]);
   const parsedTasks = extractTasks(content);
-  for (const t of parsedTasks) {
-    const validDue = t.due && /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : null;
+  if (parsedTasks.length > 0) {
+    const taskValues: string[] = [];
+    const taskParams: unknown[] = [];
+    let p = 1;
+    for (const t of parsedTasks) {
+      const validDue = t.due && /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : null;
+      taskValues.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`);
+      taskParams.push(userId, noteId, t.lineIndex, t.text, t.owner, validDue, t.done);
+    }
     await client.query(
       `INSERT INTO tasks (user_id, note_id, line_index, body, owner, due_date, is_done)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [userId, noteId, t.lineIndex, t.text, t.owner, validDue, t.done]
+       VALUES ${taskValues.join(', ')}`,
+      taskParams
     );
   }
 
@@ -434,26 +435,28 @@ export async function syncNoteDerivedTables(
     return;
   }
 
-  let aiConfig: AiConfig | null;
-  if (options && options.aiConfig !== undefined) {
-    aiConfig = options.aiConfig;
-  } else {
-    // When the note owner's AI service is revoked, skip embedding generation
-    // (chunks are still stored for full-text search) so saving notes never
-    // calls the AI provider on their behalf.
-    let aiDisabled = false;
-    try {
-      const svcRes = await client.query<{ disabled_services: unknown }>(
-        `SELECT disabled_services FROM users WHERE id = $1`,
-        [userId]
-      );
-      const disabled = svcRes.rows[0]?.disabled_services;
-      aiDisabled = Array.isArray(disabled) && disabled.includes('ai');
-    } catch {
-      aiDisabled = false;
+  let aiConfig: AiConfig | null = null;
+  if (!options?.skipEmbeddings) {
+    if (options && options.aiConfig !== undefined) {
+      aiConfig = options.aiConfig;
+    } else {
+      // When the note owner's AI service is revoked, skip embedding generation
+      // (chunks are still stored for full-text search) so saving notes never
+      // calls the AI provider on their behalf.
+      let aiDisabled = false;
+      try {
+        const svcRes = await client.query<{ disabled_services: unknown }>(
+          `SELECT disabled_services FROM users WHERE id = $1`,
+          [userId]
+        );
+        const disabled = svcRes.rows[0]?.disabled_services;
+        aiDisabled = Array.isArray(disabled) && disabled.includes('ai');
+      } catch {
+        aiDisabled = false;
+      }
+      // Use the same client so callers inside a transaction never deadlock on the pool.
+      aiConfig = aiDisabled ? null : await loadAiConfigForClient(client);
     }
-    // Use the same client so callers inside a transaction never deadlock on the pool.
-    aiConfig = aiDisabled ? null : await loadAiConfigForClient(client);
   }
 
   let transcriptText = options?.transcriptText;
@@ -469,6 +472,7 @@ export async function syncNoteDerivedTables(
 
   await syncChunks(client, userId, noteId, resolvedTitle, content, aiConfig, {
     transcriptText,
+    skipEmbeddings: options?.skipEmbeddings,
   });
 }
 
@@ -1018,7 +1022,16 @@ export async function appendTranscriptSegments(
     }
 
     const inserted: TranscriptSegment[] = [];
-    for (const seg of normalized) {
+    const BATCH_SIZE = 100;
+    for (let start = 0; start < normalized.length; start += BATCH_SIZE) {
+      const batch = normalized.slice(start, start + BATCH_SIZE);
+      const valuesSql: string[] = [];
+      const params: unknown[] = [];
+      let p = 1;
+      for (const seg of batch) {
+        valuesSql.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`);
+        params.push(userId, noteId, seg.speaker, seg.startMs, seg.endMs, seg.text);
+      }
       const res = await client.query<{
         id: string;
         speaker: string;
@@ -1026,18 +1039,19 @@ export async function appendTranscriptSegments(
         text: string;
       }>(
         `INSERT INTO transcript_segments (user_id, note_id, speaker, start_ms, end_ms, text)
-         VALUES ($1, $2, $3, $4, $5, $6)
+         VALUES ${valuesSql.join(', ')}
          RETURNING id, speaker, start_ms, text`,
-        [userId, noteId, seg.speaker, seg.startMs, seg.endMs, seg.text]
+        params
       );
-      const r = res.rows[0];
-      inserted.push({
-        id: r.id,
-        speaker: r.speaker,
-        startMs: r.start_ms,
-        time: formatMsToTimestamp(r.start_ms),
-        text: r.text,
-      });
+      for (const r of res.rows) {
+        inserted.push({
+          id: r.id,
+          speaker: r.speaker,
+          startMs: r.start_ms,
+          time: formatMsToTimestamp(r.start_ms),
+          text: r.text,
+        });
+      }
     }
     await client.query(`UPDATE notes SET updated_at = now() WHERE id = $1 AND user_id = $2`, [
       noteId,

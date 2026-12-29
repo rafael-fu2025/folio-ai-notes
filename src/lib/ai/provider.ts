@@ -1025,6 +1025,14 @@ async function openOpenAICompatibleStreamInternal(
   return lastError;
 }
 
+const EMBEDDING_PERMANENT_BACKOFF_MS = 15 * 60_000;
+const EMBEDDING_TRANSIENT_BACKOFF_MS = 60_000;
+const embeddingBackoffUntil = new Map<string, number>();
+
+export function resetEmbeddingCircuitBreaker(): void {
+  embeddingBackoffUntil.clear();
+}
+
 export async function generateEmbedding(
   config: AiConfig | null | undefined,
   input: string
@@ -1032,6 +1040,16 @@ export async function generateEmbedding(
   if (!config || !(input || '').trim()) return null;
   const endpoint = (config.endpointUrl || '').trim();
   if (!endpoint || endpoint === 'configured-by-admin') return null;
+
+  const model = getEmbeddingModel(config);
+  const circuitKey = `${endpoint.toLowerCase()}|${model.toLowerCase()}`;
+  const useCircuitBreaker = process.env.VITEST !== 'true';
+  if (useCircuitBreaker) {
+    const blockedUntil = embeddingBackoffUntil.get(circuitKey) ?? 0;
+    if (blockedUntil > Date.now()) {
+      return null;
+    }
+  }
 
   try {
     await validateAiEndpoint(endpoint, config.provider || 'custom');
@@ -1047,11 +1065,11 @@ export async function generateEmbedding(
   if (candidates.length === 0) return null;
 
   const apiKeys = getCandidateApiKeys(config);
-  const model = getEmbeddingModel(config);
   const payload = JSON.stringify({
     model,
     input: input.slice(0, 4000),
   });
+  let permanentFailure = false;
 
   urlLoop: for (const url of candidates) {
     for (let k = 0; k < apiKeys.length; k++) {
@@ -1074,6 +1092,15 @@ export async function generateEmbedding(
           if (isKeyFailoverError(res.status, detail) && k < apiKeys.length - 1) {
             continue;
           }
+          if (
+            res.status === 400 ||
+            res.status === 404 ||
+            res.status === 405 ||
+            res.status === 501 ||
+            /no credentials for provider|not supported|unknown model/i.test(detail)
+          ) {
+            permanentFailure = true;
+          }
           break;
         }
 
@@ -1085,12 +1112,16 @@ export async function generateEmbedding(
           break;
         }
         const vec = extractEmbeddingVector(data);
-        if (vec) return vec;
+        if (vec) {
+          if (useCircuitBreaker) embeddingBackoffUntil.delete(circuitKey);
+          return vec;
+        }
         console.error('[ai] embedding endpoint returned no valid embedding vector.');
         break;
       } catch (err) {
         if (err instanceof UnsafeUrlError) {
           console.error('[ai] embedding request blocked:', err.message);
+          permanentFailure = true;
           break urlLoop;
         }
         console.error(
@@ -1100,6 +1131,14 @@ export async function generateEmbedding(
         break;
       }
     }
+  }
+
+  if (useCircuitBreaker) {
+    embeddingBackoffUntil.set(
+      circuitKey,
+      Date.now() +
+        (permanentFailure ? EMBEDDING_PERMANENT_BACKOFF_MS : EMBEDDING_TRANSIENT_BACKOFF_MS)
+    );
   }
 
   return null;

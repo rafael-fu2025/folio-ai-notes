@@ -33,14 +33,17 @@ interface LiveSession {
   snapshotted: boolean;
   metaSuggested: boolean;
   failed: boolean;
+  cooldownUntil: number;
   consecutiveFailures: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const BUILD_DEBOUNCE_MS = 1_200;
+const BUILD_DEBOUNCE_MS = 700;
+const FOLLOW_UP_BUILD_MS = 350;
 const STOP_GRACE_MS = 6_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
-const RETRY_BACKOFF_MS = [2_000, 4_000, 8_000];
+const FAILURE_COOLDOWN_MS = 15_000;
+const RETRY_BACKOFF_MS = [1_500, 3_500, 7_000];
 
 function retryBackoffMs(failures: number): number {
   return RETRY_BACKOFF_MS[Math.min(Math.max(failures, 1) - 1, RETRY_BACKOFF_MS.length - 1)];
@@ -97,6 +100,7 @@ export function useLiveNoteBuilder({
     snapshotted: false,
     metaSuggested: false,
     failed: false,
+    cooldownUntil: 0,
     consecutiveFailures: 0,
     retryTimer: null,
   });
@@ -144,7 +148,13 @@ export function useLiveNoteBuilder({
     if (!mountedRef.current) return;
     if (!enabledRef.current) return;
     const session = sessionRef.current;
-    if (!session.active || !session.noteId || session.failed) return;
+    if (!session.active || !session.noteId) return;
+    if (session.failed) {
+      if (Date.now() < session.cooldownUntil) return;
+      // Recover automatically after cooldown so long 30-40 min recordings resume live notes.
+      session.failed = false;
+      session.consecutiveFailures = 0;
+    }
     if (writingRef.current) {
       pendingRef.current = true;
       return;
@@ -234,7 +244,9 @@ export function useLiveNoteBuilder({
           return;
         }
         const next = composeLiveNoteContent(existingContent, accumulated);
-        useWorkspaceStore.getState().updateNote(noteId, { content: next }, false);
+        // Stream tokens locally at 60fps without firing redundant intermediate PATCH saves;
+        // the finalized fragment is persisted once cleanly when streaming finishes.
+        useWorkspaceStore.getState().setNoteContentLocal(noteId, next);
         lastWritten = next;
         callbacksRef.current.onContentUpdate?.(noteId);
       };
@@ -291,15 +303,19 @@ export function useLiveNoteBuilder({
       const message = err instanceof Error && err.message ? err.message : '';
       if (session.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
         session.failed = true;
+        session.cooldownUntil = Date.now() + FAILURE_COOLDOWN_MS;
         if (session.retryTimer) {
           clearTimeout(session.retryTimer);
           session.retryTimer = null;
         }
         callbacksRef.current.onToast(
           message.startsWith('Live AI notes')
-            ? message
-            : `Live AI notes: ${message || 'could not generate live notes.'}`
+            ? `${message} Will retry shortly.`
+            : 'Live AI notes paused briefly — will retry automatically.'
         );
+        scheduleBuildRef.current(FAILURE_COOLDOWN_MS);
+        session.retryTimer = timerRef.current;
+        retryScheduled = true;
       } else {
         if (session.consecutiveFailures === 1) {
           callbacksRef.current.onToast(
@@ -331,7 +347,7 @@ export function useLiveNoteBuilder({
         !retryScheduled &&
         hasMore
       ) {
-        scheduleBuildRef.current(600);
+        scheduleBuildRef.current(FOLLOW_UP_BUILD_MS);
       }
     }
   }, [markFirstBuildComplete]);
@@ -373,6 +389,7 @@ export function useLiveNoteBuilder({
           snapshotted: false,
           metaSuggested: false,
           failed: false,
+          cooldownUntil: 0,
           consecutiveFailures: 0,
           retryTimer: null,
         };
@@ -404,7 +421,8 @@ export function useLiveNoteBuilder({
   useEffect(() => {
     if (!enabled) return;
     const session = sessionRef.current;
-    if (!session.active || !session.noteId || session.failed) return;
+    if (!session.active || !session.noteId) return;
+    if (session.failed && Date.now() < session.cooldownUntil) return;
     if (transcriptCount <= session.processedCount) return;
     scheduleBuild();
   }, [transcriptCount, enabled, isRecording, scheduleBuild]);
