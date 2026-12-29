@@ -4081,16 +4081,27 @@ export function FolioWorkspace() {
             >
               <Menu className="w-4 h-4" />
             </button>
-            {activeNote && !['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
+            {!['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
               <div className="min-w-0 max-w-[190px] overflow-hidden">
                   <CustomSelect
-                    value={activeNote.folder}
-                    onChange={(v) => moveNoteToFolder(activeNote.id, v)}
+                    value={
+                      store.view === 'unfiled'
+                        ? 'Unfiled'
+                        : store.view.startsWith('folder:')
+                        ? store.view.slice('folder:'.length)
+                        : activeNote?.folder || 'Unfiled'
+                    }
+                    onChange={(v) => {
+                      store.setView(
+                        v === 'Unfiled' ? 'unfiled' : (`folder:${v}` as WorkspaceView)
+                      );
+                      setLeftDrawer(false);
+                    }}
                     variant="ghost"
                     fullWidth
                     leadingIcon={<Folder className="w-3.5 h-3.5" />}
                     menuWidthClass="min-w-[192px]"
-                    ariaLabel="Move note to notebook"
+                    ariaLabel="Switch notebook"
                     options={[
                       {
                         value: 'Unfiled',
@@ -4109,7 +4120,7 @@ export function FolioWorkspace() {
                       label: 'New Notebook',
                       icon: <FolderPlus className="w-3.5 h-3.5" />,
                       onClick: () => {
-                        openNewNotebookForm(activeNote.id);
+                        openNewNotebookForm(null);
                       },
                     }}
                   />
