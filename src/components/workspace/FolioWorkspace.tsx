@@ -4323,24 +4323,43 @@ export function FolioWorkspace() {
               <div className="min-w-0 max-w-[190px] overflow-hidden">
                   <CustomSelect
                     value={
-                      store.view === 'unfiled'
+                      store.view === 'all'
+                        ? '__all__'
+                        : store.view === 'unfiled'
                         ? 'Unfiled'
                         : store.view.startsWith('folder:')
                         ? store.view.slice('folder:'.length)
-                        : activeNote?.folder || 'Unfiled'
+                        : activeNote?.folder || '__all__'
                     }
                     onChange={(v) => {
                       store.setView(
-                        v === 'Unfiled' ? 'unfiled' : (`folder:${v}` as WorkspaceView)
+                        v === '__all__'
+                          ? 'all'
+                          : v === 'Unfiled'
+                          ? 'unfiled'
+                          : (`folder:${v}` as WorkspaceView)
                       );
                       setLeftDrawer(false);
                     }}
                     variant="ghost"
                     fullWidth
-                    leadingIcon={<Folder className="w-3.5 h-3.5" />}
+                    leadingIcon={
+                      store.view === 'all' ||
+                      (store.view !== 'unfiled' && !store.view.startsWith('folder:') && !activeNote?.folder) ? (
+                        <FileText className="w-3.5 h-3.5" />
+                      ) : (
+                        <Folder className="w-3.5 h-3.5" />
+                      )
+                    }
                     menuWidthClass="min-w-[192px]"
                     ariaLabel="Switch notebook"
                     options={[
+                      {
+                        value: '__all__',
+                        label: 'All Notes',
+                        icon: <FileText className="w-3.5 h-3.5" />,
+                        badge: String(activeNotes.length),
+                      },
                       {
                         value: 'Unfiled',
                         label: 'Unfiled',
