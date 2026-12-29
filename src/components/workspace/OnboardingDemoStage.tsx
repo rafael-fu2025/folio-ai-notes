@@ -69,6 +69,7 @@ import { ONBOARDING_MODEL_ICONS } from '@/lib/onboardingModelIcons';
 import { sampleLiquidTransition, type PillRect } from '@/lib/liquidPillPath';
 import { FOLIO_CHANGELOG, FOLIO_GITHUB_URL, type ChangelogTag } from '@/lib/changelog';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
+import { Modal } from '@/components/ui/Modal';
 
 const CHANGELOG_TAG_STYLE: Record<ChangelogTag, { label: string; cls: string }> = {
   new: {
@@ -263,8 +264,8 @@ export function OnboardingDemoStage() {
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioSegmentIdx, setAudioSegmentIdx] = useState(0);
 
-  // Header panel switcher (Demo walkthrough / Changelog / Feedback & Requests)
-  const [stageTab, setStageTab] = useState<'demo' | 'changelog' | 'feedback'>('demo');
+  // Floating dialogs triggered from the centered header actions
+  const [activeDialog, setActiveDialog] = useState<'changelog' | 'feedback' | null>(null);
 
   // Feedback form state
   const [fbKind, setFbKind] = useState<'feature' | 'feedback' | 'bug'>('feature');
@@ -291,15 +292,15 @@ export function OnboardingDemoStage() {
   const [runSeed, setRunSeed] = useState(0);
   const [waveTick, setWaveTick] = useState(0);
 
-  const effectivelyPaused = paused || stageTab !== 'demo';
+  const effectivelyPaused = paused || activeDialog !== null;
   const pausedRef = useRef(effectivelyPaused);
   useEffect(() => {
     pausedRef.current = effectivelyPaused;
   }, [effectivelyPaused]);
 
-  // Load Turnstile site key once when the Feedback tab is opened
+  // Load Turnstile site key once when the Feedback dialog is opened
   useEffect(() => {
-    if (stageTab !== 'feedback' || turnstileSiteKey !== null) return;
+    if (activeDialog !== 'feedback' || turnstileSiteKey !== null) return;
     let cancelled = false;
     fetch('/api/auth/providers', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
@@ -312,7 +313,7 @@ export function OnboardingDemoStage() {
     return () => {
       cancelled = true;
     };
-  }, [stageTab, turnstileSiteKey]);
+  }, [activeDialog, turnstileSiteKey]);
 
   const handleFeedbackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1033,9 +1034,9 @@ export function OnboardingDemoStage() {
         <div className="absolute -bottom-36 -right-24 h-[28rem] w-[28rem] rounded-full bg-paper-300/60 dark:bg-accent-900/20 blur-3xl" />
       </div>
 
-      {/* Top brand bar with creator subtitle, Changelog & Feedback tabs, GitHub link, and demo controls */}
-      <div className="relative z-20 flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2.5 shrink-0">
+      {/* Top brand bar: Brand left, Changelog / Feedback / GitHub centered, Playback right */}
+      <div className="relative z-20 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+        <div className="flex items-center gap-2.5 shrink-0 justify-self-start">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/logo-light.png"
@@ -1059,36 +1060,16 @@ export function OnboardingDemoStage() {
           </div>
         </div>
 
-        {/* Center/Right Navigation Tabs + GitHub + Playback */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <div
-            role="tablist"
-            aria-label="Folio overview tabs"
-            className="inline-flex items-center p-0.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/80 dark:bg-ink-900/80 backdrop-blur-sm text-[11px]"
-          >
+        {/* Centered Changelog, Feedback & GitHub pill group */}
+        <div className="flex items-center gap-1.5 justify-self-center">
+          <div className="inline-flex items-center p-0.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/85 dark:bg-ink-900/85 backdrop-blur-sm text-[11px]">
             <button
               type="button"
-              role="tab"
-              aria-selected={stageTab === 'demo'}
-              onClick={() => setStageTab('demo')}
-              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1 transition-colors ${
-                stageTab === 'demo'
+              onClick={() => setActiveDialog('changelog')}
+              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1.5 transition-colors ${
+                activeDialog === 'changelog'
                   ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium shadow-sm'
-                  : 'text-ink-600 dark:text-paper-300 hover:text-ink-950 dark:hover:text-paper-50'
-              }`}
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>Preview</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={stageTab === 'changelog'}
-              onClick={() => setStageTab('changelog')}
-              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1 transition-colors ${
-                stageTab === 'changelog'
-                  ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium shadow-sm'
-                  : 'text-ink-600 dark:text-paper-300 hover:text-ink-950 dark:hover:text-paper-50'
+                  : 'text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50'
               }`}
             >
               <History className="w-3 h-3" />
@@ -1096,16 +1077,14 @@ export function OnboardingDemoStage() {
             </button>
             <button
               type="button"
-              role="tab"
-              aria-selected={stageTab === 'feedback'}
               onClick={() => {
-                setStageTab('feedback');
                 setFbErr(null);
+                setActiveDialog('feedback');
               }}
-              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1 transition-colors ${
-                stageTab === 'feedback'
+              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1.5 transition-colors ${
+                activeDialog === 'feedback'
                   ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium shadow-sm'
-                  : 'text-ink-600 dark:text-paper-300 hover:text-ink-950 dark:hover:text-paper-50'
+                  : 'text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50'
               }`}
             >
               <MessageSquarePlus className="w-3 h-3" />
@@ -1123,44 +1102,38 @@ export function OnboardingDemoStage() {
           >
             <GitHubMark className="w-3.5 h-3.5" />
           </a>
+        </div>
 
-          {stageTab === 'demo' && (
-            <>
-              <button
-                type="button"
-                onClick={() => setPaused((p) => !p)}
-                aria-label={paused ? 'Play walkthrough' : 'Pause walkthrough'}
-                className="h-7 px-2.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-[11px] text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 inline-flex items-center gap-1 transition-colors"
-              >
-                {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                <span>{paused ? 'Play' : 'Pause'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  startStepRef.current = 0;
-                  setPaused(false);
-                  setRunSeed((s) => s + 1);
-                }}
-                aria-label="Replay walkthrough"
-                className="h-7 w-7 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 flex items-center justify-center transition-colors"
-              >
-                <RotateCcw className="w-3 h-3" />
-              </button>
-            </>
-          )}
+        {/* Right Playback Controls */}
+        <div className="flex items-center gap-1.5 justify-self-end">
+          <button
+            type="button"
+            onClick={() => setPaused((p) => !p)}
+            aria-label={paused ? 'Play walkthrough' : 'Pause walkthrough'}
+            className="h-7 px-2.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-[11px] text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 inline-flex items-center gap-1 transition-colors"
+          >
+            {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+            <span>{paused ? 'Play' : 'Pause'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              startStepRef.current = 0;
+              setPaused(false);
+              setRunSeed((s) => s + 1);
+            }}
+            aria-label="Replay walkthrough"
+            className="h-7 w-7 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 flex items-center justify-center transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
         </div>
       </div>
 
-      {/* Main Content Area: seamlessly switches between Demo Stage, Changelog, and Feedback */}
-      <div className="relative z-10 flex-1 min-h-0 -mx-8 xl:-mx-10 my-2 overflow-hidden">
       {/* Full-column camera viewport */}
       <div
         ref={viewportRef}
-        aria-hidden={stageTab !== 'demo'}
-        className={`absolute inset-0 overflow-hidden transition-opacity duration-250 ${
-          stageTab === 'demo' ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
+        className="relative z-10 flex-1 min-h-0 -mx-8 xl:-mx-10 my-2 overflow-hidden"
       >
         <div
           ref={cameraPlaneRef}
@@ -2404,264 +2377,10 @@ export function OnboardingDemoStage() {
         </div>
       </div>
 
-      {/* Changelog Panel (in-pane overlay) */}
-      {stageTab === 'changelog' && (
-        <div className="absolute inset-0 z-20 px-8 xl:px-10 py-3 overflow-y-auto select-text animate-panel-in">
-          <div className="max-w-2xl mx-auto rounded-2xl border border-paper-200 dark:border-ink-800 bg-white/95 dark:bg-ink-900/95 backdrop-blur-sm shadow-xl p-6 space-y-5">
-            <div className="flex items-start justify-between gap-3 border-b border-paper-200 dark:border-ink-800 pb-4">
-              <div>
-                <h2 className="text-base font-semibold text-ink-950 dark:text-paper-50">
-                  What&apos;s New in Folio
-                </h2>
-                <p className="text-xs text-ink-500 dark:text-ink-400 mt-0.5">
-                  Recent feature releases and workspace improvements.
-                </p>
-              </div>
-              <a
-                href={FOLIO_GITHUB_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-[11px] font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1.5 shrink-0 transition-colors"
-              >
-                <GitHubMark className="w-3.5 h-3.5" />
-                <span>GitHub</span>
-                <ExternalLink className="w-3 h-3 opacity-60" />
-              </a>
-            </div>
-
-            <div className="space-y-5">
-              {FOLIO_CHANGELOG.map((release) => (
-                <div
-                  key={release.date}
-                  className="relative pl-4 border-l-2 border-accent-600/35 dark:border-emerald-400/35 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
-                      {release.date}
-                    </span>
-                    <h3 className="text-xs font-semibold text-ink-950 dark:text-paper-50">
-                      {release.title}
-                    </h3>
-                  </div>
-                  <ul className="space-y-1.5">
-                    {release.items.map((item, idx) => {
-                      const style = CHANGELOG_TAG_STYLE[item.tag];
-                      return (
-                        <li
-                          key={idx}
-                          className="flex items-start gap-2 text-xs text-ink-700 dark:text-paper-200 leading-relaxed"
-                        >
-                          <span
-                            className={`mt-0.5 shrink-0 px-1.5 py-0.5 r-tag text-[9.5px] font-medium border ${style.cls}`}
-                          >
-                            {style.label}
-                          </span>
-                          <span>{item.text}</span>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Feedback & Feature Request Panel (in-pane overlay) */}
-      {stageTab === 'feedback' && (
-        <div className="absolute inset-0 z-20 px-8 xl:px-10 py-3 overflow-y-auto select-text animate-panel-in flex items-start justify-center">
-          <div className="w-full max-w-xl my-auto rounded-2xl border border-paper-200 dark:border-ink-800 bg-white/95 dark:bg-ink-900/95 backdrop-blur-sm shadow-xl p-6 space-y-4">
-            <div className="border-b border-paper-200 dark:border-ink-800 pb-3">
-              <h2 className="text-base font-semibold text-ink-950 dark:text-paper-50">
-                Send Feedback or Request a Feature
-              </h2>
-              <p className="text-xs text-ink-500 dark:text-ink-400 mt-0.5">
-                Have an idea for Folio or spotted something to improve? Your note goes straight to the team.
-              </p>
-            </div>
-
-            {fbSubmitted ? (
-              <div className="py-6 text-center space-y-3">
-                <div className="w-11 h-11 mx-auto rounded-full bg-accent-50 dark:bg-accent-900/40 text-accent-600 dark:text-emerald-400 flex items-center justify-center">
-                  <CheckCircle2 className="w-6 h-6" />
-                </div>
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-ink-950 dark:text-paper-50">
-                    Thanks for sharing!
-                  </div>
-                  <p className="text-xs text-ink-500 dark:text-ink-400 max-w-sm mx-auto">
-                    Your submission has been recorded and will be reviewed in the Folio Admin Console.
-                  </p>
-                </div>
-                <div className="flex items-center justify-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setFbSubmitted(false)}
-                    className="h-8 px-3 r-control text-xs font-medium bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 hover:opacity-90"
-                  >
-                    Send Another
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFbSubmitted(false);
-                      setStageTab('demo');
-                    }}
-                    className="h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800"
-                  >
-                    Back to Preview
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={handleFeedbackSubmit} className="space-y-3 text-xs">
-                {/* Category pills */}
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      ['feature', 'Feature Request', Lightbulb],
-                      ['feedback', 'General Feedback', MessageSquarePlus],
-                      ['bug', 'Bug Report', Bug],
-                    ] as const
-                  ).map(([val, label, Icon]) => {
-                    const active = fbKind === val;
-                    return (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => setFbKind(val)}
-                        className={`h-8 px-2.5 r-control border font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-                          active
-                            ? 'border-accent-600/50 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
-                            : 'border-paper-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-paper-300 hover:bg-paper-100 dark:hover:bg-ink-800'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div>
-                  <label htmlFor="fb-title" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
-                    Summary <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="fb-title"
-                    type="text"
-                    required
-                    maxLength={140}
-                    value={fbTitle}
-                    onChange={(e) => setFbTitle(e.target.value)}
-                    placeholder={
-                      fbKind === 'feature'
-                        ? 'e.g., Export flashcards to Anki format'
-                        : fbKind === 'bug'
-                        ? 'e.g., Audio playback pauses on Safari'
-                        : 'e.g., Love the new Study Mode audio overview'
-                    }
-                    className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="fb-message" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
-                    Details <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    id="fb-message"
-                    required
-                    rows={4}
-                    maxLength={2000}
-                    value={fbMessage}
-                    onChange={(e) => setFbMessage(e.target.value)}
-                    placeholder="Share how this would help your workflow or steps to reproduce..."
-                    className="w-full p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600 resize-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label htmlFor="fb-name" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
-                      Your Name <span className="text-ink-400 font-normal">(optional)</span>
-                    </label>
-                    <input
-                      id="fb-name"
-                      type="text"
-                      maxLength={100}
-                      value={fbName}
-                      onChange={(e) => setFbName(e.target.value)}
-                      placeholder="Alex Rivera"
-                      className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="fb-email" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
-                      Email <span className="text-ink-400 font-normal">(optional, for follow-up)</span>
-                    </label>
-                    <input
-                      id="fb-email"
-                      type="email"
-                      maxLength={160}
-                      value={fbEmail}
-                      onChange={(e) => setFbEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
-                    />
-                  </div>
-                </div>
-
-                {turnstileSiteKey && (
-                  <div className="pt-1 flex justify-center">
-                    <TurnstileWidget
-                      siteKey={turnstileSiteKey}
-                      darkMode={
-                        typeof document !== 'undefined' &&
-                        document.documentElement.classList.contains('dark')
-                      }
-                      resetKey={fbTurnstileReset}
-                      onToken={setFbTurnstileToken}
-                      onExpire={() => setFbTurnstileToken('')}
-                    />
-                  </div>
-                )}
-
-                {fbErr && (
-                  <div
-                    role="alert"
-                    className="p-2.5 r-control border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-[11px]"
-                  >
-                    {fbErr}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={fbBusy || (Boolean(turnstileSiteKey) && !fbTurnstileToken)}
-                  className="w-full h-9 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-55 transition-opacity"
-                >
-                  {fbBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  <span>{fbBusy ? 'Sending...' : 'Submit Feedback'}</span>
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-      </div>
-
       {/* Step progress indicator: analytical vector liquid detach/merge + unified glass */}
       <div
         ref={stepBarRef}
-        className={`relative z-10 flex items-center justify-center gap-1 flex-wrap overflow-visible transition-opacity duration-200 ${
-          stageTab === 'demo' ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
+        className="relative z-10 flex items-center justify-center gap-1 flex-wrap overflow-visible"
       >
         <span
           ref={backdropPillRef}
@@ -2735,6 +2454,268 @@ export function OnboardingDemoStage() {
           );
         })}
       </div>
+
+      {/* Floating Changelog Dialog */}
+      <Modal
+        open={activeDialog === 'changelog'}
+        onClose={() => setActiveDialog(null)}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <History className="w-4 h-4 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
+            <span>What&apos;s New in Folio</span>
+          </span>
+        }
+        className="max-w-xl"
+      >
+        <div className="p-5 max-h-[75vh] overflow-y-auto space-y-5 select-text">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-ink-500 dark:text-ink-400">
+              Recent feature releases and workspace improvements.
+            </p>
+            <a
+              href={FOLIO_GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-[11px] font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            >
+              <GitHubMark className="w-3.5 h-3.5" />
+              <span>GitHub</span>
+              <ExternalLink className="w-3 h-3 opacity-60" />
+            </a>
+          </div>
+
+          <div className="space-y-5">
+            {FOLIO_CHANGELOG.map((release) => (
+              <div
+                key={release.date}
+                className="relative pl-4 border-l-2 border-accent-600/35 dark:border-emerald-400/35 space-y-2"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                    {release.date}
+                  </span>
+                  <h3 className="text-xs font-semibold text-ink-950 dark:text-paper-50">
+                    {release.title}
+                  </h3>
+                </div>
+                <ul className="space-y-1.5">
+                  {release.items.map((item, idx) => {
+                    const style = CHANGELOG_TAG_STYLE[item.tag];
+                    return (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2 text-xs text-ink-700 dark:text-paper-200 leading-relaxed"
+                      >
+                        <span
+                          className={`mt-0.5 shrink-0 px-1.5 py-0.5 r-tag text-[9.5px] font-medium border ${style.cls}`}
+                        >
+                          {style.label}
+                        </span>
+                        <span>{item.text}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Floating Feedback & Feature Request Dialog */}
+      <Modal
+        open={activeDialog === 'feedback'}
+        onClose={() => {
+          setActiveDialog(null);
+          setFbSubmitted(false);
+          setFbErr(null);
+        }}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <MessageSquarePlus className="w-4 h-4 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
+            <span>Send Feedback or Request a Feature</span>
+          </span>
+        }
+        className="max-w-lg"
+        busy={fbBusy}
+      >
+        <div className="p-5 max-h-[80vh] overflow-y-auto select-text">
+          {fbSubmitted ? (
+            <div className="py-6 text-center space-y-3">
+              <div className="w-11 h-11 mx-auto rounded-full bg-accent-50 dark:bg-accent-900/40 text-accent-600 dark:text-emerald-400 flex items-center justify-center">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-sm font-semibold text-ink-950 dark:text-paper-50">
+                  Thanks for sharing!
+                </div>
+                <p className="text-xs text-ink-500 dark:text-ink-400 max-w-sm mx-auto">
+                  Your submission has been recorded and will be reviewed in the Folio Admin Console.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFbSubmitted(false)}
+                  className="h-8 px-3 r-control text-xs font-medium bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 hover:opacity-90"
+                >
+                  Send Another
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFbSubmitted(false);
+                    setActiveDialog(null);
+                  }}
+                  className="h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleFeedbackSubmit} className="space-y-3.5 text-xs">
+              <p className="text-ink-500 dark:text-ink-400">
+                Have an idea for Folio or spotted something to improve? Your note goes straight to the team.
+              </p>
+
+              {/* Category pills */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['feature', 'Feature Request', Lightbulb],
+                    ['feedback', 'General Feedback', MessageSquarePlus],
+                    ['bug', 'Bug Report', Bug],
+                  ] as const
+                ).map(([val, label, Icon]) => {
+                  const active = fbKind === val;
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setFbKind(val)}
+                      className={`h-8 px-2.5 r-control border font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                        active
+                          ? 'border-accent-600/50 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
+                          : 'border-paper-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-paper-300 hover:bg-paper-100 dark:hover:bg-ink-800'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div>
+                <label htmlFor="fb-title" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                  Summary <span className="text-red-500">*</span>
+                </label>
+                <input
+                  id="fb-title"
+                  type="text"
+                  required
+                  maxLength={140}
+                  value={fbTitle}
+                  onChange={(e) => setFbTitle(e.target.value)}
+                  placeholder={
+                    fbKind === 'feature'
+                      ? 'e.g., Export flashcards to Anki format'
+                      : fbKind === 'bug'
+                      ? 'e.g., Audio playback pauses on Safari'
+                      : 'e.g., Love the new Study Mode audio overview'
+                  }
+                  className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="fb-message" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                  Details <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  id="fb-message"
+                  required
+                  rows={4}
+                  maxLength={2000}
+                  value={fbMessage}
+                  onChange={(e) => setFbMessage(e.target.value)}
+                  placeholder="Share how this would help your workflow or steps to reproduce..."
+                  className="w-full p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600 resize-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="fb-name" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                    Your Name <span className="text-ink-400 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    id="fb-name"
+                    type="text"
+                    maxLength={100}
+                    value={fbName}
+                    onChange={(e) => setFbName(e.target.value)}
+                    placeholder="Alex Rivera"
+                    className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="fb-email" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                    Email <span className="text-ink-400 font-normal">(optional, for follow-up)</span>
+                  </label>
+                  <input
+                    id="fb-email"
+                    type="email"
+                    maxLength={160}
+                    value={fbEmail}
+                    onChange={(e) => setFbEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
+                  />
+                </div>
+              </div>
+
+              {turnstileSiteKey && (
+                <div className="pt-1 flex justify-center">
+                  <TurnstileWidget
+                    siteKey={turnstileSiteKey}
+                    darkMode={
+                      typeof document !== 'undefined' &&
+                      document.documentElement.classList.contains('dark')
+                    }
+                    resetKey={fbTurnstileReset}
+                    onToken={setFbTurnstileToken}
+                    onExpire={() => setFbTurnstileToken('')}
+                  />
+                </div>
+              )}
+
+              {fbErr && (
+                <div
+                  role="alert"
+                  className="p-2.5 r-control border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-[11px]"
+                >
+                  {fbErr}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={fbBusy || (Boolean(turnstileSiteKey) && !fbTurnstileToken)}
+                className="w-full h-9 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-55 transition-opacity"
+              >
+                {fbBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>{fbBusy ? 'Sending...' : 'Submit Feedback'}</span>
+              </button>
+            </form>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }
