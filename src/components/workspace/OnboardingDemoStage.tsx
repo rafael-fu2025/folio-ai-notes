@@ -9,13 +9,16 @@ import {
   AudioLines,
   Bold,
   BookOpen,
+  Bug,
   Calendar,
   Check,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   Code2,
   Copy,
   Expand,
+  ExternalLink,
   FileText,
   Folder,
   Gauge,
@@ -23,14 +26,17 @@ import {
   Heading2,
   Headphones,
   HelpCircle,
+  History,
   ImagePlus,
   Italic,
   Layers,
+  Lightbulb,
   Link2,
   List,
   ListTodo,
   Loader2,
   Maximize2,
+  MessageSquarePlus,
   Mic,
   Minus,
   Monitor,
@@ -44,6 +50,7 @@ import {
   Quote,
   Redo2,
   RotateCcw,
+  Send,
   Shield,
   ShieldAlert,
   Shrink,
@@ -60,6 +67,31 @@ import {
 } from 'lucide-react';
 import { ONBOARDING_MODEL_ICONS } from '@/lib/onboardingModelIcons';
 import { sampleLiquidTransition, type PillRect } from '@/lib/liquidPillPath';
+import { FOLIO_CHANGELOG, FOLIO_GITHUB_URL, type ChangelogTag } from '@/lib/changelog';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
+
+const CHANGELOG_TAG_STYLE: Record<ChangelogTag, { label: string; cls: string }> = {
+  new: {
+    label: 'New',
+    cls: 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 border-accent-600/25',
+  },
+  improved: {
+    label: 'Improved',
+    cls: 'bg-paper-100 dark:bg-ink-800 text-ink-700 dark:text-paper-200 border-paper-300 dark:border-ink-700',
+  },
+  fix: {
+    label: 'Fix',
+    cls: 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300/60 dark:border-amber-800',
+  },
+};
+
+function GitHubMark({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.41-5.27 5.69.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+    </svg>
+  );
+}
 
 type TargetKey =
   | 'audioTab'
@@ -231,6 +263,22 @@ export function OnboardingDemoStage() {
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioSegmentIdx, setAudioSegmentIdx] = useState(0);
 
+  // Header panel switcher (Demo walkthrough / Changelog / Feedback & Requests)
+  const [stageTab, setStageTab] = useState<'demo' | 'changelog' | 'feedback'>('demo');
+
+  // Feedback form state
+  const [fbKind, setFbKind] = useState<'feature' | 'feedback' | 'bug'>('feature');
+  const [fbTitle, setFbTitle] = useState('');
+  const [fbMessage, setFbMessage] = useState('');
+  const [fbName, setFbName] = useState('');
+  const [fbEmail, setFbEmail] = useState('');
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbErr, setFbErr] = useState<string | null>(null);
+  const [fbSubmitted, setFbSubmitted] = useState(false);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string | null>(null);
+  const [fbTurnstileToken, setFbTurnstileToken] = useState('');
+  const [fbTurnstileReset, setFbTurnstileReset] = useState(0);
+
   // Tour chrome
   const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [hoveredTarget, setHoveredTarget] = useState<TargetKey | null>(null);
@@ -243,19 +291,90 @@ export function OnboardingDemoStage() {
   const [runSeed, setRunSeed] = useState(0);
   const [waveTick, setWaveTick] = useState(0);
 
-  const pausedRef = useRef(paused);
+  const effectivelyPaused = paused || stageTab !== 'demo';
+  const pausedRef = useRef(effectivelyPaused);
   useEffect(() => {
-    pausedRef.current = paused;
-  }, [paused]);
+    pausedRef.current = effectivelyPaused;
+  }, [effectivelyPaused]);
+
+  // Load Turnstile site key once when the Feedback tab is opened
+  useEffect(() => {
+    if (stageTab !== 'feedback' || turnstileSiteKey !== null) return;
+    let cancelled = false;
+    fetch('/api/auth/providers', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { turnstileSiteKey?: string | null } | null) => {
+        if (!cancelled && data?.turnstileSiteKey) {
+          setTurnstileSiteKey(data.turnstileSiteKey);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [stageTab, turnstileSiteKey]);
+
+  const handleFeedbackSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFbErr(null);
+    if (fbTitle.trim().length < 3) {
+      setFbErr('Please enter a short summary (at least 3 characters).');
+      return;
+    }
+    if (fbMessage.trim().length < 10) {
+      setFbErr('Please share a bit more detail (at least 10 characters).');
+      return;
+    }
+    if (turnstileSiteKey && !fbTurnstileToken) {
+      setFbErr('Please complete the bot verification check before sending.');
+      return;
+    }
+    setFbBusy(true);
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          kind: fbKind,
+          title: fbTitle.trim(),
+          message: fbMessage.trim(),
+          name: fbName.trim(),
+          email: fbEmail.trim(),
+          turnstileToken: fbTurnstileToken || undefined,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!res.ok || !json?.ok) {
+        setFbErr(json?.error || 'Could not send your submission. Please try again.');
+        if (turnstileSiteKey) {
+          setFbTurnstileToken('');
+          setFbTurnstileReset((k) => k + 1);
+        }
+        return;
+      }
+      setFbSubmitted(true);
+      setFbTitle('');
+      setFbMessage('');
+      if (turnstileSiteKey) {
+        setFbTurnstileToken('');
+        setFbTurnstileReset((k) => k + 1);
+      }
+    } catch {
+      setFbErr('Network error while submitting. Please try again.');
+    } finally {
+      setFbBusy(false);
+    }
+  };
 
   // Animate audio waves whenever live capture, voice dictation, or Audio Overview is active
   useEffect(() => {
-    if ((!recording && !dictating && !audioPlaying) || paused) return;
+    if ((!recording && !dictating && !audioPlaying) || effectivelyPaused) return;
     const id = setInterval(() => {
       setWaveTick((t) => t + 1);
     }, 95);
     return () => clearInterval(id);
-  }, [recording, dictating, audioPlaying, paused]);
+  }, [recording, dictating, audioPlaying, effectivelyPaused]);
 
   const composerWaveLevels = [0, 1, 2, 3, 4, 5, 6].map((idx) => {
     if (!dictating) return 8;
@@ -914,9 +1033,9 @@ export function OnboardingDemoStage() {
         <div className="absolute -bottom-36 -right-24 h-[28rem] w-[28rem] rounded-full bg-paper-300/60 dark:bg-accent-900/20 blur-3xl" />
       </div>
 
-      {/* Top brand bar */}
-      <div className="relative z-10 flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
+      {/* Top brand bar with creator subtitle, Changelog & Feedback tabs, GitHub link, and demo controls */}
+      <div className="relative z-20 flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5 shrink-0">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/logo-light.png"
@@ -930,40 +1049,118 @@ export function OnboardingDemoStage() {
             aria-hidden="true"
             className="hidden dark:block w-8 h-8 object-contain"
           />
-          <span className="text-sm font-semibold tracking-tight text-ink-950 dark:text-paper-50">
-            Folio
-          </span>
+          <div className="leading-tight">
+            <div className="text-sm font-semibold tracking-tight text-ink-950 dark:text-paper-50">
+              Folio
+            </div>
+            <div className="text-[10.5px] text-ink-500 dark:text-ink-400">
+              by Rafael Udtohan
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPaused((p) => !p)}
-            aria-label={paused ? 'Play walkthrough' : 'Pause walkthrough'}
-            className="h-7 px-2.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-[11px] text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 inline-flex items-center gap-1 transition-colors"
+        {/* Center/Right Navigation Tabs + GitHub + Playback */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div
+            role="tablist"
+            aria-label="Folio overview tabs"
+            className="inline-flex items-center p-0.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/80 dark:bg-ink-900/80 backdrop-blur-sm text-[11px]"
           >
-            {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-            <span>{paused ? 'Play' : 'Pause'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              startStepRef.current = 0;
-              setPaused(false);
-              setRunSeed((s) => s + 1);
-            }}
-            aria-label="Replay walkthrough"
-            className="h-7 w-7 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 flex items-center justify-center transition-colors"
+            <button
+              type="button"
+              role="tab"
+              aria-selected={stageTab === 'demo'}
+              onClick={() => setStageTab('demo')}
+              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1 transition-colors ${
+                stageTab === 'demo'
+                  ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium shadow-sm'
+                  : 'text-ink-600 dark:text-paper-300 hover:text-ink-950 dark:hover:text-paper-50'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={stageTab === 'changelog'}
+              onClick={() => setStageTab('changelog')}
+              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1 transition-colors ${
+                stageTab === 'changelog'
+                  ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium shadow-sm'
+                  : 'text-ink-600 dark:text-paper-300 hover:text-ink-950 dark:hover:text-paper-50'
+              }`}
+            >
+              <History className="w-3 h-3" />
+              <span>Changelog</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={stageTab === 'feedback'}
+              onClick={() => {
+                setStageTab('feedback');
+                setFbErr(null);
+              }}
+              className={`h-6 px-2.5 r-tag inline-flex items-center gap-1 transition-colors ${
+                stageTab === 'feedback'
+                  ? 'bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium shadow-sm'
+                  : 'text-ink-600 dark:text-paper-300 hover:text-ink-950 dark:hover:text-paper-50'
+              }`}
+            >
+              <MessageSquarePlus className="w-3 h-3" />
+              <span>Feedback</span>
+            </button>
+          </div>
+
+          <a
+            href={FOLIO_GITHUB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="View Folio on GitHub"
+            title="View Folio on GitHub"
+            className="h-7 w-7 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 hover:text-ink-950 dark:hover:text-paper-50 flex items-center justify-center transition-colors"
           >
-            <RotateCcw className="w-3 h-3" />
-          </button>
+            <GitHubMark className="w-3.5 h-3.5" />
+          </a>
+
+          {stageTab === 'demo' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setPaused((p) => !p)}
+                aria-label={paused ? 'Play walkthrough' : 'Pause walkthrough'}
+                className="h-7 px-2.5 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-[11px] text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 inline-flex items-center gap-1 transition-colors"
+              >
+                {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                <span>{paused ? 'Play' : 'Pause'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  startStepRef.current = 0;
+                  setPaused(false);
+                  setRunSeed((s) => s + 1);
+                }}
+                aria-label="Replay walkthrough"
+                className="h-7 w-7 r-control border border-paper-300/80 dark:border-ink-700 bg-white/90 dark:bg-ink-900/90 backdrop-blur-sm text-ink-700 dark:text-paper-200 hover:bg-white dark:hover:bg-ink-800 flex items-center justify-center transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
+      {/* Main Content Area: seamlessly switches between Demo Stage, Changelog, and Feedback */}
+      <div className="relative z-10 flex-1 min-h-0 -mx-8 xl:-mx-10 my-2 overflow-hidden">
       {/* Full-column camera viewport */}
       <div
         ref={viewportRef}
-        className="relative z-10 flex-1 min-h-0 -mx-8 xl:-mx-10 my-2 overflow-hidden"
+        aria-hidden={stageTab !== 'demo'}
+        className={`absolute inset-0 overflow-hidden transition-opacity duration-250 ${
+          stageTab === 'demo' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
       >
         <div
           ref={cameraPlaneRef}
@@ -2207,10 +2404,264 @@ export function OnboardingDemoStage() {
         </div>
       </div>
 
+      {/* Changelog Panel (in-pane overlay) */}
+      {stageTab === 'changelog' && (
+        <div className="absolute inset-0 z-20 px-8 xl:px-10 py-3 overflow-y-auto select-text animate-panel-in">
+          <div className="max-w-2xl mx-auto rounded-2xl border border-paper-200 dark:border-ink-800 bg-white/95 dark:bg-ink-900/95 backdrop-blur-sm shadow-xl p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-paper-200 dark:border-ink-800 pb-4">
+              <div>
+                <h2 className="text-base font-semibold text-ink-950 dark:text-paper-50">
+                  What&apos;s New in Folio
+                </h2>
+                <p className="text-xs text-ink-500 dark:text-ink-400 mt-0.5">
+                  Recent feature releases and workspace improvements.
+                </p>
+              </div>
+              <a
+                href={FOLIO_GITHUB_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-[11px] font-medium text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+              >
+                <GitHubMark className="w-3.5 h-3.5" />
+                <span>GitHub</span>
+                <ExternalLink className="w-3 h-3 opacity-60" />
+              </a>
+            </div>
+
+            <div className="space-y-5">
+              {FOLIO_CHANGELOG.map((release) => (
+                <div
+                  key={release.date}
+                  className="relative pl-4 border-l-2 border-accent-600/35 dark:border-emerald-400/35 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                      {release.date}
+                    </span>
+                    <h3 className="text-xs font-semibold text-ink-950 dark:text-paper-50">
+                      {release.title}
+                    </h3>
+                  </div>
+                  <ul className="space-y-1.5">
+                    {release.items.map((item, idx) => {
+                      const style = CHANGELOG_TAG_STYLE[item.tag];
+                      return (
+                        <li
+                          key={idx}
+                          className="flex items-start gap-2 text-xs text-ink-700 dark:text-paper-200 leading-relaxed"
+                        >
+                          <span
+                            className={`mt-0.5 shrink-0 px-1.5 py-0.5 r-tag text-[9.5px] font-medium border ${style.cls}`}
+                          >
+                            {style.label}
+                          </span>
+                          <span>{item.text}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback & Feature Request Panel (in-pane overlay) */}
+      {stageTab === 'feedback' && (
+        <div className="absolute inset-0 z-20 px-8 xl:px-10 py-3 overflow-y-auto select-text animate-panel-in flex items-start justify-center">
+          <div className="w-full max-w-xl my-auto rounded-2xl border border-paper-200 dark:border-ink-800 bg-white/95 dark:bg-ink-900/95 backdrop-blur-sm shadow-xl p-6 space-y-4">
+            <div className="border-b border-paper-200 dark:border-ink-800 pb-3">
+              <h2 className="text-base font-semibold text-ink-950 dark:text-paper-50">
+                Send Feedback or Request a Feature
+              </h2>
+              <p className="text-xs text-ink-500 dark:text-ink-400 mt-0.5">
+                Have an idea for Folio or spotted something to improve? Your note goes straight to the team.
+              </p>
+            </div>
+
+            {fbSubmitted ? (
+              <div className="py-6 text-center space-y-3">
+                <div className="w-11 h-11 mx-auto rounded-full bg-accent-50 dark:bg-accent-900/40 text-accent-600 dark:text-emerald-400 flex items-center justify-center">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-ink-950 dark:text-paper-50">
+                    Thanks for sharing!
+                  </div>
+                  <p className="text-xs text-ink-500 dark:text-ink-400 max-w-sm mx-auto">
+                    Your submission has been recorded and will be reviewed in the Folio Admin Console.
+                  </p>
+                </div>
+                <div className="flex items-center justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setFbSubmitted(false)}
+                    className="h-8 px-3 r-control text-xs font-medium bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 hover:opacity-90"
+                  >
+                    Send Another
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFbSubmitted(false);
+                      setStageTab('demo');
+                    }}
+                    className="h-8 px-3 r-control text-xs border border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800"
+                  >
+                    Back to Preview
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleFeedbackSubmit} className="space-y-3 text-xs">
+                {/* Category pills */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      ['feature', 'Feature Request', Lightbulb],
+                      ['feedback', 'General Feedback', MessageSquarePlus],
+                      ['bug', 'Bug Report', Bug],
+                    ] as const
+                  ).map(([val, label, Icon]) => {
+                    const active = fbKind === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setFbKind(val)}
+                        className={`h-8 px-2.5 r-control border font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
+                          active
+                            ? 'border-accent-600/50 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
+                            : 'border-paper-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-ink-600 dark:text-paper-300 hover:bg-paper-100 dark:hover:bg-ink-800'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div>
+                  <label htmlFor="fb-title" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                    Summary <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    id="fb-title"
+                    type="text"
+                    required
+                    maxLength={140}
+                    value={fbTitle}
+                    onChange={(e) => setFbTitle(e.target.value)}
+                    placeholder={
+                      fbKind === 'feature'
+                        ? 'e.g., Export flashcards to Anki format'
+                        : fbKind === 'bug'
+                        ? 'e.g., Audio playback pauses on Safari'
+                        : 'e.g., Love the new Study Mode audio overview'
+                    }
+                    className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="fb-message" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                    Details <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    id="fb-message"
+                    required
+                    rows={4}
+                    maxLength={2000}
+                    value={fbMessage}
+                    onChange={(e) => setFbMessage(e.target.value)}
+                    placeholder="Share how this would help your workflow or steps to reproduce..."
+                    className="w-full p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600 resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="fb-name" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                      Your Name <span className="text-ink-400 font-normal">(optional)</span>
+                    </label>
+                    <input
+                      id="fb-name"
+                      type="text"
+                      maxLength={100}
+                      value={fbName}
+                      onChange={(e) => setFbName(e.target.value)}
+                      placeholder="Alex Rivera"
+                      className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="fb-email" className="block font-medium text-ink-700 dark:text-paper-200 mb-1">
+                      Email <span className="text-ink-400 font-normal">(optional, for follow-up)</span>
+                    </label>
+                    <input
+                      id="fb-email"
+                      type="email"
+                      maxLength={160}
+                      value={fbEmail}
+                      onChange={(e) => setFbEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 text-ink-900 dark:text-paper-50 focus:outline-none focus:border-accent-600"
+                    />
+                  </div>
+                </div>
+
+                {turnstileSiteKey && (
+                  <div className="pt-1 flex justify-center">
+                    <TurnstileWidget
+                      siteKey={turnstileSiteKey}
+                      darkMode={
+                        typeof document !== 'undefined' &&
+                        document.documentElement.classList.contains('dark')
+                      }
+                      resetKey={fbTurnstileReset}
+                      onToken={setFbTurnstileToken}
+                      onExpire={() => setFbTurnstileToken('')}
+                    />
+                  </div>
+                )}
+
+                {fbErr && (
+                  <div
+                    role="alert"
+                    className="p-2.5 r-control border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-[11px]"
+                  >
+                    {fbErr}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={fbBusy || (Boolean(turnstileSiteKey) && !fbTurnstileToken)}
+                  className="w-full h-9 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-95 disabled:opacity-55 transition-opacity"
+                >
+                  {fbBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{fbBusy ? 'Sending...' : 'Submit Feedback'}</span>
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+
       {/* Step progress indicator: analytical vector liquid detach/merge + unified glass */}
       <div
         ref={stepBarRef}
-        className="relative z-10 flex items-center justify-center gap-1 flex-wrap overflow-visible"
+        className={`relative z-10 flex items-center justify-center gap-1 flex-wrap overflow-visible transition-opacity duration-200 ${
+          stageTab === 'demo' ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
       >
         <span
           ref={backdropPillRef}

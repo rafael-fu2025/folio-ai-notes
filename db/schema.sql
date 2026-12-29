@@ -613,3 +613,27 @@ CREATE INDEX IF NOT EXISTS idx_site_visits_visitor_created
   ON site_visits (visitor_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_site_visits_country_created
   ON site_visits (country, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- User feedback & feature requests (migration 29)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS user_feedback (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind         TEXT NOT NULL CHECK (kind IN ('feature', 'feedback', 'bug')),
+  title        TEXT NOT NULL,
+  message      TEXT NOT NULL,
+  sender_name  TEXT NOT NULL DEFAULT '',
+  sender_email TEXT NOT NULL DEFAULT '',
+  user_id      UUID REFERENCES users(id) ON DELETE SET NULL,
+  status       TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'planned', 'in_progress', 'done', 'dismissed')),
+  admin_note   TEXT NOT NULL DEFAULT '',
+  ip_address   TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_feedback_created_at
+  ON user_feedback (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_feedback_status_created
+  ON user_feedback (status, created_at DESC);

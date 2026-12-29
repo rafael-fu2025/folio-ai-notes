@@ -1092,6 +1092,31 @@ const siteVisitsMigration: Migration = {
   },
 };
 
+const userFeedbackMigration: Migration = {
+  version: 29,
+  name: 'user-feedback',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_feedback (
+        id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        kind         TEXT NOT NULL CHECK (kind IN ('feature', 'feedback', 'bug')),
+        title        TEXT NOT NULL,
+        message      TEXT NOT NULL,
+        sender_name  TEXT NOT NULL DEFAULT '',
+        sender_email TEXT NOT NULL DEFAULT '',
+        user_id      UUID REFERENCES users(id) ON DELETE SET NULL,
+        status       TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'planned', 'in_progress', 'done', 'dismissed')),
+        admin_note   TEXT NOT NULL DEFAULT '',
+        ip_address   TEXT NOT NULL DEFAULT '',
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_feedback_created_at ON user_feedback (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_user_feedback_status_created ON user_feedback (status, created_at DESC);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1121,6 +1146,7 @@ export const MIGRATIONS: Migration[] = [
   aiRequestLogsMigration,
   userOAuthAccountsMigration,
   siteVisitsMigration,
+  userFeedbackMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
