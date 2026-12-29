@@ -7,6 +7,7 @@ import { WORKSPACE_TIERS, normalizeTier } from '@/lib/tiers';
 import { SERVICE_CATALOG, serviceLabel } from '@/lib/services';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 
 interface Props {
   open: boolean;
@@ -477,7 +478,7 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                         Personal MCP Access Tokens
                       </div>
                       <span className="text-[10px] text-ink-500 dark:text-ink-400">
-                        SHA-256 hashed · revocable anytime
+                        Scoped to your account · revocable anytime
                       </span>
                     </div>
 
@@ -535,7 +536,7 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
 
                     <form onSubmit={handleCreateMcpToken} className="space-y-2.5 p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800">
                       <div className="font-medium text-[11px]">Generate New Token</div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-2">
                         <input
                           type="text"
                           required
@@ -543,33 +544,49 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                           value={newTokenName}
                           onChange={(e) => setNewTokenName(e.target.value)}
                           placeholder="Label (e.g. Cursor Laptop)"
-                          className="h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
+                          className="w-full h-9 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
                         />
-                        <select
-                          aria-label="Token scope"
-                          value={newTokenScope}
-                          onChange={(e) => setNewTokenScope(e.target.value as 'read' | 'read_write')}
-                          className="h-8 px-2 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
-                        >
-                          <option value="read">Read-Only (Recommended)</option>
-                          <option value="read_write">Read &amp; Write Notes</option>
-                        </select>
-                        <select
-                          aria-label="Token expiration"
-                          value={newTokenExpiry}
-                          onChange={(e) => setNewTokenExpiry(e.target.value)}
-                          className="h-8 px-2 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700"
-                        >
-                          <option value="30">Expires in 30 days</option>
-                          <option value="90">Expires in 90 days</option>
-                          <option value="365">Expires in 1 year</option>
-                          <option value="never">No expiration</option>
-                        </select>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <CustomSelect
+                            ariaLabel="Token scope"
+                            size="md"
+                            fullWidth
+                            value={newTokenScope}
+                            onChange={(v) => setNewTokenScope(v as 'read' | 'read_write')}
+                            options={[
+                              {
+                                value: 'read',
+                                label: 'Read-Only',
+                                description: 'View & search non-private notes',
+                                badge: 'Recommended',
+                              },
+                              {
+                                value: 'read_write',
+                                label: 'Read & Write',
+                                description: 'Also create & update notes',
+                              },
+                            ]}
+                          />
+                          <CustomSelect
+                            ariaLabel="Token expiration"
+                            size="md"
+                            fullWidth
+                            align="right"
+                            value={newTokenExpiry}
+                            onChange={setNewTokenExpiry}
+                            options={[
+                              { value: '30', label: 'Expires in 30 days' },
+                              { value: '90', label: 'Expires in 90 days', badge: 'Default' },
+                              { value: '365', label: 'Expires in 1 year' },
+                              { value: 'never', label: 'No expiration' },
+                            ]}
+                          />
+                        </div>
                       </div>
                       <button
                         type="submit"
                         disabled={mcpBusy}
-                        className="h-7 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                        className="h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
                       >
                         {mcpBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
                         <span>Create Token</span>
