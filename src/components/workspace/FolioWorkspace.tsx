@@ -93,7 +93,7 @@ import {
   formatRelativeTime,
   getWordCount,
 } from '@/lib/parsers/noteParser';
-import { ActionProposal, AgentToolCall, AiChatMessage, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment, type AiThreadKind, type AiThreadMeta, type ApprovalPreview, type Notebook, type WorkspaceView } from '@/lib/types';
+import { ActionProposal, AgentToolCall, AiChatMessage, AiCitation, EnhanceBlock, Note, NoteType, TranscriptSegment, type ApprovalPreview, type Notebook, type WorkspaceView } from '@/lib/types';
 import {
   classifyFile,
   guessMimeType,
@@ -135,13 +135,12 @@ import { hasNoteDrag, readNoteDragId, setNoteDragData } from '@/lib/noteDrag';
 import { noteCardPreview } from '@/lib/noteContent';
 import {
   aiThreadLabel,
-  isArchivedThread,
   isThreadStreaming,
   scopeOptionsForThread,
 } from '@/lib/aiThreads';
 import { ChatThread } from '@/components/workspace/chat/ChatThread';
 import { ChatComposer } from '@/components/workspace/chat/ChatComposer';
-import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -857,51 +856,6 @@ export function FolioWorkspace() {
       )
     )
   );
-  // Picker contents: All notebooks, Unfiled, every notebook in sidebar order
-  // (threads are created on first use), then previous chats of deleted notebooks.
-  const aiThreadOptions = useMemo<SelectOption[]>(() => {
-    const streaming = new Set(backgroundAiThreads.map((t) => t.id));
-    const threadFor = (kind: AiThreadKind, notebookId: string | null) =>
-      store.aiThreads.find((t) => t.kind === kind && t.notebookId === notebookId);
-    const option = (
-      value: string,
-      label: string,
-      thread: AiThreadMeta | undefined,
-      icon: ReactNode
-    ): SelectOption => ({
-      value,
-      label,
-      icon,
-      ...(streaming.has(thread?.id ?? '') ? { badge: 'answering' } : {}),
-    });
-    const live: SelectOption[] = [
-      option('workspace', 'All notebooks', threadFor('workspace', null), <LayoutGrid className="w-3.5 h-3.5" />),
-      option('unfiled', 'Unfiled', threadFor('unfiled', null), <Folder className="w-3.5 h-3.5" />),
-    ];
-    for (const nb of store.notebooks) {
-      live.push(option(`nb:${nb.id}`, nb.name, threadFor('notebook', nb.id), <Folder className="w-3.5 h-3.5" />));
-    }
-    const previous: SelectOption[] = store.aiThreads
-      .filter(isArchivedThread)
-      .map((t) => ({
-        value: `id:${t.id}`,
-        label: aiThreadLabel(t, store.notebooks),
-        description: 'Previous chat · notebook deleted',
-        icon: <Folder className="w-3.5 h-3.5" />,
-      }));
-    return [...live, ...previous];
-  }, [store.aiThreads, store.notebooks, backgroundAiThreads]);
-  // The picker's value must be the option key of the active thread: live threads
-  // use their scope key (workspace / unfiled / nb:<id>), previous chats id:<id>.
-  const activeAiThreadValue = !activeAiThread
-    ? ''
-    : isArchivedThread(activeAiThread)
-    ? `id:${activeAiThread.id}`
-    : activeAiThread.kind === 'workspace'
-    ? 'workspace'
-    : activeAiThread.kind === 'unfiled'
-    ? 'unfiled'
-    : `nb:${activeAiThread.notebookId}`;
   const editorRef = useRef<NoteEditorHandle | null>(null);
 
   const [aiTab, setAiTab] = useState<'ask' | 'brief' | 'actions' | 'outline'>('ask');
@@ -5756,33 +5710,19 @@ export function FolioWorkspace() {
         }`}
       >
         <div className="h-12 px-3.5 flex items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <Wand2 className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <CustomSelect
-              value={activeAiThreadValue}
-              options={aiThreadOptions}
-              onChange={(value) => {
-                if (value.startsWith('id:')) {
-                  void store.pinAiThread(value.slice(3));
-                  return;
-                }
-                if (value === 'workspace') {
-                  void store.pinAiThreadByKey({ kind: 'workspace', notebookId: null });
-                } else if (value === 'unfiled') {
-                  void store.pinAiThreadByKey({ kind: 'unfiled', notebookId: null });
-                } else if (value.startsWith('nb:')) {
-                  void store.pinAiThreadByKey({ kind: 'notebook', notebookId: value.slice(3) });
-                }
-              }}
-              variant="ghost"
-              align="left"
-              size="sm"
-              menuWidthClass="min-w-[220px]"
-              searchable={aiThreadOptions.length > 8}
-              searchPlaceholder="Filter chats..."
-              ariaLabel="Chat thread"
-              fullWidth
-            />
+            <span className="text-xs font-semibold text-ink-900 dark:text-paper-50 shrink-0">
+              AI Assistant
+            </span>
+            {activeAiThread && (
+              <span
+                title={`Synced with ${aiThreadLabel(activeAiThread, store.notebooks)}`}
+                className="px-1.5 py-0.5 r-tag text-[10px] font-medium bg-paper-200/70 dark:bg-ink-800 text-ink-600 dark:text-paper-300 truncate max-w-[120px]"
+              >
+                {aiThreadLabel(activeAiThread, store.notebooks)}
+              </span>
+            )}
             {backgroundAiThreads.length > 0 && (
               <Tooltip
                 label={`Still answering in ${backgroundAiThreads

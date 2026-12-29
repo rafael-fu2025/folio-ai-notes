@@ -4,9 +4,9 @@ import type { AiScope, AiThreadKind, AiThreadMeta, Notebook, WorkspaceView } fro
  * Pure, client-safe rules for notebook-scoped AI chats (no DOM, no network),
  * so the "which chat am I in?" logic can be unit-tested directly.
  *
- * Rule: opening a notebook switches the assistant to that notebook's chat. A
- * thread picked by hand from the header stays until a *different* notebook is
- * opened. Views that are not a notebook (All Notes, Daily, …) change nothing.
+ * Rule: opening All Notes, Unfiled, or a notebook switches the assistant to
+ * that scope's chat (`All notebooks`, `Unfiled`, or the notebook). Views that
+ * are not a notebook scope (Daily, Calendar, Tasks, …) leave the chat alone.
  */
 
 /** Identifies a thread by what it is attached to, rather than by row id. */
@@ -17,11 +17,12 @@ export interface AiThreadKey {
 
 export const WORKSPACE_THREAD_KEY: AiThreadKey = { kind: 'workspace', notebookId: null };
 
-/** The thread a view maps to, or null when the view is not a notebook. */
+/** The thread a view maps to, or null when the view is not a notebook scope. */
 export function aiThreadKeyForView(
   view: WorkspaceView,
   notebooks: readonly Pick<Notebook, 'id' | 'name'>[]
 ): AiThreadKey | null {
+  if (view === 'all') return WORKSPACE_THREAD_KEY;
   if (view === 'unfiled') return { kind: 'unfiled', notebookId: null };
   if (!view.startsWith('folder:')) return null;
   const name = view.slice(7);

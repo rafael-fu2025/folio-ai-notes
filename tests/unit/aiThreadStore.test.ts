@@ -106,20 +106,23 @@ describe('notebook-scoped AI chat threads (store)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('switches to a notebook\'s chat when the notebook is opened, and leaves other views alone', () => {
+  it('switches to a notebook\'s chat when opened, returns to workspace chat on All Notes, and leaves non-notebook views alone', () => {
     const s = useWorkspaceStore.getState();
     s.setView('folder:Alpha');
-    let st = useWorkspaceStore.getState();
+    const st = useWorkspaceStore.getState();
     expect(st.aiActiveThreadId).toBe('t-a');
 
-    st.setView('all');
-    expect(useWorkspaceStore.getState().aiActiveThreadId).toBe('t-a'); // stays on the last chat
+    st.setView('daily');
+    expect(useWorkspaceStore.getState().aiActiveThreadId).toBe('t-a'); // non-notebook view stays on current chat
+
+    useWorkspaceStore.getState().setView('all');
+    expect(useWorkspaceStore.getState().aiActiveThreadId).toBe('t-ws'); // All Notes uses unified All notebooks chat
 
     useWorkspaceStore.getState().setView('folder:Beta');
     expect(useWorkspaceStore.getState().aiActiveThreadId).toBe('t-b');
   });
 
-  it('keeps a hand-picked chat until a different notebook is opened', async () => {
+  it('keeps a hand-picked chat until a different notebook or All Notes is opened', async () => {
     installFetch();
     useWorkspaceStore.getState().setView('folder:Alpha');
     await useWorkspaceStore.getState().pinAiThread('t-ws');
@@ -128,9 +131,9 @@ describe('notebook-scoped AI chat threads (store)', () => {
     expect(st.aiActiveThreadId).toBe('t-ws');
     expect(st.aiScope).toBe('all'); // switches to the picked chat's default scope
 
-    // Re-entering the same notebook, or leaving notebooks, keeps the pick…
+    // Re-entering the same notebook, or opening a non-notebook view, keeps the pick…
     st.setView('folder:Alpha');
-    st.setView('all');
+    st.setView('daily');
     expect(useWorkspaceStore.getState().aiPinnedThreadId).toBe('t-ws');
     expect(useWorkspaceStore.getState().aiActiveThreadId).toBe('t-ws');
 
