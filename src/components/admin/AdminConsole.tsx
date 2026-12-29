@@ -60,6 +60,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Modal } from '@/components/ui/Modal';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
+import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 
 interface AdminStats {
@@ -105,6 +106,7 @@ interface AuditEntry {
 type AdminSection =
   | 'overview'
   | 'ai'
+  | 'monitoring'
   | 'transcription'
   | 'websearch'
   | 'email'
@@ -115,7 +117,6 @@ type AdminSection =
 const MODELS_CACHE_KEY = 'folio:fetched-models:v1';
 const ADMIN_THEME_KEY = 'folio-admin-theme';
 const SHARED_THEME_KEY = 'folio-theme';
-const MCP_DB_URL_PLACEHOLDER = 'postgresql://<user>:<password>@<host>:5432/<db>';
 
 function normalizeEndpointKey(url: string): string {
   return url.trim().replace(/\/+$/, '').toLowerCase();
@@ -461,6 +462,8 @@ export function AdminConsole() {
   // Sign-in form for non-admin screen
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [loginMfaRequired, setLoginMfaRequired] = useState(false);
+  const [loginTotpCode, setLoginTotpCode] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
 
@@ -489,6 +492,7 @@ export function AdminConsole() {
         logo: m.logo || '',
       };
       if (m.logoId) option.logoId = m.logoId;
+      if (m.disabled) option.disabled = true;
       return option;
     });
     const active = next.find((m) => m.id === activeModel) ?? next[0];
@@ -1744,15 +1748,25 @@ export function AdminConsole() {
     setLoginBusy(true);
     setLoginErr(null);
     try {
+      const payload: Record<string, string> = { email: loginEmail, password: loginPassword };
+      if (loginMfaRequired && loginTotpCode.trim()) payload.totpCode = loginTotpCode.trim();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+        body: JSON.stringify(payload),
       });
-      const data = await readJsonSafe<{ user?: AuthUser; error?: string; message?: string }>(res);
+      const data = await readJsonSafe<{
+        user?: AuthUser;
+        mfaRequired?: boolean;
+        error?: string;
+        message?: string;
+      }>(res);
       if (!res.ok) {
         setLoginErr(extractError(data, 'Invalid credentials.'));
+      } else if (data?.mfaRequired) {
+        setLoginMfaRequired(true);
+        setLoginErr(null);
       } else if (!data?.user?.isAdmin) {
         // Login sets a session cookie even for members; end that session right
         // away so a non-admin login never leaves an active member session here.
@@ -1767,6 +1781,8 @@ export function AdminConsole() {
         setLoginErr('This account does not have administrator privileges.');
       } else {
         setLoginPassword('');
+        setLoginTotpCode('');
+        setLoginMfaRequired(false);
         await loadOverview();
       }
     } catch {
@@ -1786,12 +1802,19 @@ export function AdminConsole() {
     }
   };
 
+  const mcpEndpointUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/mcp`
+      : 'https://<your-folio-host>/api/mcp';
+
   const mcpJson = JSON.stringify(
     {
       mcpServers: {
         'folio-notes': {
-          command: 'npx',
-          args: ['-y', 'folio-mcp-server', '--db', MCP_DB_URL_PLACEHOLDER],
+          url: mcpEndpointUrl,
+          headers: {
+            Authorization: 'Bearer <YOUR_PERSONAL_MCP_TOKEN>',
+          },
         },
       },
     },
@@ -1896,6 +1919,25 @@ export function AdminConsole() {
                 className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
               />
             </div>
+            {loginMfaRequired && (
+              <div>
+                <label htmlFor="admin-login-totp" className="block font-semibold mb-1">
+                  Two-Factor Code
+                </label>
+                <input
+                  id="admin-login-totp"
+                  type="text"
+                  required
+                  autoFocus
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={loginTotpCode}
+                  onChange={(e) => setLoginTotpCode(e.target.value)}
+                  placeholder="6-digit code or recovery code"
+                  className="w-full h-9 px-3 r-control font-mono tracking-wider placeholder:font-sans placeholder:tracking-normal bg-paper-50 dark:bg-ink-950 border border-accent-600/60 focus:outline-none focus:border-accent-600"
+                />
+              </div>
+            )}
             {loginErr && (
               <div
                 role="alert"
@@ -1911,7 +1953,7 @@ export function AdminConsole() {
               className="w-full h-9 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {loginBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-              <span>Sign In to Admin Console</span>
+              <span>{loginMfaRequired ? 'Verify & Sign In' : 'Sign In to Admin Console'}</span>
             </button>
           </form>
 
@@ -1994,6 +2036,7 @@ export function AdminConsole() {
           {([
             ['overview', 'Overview', LayoutDashboard],
             ['ai', 'AI Configuration', Cpu],
+            ['monitoring', 'AI Monitoring', Activity],
             ['transcription', 'Transcription', Mic],
             ['websearch', 'Web Search', Globe],
             ['email', 'Email', Mail],
@@ -2036,6 +2079,17 @@ export function AdminConsole() {
             >
               {loadError}
             </div>
+          )}
+
+          {section === 'monitoring' && (
+            <AiMonitoringPanel
+              onAiConfigUpdated={(aiConfig) => {
+                setSavedAi(aiConfig);
+                setDraft(aiConfig);
+              }}
+              onUserUpdated={() => void loadOverview()}
+              onToast={showToast}
+            />
           )}
 
           {section === 'overview' && stats && (
@@ -4046,7 +4100,7 @@ export function AdminConsole() {
 
               <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold">MCP Server Configuration</span>
+                  <span className="font-semibold">Remote HTTP MCP Server (Per-User Isolated)</span>
                   <button
                     type="button"
                     onClick={() => void handleCopyMcpJson(mcpJson)}
@@ -4056,8 +4110,9 @@ export function AdminConsole() {
                     Copy JSON
                   </button>
                 </div>
-                <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Connect external AI tools like Claude Desktop or Cursor to your Folio database. Replace the placeholders in <code className="font-mono">--db</code> with your own PostgreSQL connection string (the same value as <code className="font-mono">DATABASE_URL</code>). Real credentials are never embedded here.
+                <p className="text-[11px] text-ink-500 dark:text-ink-400 leading-relaxed">
+                  External AI tools (Claude Desktop, Cursor, VS Code, Antigravity) connect over HTTPS using per-user Personal Access Tokens created in{' '}
+                  <span className="font-medium text-ink-700 dark:text-paper-200">Workspace Settings → MCP &amp; Integrations</span>. Database credentials are never shared, every query is isolated to the token owner, and Private-locked notes are automatically excluded.
                 </p>
                 <pre className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 font-mono text-[11px] overflow-x-auto">
                   {mcpJson}

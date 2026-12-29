@@ -270,8 +270,10 @@ export async function getSessionUser(): Promise<AuthUser | null> {
     role: string;
     tier: string;
     disabled_services: unknown;
+    mfa_enabled: boolean;
   }>(
-    `SELECT u.id, u.email, u.name, u.role, u.tier, u.disabled_services
+    `SELECT u.id, u.email, u.name, u.role, u.tier, u.disabled_services,
+            COALESCE(u.mfa_enabled, false) AS mfa_enabled
      FROM user_sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.disabled_at IS NULL
@@ -289,6 +291,7 @@ export async function getSessionUser(): Promise<AuthUser | null> {
     tier: normalizeTier(row.tier),
     isAdmin: isAdminRole(role),
     isDefaultLocal: false,
+    mfaEnabled: Boolean(row.mfa_enabled),
     disabledServices: sanitizeDisabledServices(row.disabled_services),
   };
 }

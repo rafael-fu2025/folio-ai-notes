@@ -34,13 +34,19 @@ export function maskAiConfig(
 ): AiConfig {
   const apiKeys = config.apiKeys || [];
   const includeAdmin = opts.includeAdminDetails ?? Boolean(opts.includeEndpointUrl);
+  const allModels = sanitizeModelOptions(config.models);
+  const visibleModels = includeAdmin ? allModels : allModels.filter((m) => !m.disabled);
+  const activeEnabled =
+    !includeAdmin && visibleModels.length > 0
+      ? visibleModels.find((m) => m.id === config.model) ?? visibleModels[0]
+      : null;
   const masked: AiConfig = {
     provider: config.provider,
     endpointUrl: opts.includeEndpointUrl ? config.endpointUrl : '',
-    model: config.model,
-    modelDisplayName: config.modelDisplayName || '',
-    modelLogo: config.modelLogo || '',
-    models: sanitizeModelOptions(config.models),
+    model: activeEnabled ? activeEnabled.id : config.model,
+    modelDisplayName: activeEnabled ? activeEnabled.displayName || '' : config.modelDisplayName || '',
+    modelLogo: activeEnabled ? activeEnabled.logo || '' : config.modelLogo || '',
+    models: visibleModels,
     apiKey: '',
     apiKeys: [],
     temperature: config.temperature,
@@ -113,7 +119,9 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
       ? sanitizeModelOptions(input.models)
       : sanitizeModelOptions(existing.models);
   if (models.length > 0) {
-    const active = models.find((m) => m.id === model) || models[0];
+    const enabled = models.filter((m) => !m.disabled);
+    const preferredPool = enabled.length > 0 ? enabled : models;
+    const active = preferredPool.find((m) => m.id === model) || preferredPool[0];
     model = active.id;
     modelDisplayName = active.displayName || '';
     modelLogo = active.logo || '';

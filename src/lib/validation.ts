@@ -38,6 +38,7 @@ export const registerSchema = z.object({
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().min(1).max(254),
   password: z.string().min(1).max(128),
+  totpCode: z.string().trim().max(32).optional(),
 });
 
 export const forgotPasswordSchema = z.object({
@@ -203,6 +204,7 @@ export const aiModelOptionSchema = z.object({
   id: z.string().trim().min(1).max(200),
   displayName: z.string().trim().max(120).optional(),
   logoId: z.string().trim().max(64).optional(),
+  disabled: z.boolean().optional(),
   logo: z
     .string()
     .trim()

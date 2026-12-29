@@ -34,6 +34,8 @@ export interface AuthUser {
   tier?: WorkspaceTier;
   isAdmin: boolean;
   isDefaultLocal?: boolean;
+  /** True when two-factor authentication (TOTP) is enabled for this account. */
+  mfaEnabled?: boolean;
   /** Services revoked for this account by an admin (empty = all allowed). */
   disabledServices?: string[];
 }
@@ -172,6 +174,8 @@ export interface AiModelOption {
   logo?: string;
   /** Reference to a reusable entry in the shared model logo library. */
   logoId?: string;
+  /** When true, hidden from the workspace model selector and rejected for client requests. */
+  disabled?: boolean;
 }
 
 /** Reusable, deduplicated model logo stored once in the admin logo library. */

@@ -58,20 +58,36 @@ function isLocalModeRequest(req: NextRequest): boolean {
   return isLoopbackHost(req.headers.get('host'));
 }
 
-const CONTENT_SECURITY_POLICY = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "font-src 'self' data: https:",
-  "media-src 'self' blob: data:",
-  "connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
-  "worker-src 'self' blob:",
-  "frame-ancestors 'none'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join('; ');
+function generateCspNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function buildContentSecurityPolicy(nonce: string): string {
+  const isProd = process.env.NODE_ENV === 'production';
+  const scriptSrc = isProd
+    ? `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`
+    : `script-src 'self' 'nonce-${nonce}' 'unsafe-eval'`;
+  return [
+    "default-src 'self'",
+    scriptSrc,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data: https:",
+    "media-src 'self' blob: data:",
+    "connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
+    "worker-src 'self' blob:",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+}
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -86,22 +102,36 @@ export function middleware(req: NextRequest) {
     }
   }
 
+  const isBinaryAttachment =
+    pathname.startsWith('/api/attachments/') ||
+    pathname.startsWith('/api/chat/attachments/') ||
+    pathname.startsWith('/api/share/');
+
+  const nonce = isBinaryAttachment ? '' : generateCspNonce();
+  const csp = isBinaryAttachment ? '' : buildContentSecurityPolicy(nonce);
+
+  const requestHeaders = new Headers(req.headers);
+  if (nonce) {
+    requestHeaders.set('x-nonce', nonce);
+    requestHeaders.set('Content-Security-Policy', csp);
+  }
+
   // Workspace screens have clean slugs (/study, /calendar, /notebook/Name…).
   // Rewrite them to the single-page workspace shell so reloads/deep links work.
   let res: NextResponse;
   if (isWorkspaceViewPath(pathname)) {
     const url = req.nextUrl.clone();
     url.pathname = '/';
-    res = NextResponse.rewrite(url);
+    res = NextResponse.rewrite(url, { request: { headers: requestHeaders } });
   } else {
-    res = NextResponse.next();
+    res = NextResponse.next({ request: { headers: requestHeaders } });
   }
   res.headers.set('X-Content-Type-Options', 'nosniff');
   res.headers.set('X-Frame-Options', 'DENY');
   res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.headers.set('Permissions-Policy', 'microphone=(self), camera=(), geolocation=(), payment=()');
-  if (!pathname.startsWith('/api/attachments/') && !pathname.startsWith('/api/chat/attachments/') && !pathname.startsWith('/api/share/')) {
-    res.headers.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  if (csp) {
+    res.headers.set('Content-Security-Policy', csp);
   }
   if (
     process.env.NODE_ENV === 'production' &&

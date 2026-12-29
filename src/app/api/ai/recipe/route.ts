@@ -2,6 +2,7 @@ import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiRecipeRunSchema } from '@/lib/validation';
@@ -20,7 +21,7 @@ export async function POST(req: Request) {
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
     const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
 
-    const remote = await requestOpenAICompatible(
+    const remote = await runWithAiTelemetryContext({ userId: user.id, feature: 'recipe' }, () => requestOpenAICompatible(
       aiConfig,
       body.recipe.prompt,
       buildNoteContext(noteCtx),
@@ -28,7 +29,7 @@ export async function POST(req: Request) {
       undefined,
       undefined,
       { signal: req.signal }
-    );
+    ));
 
     if (!remote.ok || !remote.text) {
       return NextResponse.json(

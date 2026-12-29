@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { applyRequestedModel } from '@/lib/modelOptions';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, AuthError, readJson, ValidationError } from '@/lib/api';
 import { aiTranscriptCorrectSchema } from '@/lib/validation';
@@ -71,14 +72,18 @@ export async function POST(req: Request) {
       })),
     });
 
-    const res = await requestOpenAICompatible(
-      { ...aiConfig, temperature: 0.1 },
-      prompt.user,
-      prompt.context,
-      prompt.system,
-      undefined,
-      undefined,
-      { signal: req.signal, maxTokens: TRANSCRIPT_CORRECTION_MAX_TOKENS }
+    const res = await runWithAiTelemetryContext(
+      { userId: user.id, feature: 'transcript-correct' },
+      () =>
+        requestOpenAICompatible(
+          { ...aiConfig, temperature: 0.1 },
+          prompt.user,
+          prompt.context,
+          prompt.system,
+          undefined,
+          undefined,
+          { signal: req.signal, maxTokens: TRANSCRIPT_CORRECTION_MAX_TOKENS }
+        )
     );
 
     if (!res.ok || !res.text) {

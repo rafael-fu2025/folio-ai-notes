@@ -2,6 +2,7 @@ import { getAiConfigFromDb } from '@/lib/workspaceRepo';
 import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiBriefSchema, type briefLayoutSchema } from '@/lib/validation';
@@ -54,7 +55,7 @@ export async function POST(req: Request) {
     const noteCtx = await loadOwnedNoteForAi(user.id, body.noteId);
     const aiConfig = applyRequestedModel(await getAiConfigFromDb(), body.model);
 
-    const res = await requestOpenAICompatible(
+    const res = await runWithAiTelemetryContext({ userId: user.id, feature: 'brief' }, () => requestOpenAICompatible(
       aiConfig,
       spec.user,
       buildNoteContext(noteCtx),
@@ -62,7 +63,7 @@ export async function POST(req: Request) {
       undefined,
       undefined,
       { signal: req.signal }
-    );
+    ));
 
     if (!res.ok || !res.text) {
       return NextResponse.json(

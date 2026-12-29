@@ -3,6 +3,7 @@ import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { ActionProposal } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson } from '@/lib/api';
@@ -79,7 +80,7 @@ export async function POST(req: Request) {
     const systemOverride =
       'You are Folio Action Planner. Read the note and return a JSON array of 1 to 3 concrete follow-up action proposals (such as a follow-up Email, Slack update, Calendar invite, or Linear/Jira ticket). Return ONLY valid JSON matching: [{"target":"Email|Slack|Calendar|Ticket","title":"Short title","payload":"Ready-to-send body or details"}]. No markdown fences or commentary.';
 
-    const res = await requestOpenAICompatible(
+    const res = await runWithAiTelemetryContext({ userId: user.id, feature: 'proposals' }, () => requestOpenAICompatible(
       aiConfig,
       'Draft concrete follow-up action proposals from this note.',
       `# ${note.title || 'Untitled'}\n${note.content_md || ''}`,
@@ -87,7 +88,7 @@ export async function POST(req: Request) {
       undefined,
       undefined,
       { signal: req.signal }
-    );
+    ));
 
     if (!res.ok || !res.text) {
       return NextResponse.json(

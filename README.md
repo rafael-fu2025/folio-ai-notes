@@ -101,3 +101,11 @@ Password reset links are single-use, expire after 30 minutes, are stored only as
 - Chat voice input and live note transcription both use Gemini Live, which requires a Gemini API key configured in the Admin Console. There is no offline/browser fallback engine.
 - Action Proposals only draft text — approving copies it to your clipboard; nothing is sent to Slack/Linear/Email automatically.
 - Realtime sync uses Server-Sent Events with an in-process bus plus PostgreSQL `LISTEN/NOTIFY` for multi-instance deployments.
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, security and privacy guidelines, database migration rules, and the pull request checklist.
+
+## License
+
+Copyright 2026 Rafael Udtohan. Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE) for details.

@@ -3,6 +3,7 @@ import { applyRequestedModel } from '@/lib/modelOptions';
 import { NextResponse } from 'next/server';
 import { EnhanceBlock } from '@/lib/types';
 import { requestOpenAICompatible } from '@/lib/ai/provider';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { aiEnhanceSchema } from '@/lib/validation';
@@ -24,7 +25,7 @@ export async function POST(req: Request) {
     const systemOverride =
       'You are Folio Enhance, a Granola-style note enhancer. Given a user note (and optional transcript), produce concise Markdown additions that organize key decisions, fill missing context from the transcript, and list concrete action items as `- [ ] Task @Owner due:YYYY-MM-DD`. Return ONLY the Markdown additions to append—do not repeat the entire original note verbatim.';
 
-    const res = await requestOpenAICompatible(
+    const res = await runWithAiTelemetryContext({ userId: user.id, feature: 'enhance' }, () => requestOpenAICompatible(
       aiConfig,
       'Enhance this note with structured takeaways, decisions, and action items.',
       buildNoteContext(noteCtx),
@@ -32,7 +33,7 @@ export async function POST(req: Request) {
       undefined,
       undefined,
       { signal: req.signal }
-    );
+    ));
 
     if (!res.ok || !res.text) {
       return NextResponse.json(

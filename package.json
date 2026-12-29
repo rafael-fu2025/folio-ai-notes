@@ -1,6 +1,7 @@
 {
   "name": "folio-ai-notes",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -29,7 +30,7 @@
     "lucide-react": "^0.460.0",
     "mammoth": "^1.13.1",
     "next": "^16.5.3",
-    "node-html-parser": "^7.0.1",
+    "node-html-parser": "^9.0.25",
     "nodemailer": "^11.4.1",
     "pg": "^8.23.1",
     "react": "^19.3.1",

@@ -972,6 +972,77 @@ const userLifecycleMigration: Migration = {
   },
 };
 
+/**
+ * Version 24: two-factor authentication (RFC 6238 TOTP + hashed recovery codes).
+ */
+const userMfaMigration: Migration = {
+  version: 24,
+  name: 'user-mfa',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE users
+        ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS mfa_secret_enc TEXT,
+        ADD COLUMN IF NOT EXISTS mfa_pending_secret_enc TEXT,
+        ADD COLUMN IF NOT EXISTS mfa_recovery_hashes TEXT[] NOT NULL DEFAULT '{}',
+        ADD COLUMN IF NOT EXISTS mfa_last_totp_step BIGINT;
+    `);
+  },
+};
+
+/**
+ * Version 25: per-user revocable MCP Personal Access Tokens (SHA-256 hashed).
+ */
+const userMcpTokensMigration: Migration = {
+  version: 25,
+  name: 'user-mcp-tokens',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_api_tokens (
+        id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name         TEXT NOT NULL,
+        token_prefix TEXT NOT NULL,
+        token_hash   TEXT NOT NULL UNIQUE,
+        scope        TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'read_write')),
+        last_used_at TIMESTAMPTZ,
+        expires_at   TIMESTAMPTZ,
+        revoked_at   TIMESTAMPTZ,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_api_tokens_user ON user_api_tokens (user_id, created_at DESC);
+    `);
+  },
+};
+
+/**
+ * Version 26: AI request health & usage telemetry (metadata only; no prompt/note bodies).
+ */
+const aiRequestLogsMigration: Migration = {
+  version: 26,
+  name: 'ai-request-logs',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS ai_request_logs (
+        id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id         UUID REFERENCES users(id) ON DELETE SET NULL,
+        feature         TEXT NOT NULL DEFAULT 'ai',
+        model_id        TEXT NOT NULL,
+        provider        TEXT NOT NULL DEFAULT '',
+        outcome         TEXT NOT NULL CHECK (outcome IN ('ok', 'empty', 'error', 'timeout')),
+        http_status     INT,
+        latency_ms      INT NOT NULL DEFAULT 0,
+        first_token_ms  INT,
+        error_summary   TEXT NOT NULL DEFAULT '',
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_request_logs_created ON ai_request_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ai_request_logs_model_created ON ai_request_logs (model_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ai_request_logs_user_created ON ai_request_logs (user_id, created_at DESC);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -996,6 +1067,9 @@ export const MIGRATIONS: Migration[] = [
   geminiTtsSettingsMigration,
   studyAudioOverviewsMigration,
   userLifecycleMigration,
+  userMfaMigration,
+  userMcpTokensMigration,
+  aiRequestLogsMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

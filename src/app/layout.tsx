@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 
@@ -20,11 +21,12 @@ export const metadata: Metadata = {
 
 const THEME_INIT_SCRIPT = `try{if(localStorage.getItem('folio-theme')==='dark'){document.documentElement.classList.add('dark')}}catch(e){}`;
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
   return (
     <html lang="en" className={`${inter.variable} ${mono.variable} h-full`} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="h-full overflow-hidden bg-paper-50 text-ink-900 dark:bg-ink-950 dark:text-paper-100 font-sans antialiased">
         {children}

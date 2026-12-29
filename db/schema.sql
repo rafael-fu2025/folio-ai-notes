@@ -35,7 +35,13 @@ CREATE TABLE IF NOT EXISTS users (
   disabled_by       UUID REFERENCES users(id) ON DELETE SET NULL,
   disabled_reason   TEXT NOT NULL DEFAULT '',
   disabled_services TEXT[] NOT NULL DEFAULT '{}',
-  last_login_at     TIMESTAMPTZ
+  last_login_at     TIMESTAMPTZ,
+  -- TOTP two-factor authentication (migration 24)
+  mfa_enabled            BOOLEAN NOT NULL DEFAULT false,
+  mfa_secret_enc         TEXT,
+  mfa_pending_secret_enc TEXT,
+  mfa_recovery_hashes    TEXT[] NOT NULL DEFAULT '{}',
+  mfa_last_totp_step     BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -47,6 +53,41 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_user_sessions_token ON user_sessions (token_hash);
+
+-- Per-user revocable MCP Personal Access Tokens (migration 25)
+CREATE TABLE IF NOT EXISTS user_api_tokens (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  scope        TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'read_write')),
+  last_used_at TIMESTAMPTZ,
+  expires_at   TIMESTAMPTZ,
+  revoked_at   TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_api_tokens_user ON user_api_tokens (user_id, created_at DESC);
+
+-- AI request health & usage telemetry (metadata only, migration 26)
+CREATE TABLE IF NOT EXISTS ai_request_logs (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id         UUID REFERENCES users(id) ON DELETE SET NULL,
+  feature         TEXT NOT NULL DEFAULT 'ai',
+  model_id        TEXT NOT NULL,
+  provider        TEXT NOT NULL DEFAULT '',
+  outcome         TEXT NOT NULL CHECK (outcome IN ('ok', 'empty', 'error', 'timeout')),
+  http_status     INT,
+  latency_ms      INT NOT NULL DEFAULT 0,
+  first_token_ms  INT,
+  error_summary   TEXT NOT NULL DEFAULT '',
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_request_logs_created ON ai_request_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_request_logs_model_created ON ai_request_logs (model_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_request_logs_user_created ON ai_request_logs (user_id, created_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- Notebooks & notes

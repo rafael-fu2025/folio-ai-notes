@@ -513,6 +513,76 @@ export function shareNoteEmail({
   return { subject, html, text, attachments: logoAttachments() };
 }
 
+export interface UsageWarningEmailInput {
+  name: string;
+  reason: string;
+  message?: string;
+  requestCount?: number | null;
+  windowLabel?: string;
+  appUrl: string;
+}
+
+export function usageWarningEmail({
+  name,
+  reason,
+  message,
+  requestCount,
+  windowLabel,
+  appUrl,
+}: UsageWarningEmailInput): RenderedEmail {
+  const safeAppUrl = sanitizeUrl(appUrl);
+  const cleanReason = String(reason || '').trim() || 'Unusual AI request volume detected';
+  const cleanMessage = String(message || '').trim().slice(0, 1500);
+  const cleanWindow = String(windowLabel || '').trim() || 'recent period';
+  const subject = sanitizeSubject('Fair-use notice: AI usage on your Folio account');
+  const heading = 'Fair-use notice regarding AI usage';
+
+  const rows: Array<[string, string]> = [['Reason', cleanReason]];
+  if (typeof requestCount === 'number' && Number.isFinite(requestCount) && requestCount > 0) {
+    rows.push(['Recorded requests', `${Math.round(requestCount).toLocaleString('en-US')} (${cleanWindow})`]);
+  }
+
+  const bodyHtml = [
+    paragraph(greeting(name)),
+    paragraph(
+      'An administrator flagged elevated or unusual AI request activity on your Folio workspace account. Please review your usage to help keep AI models fast and reliable for everyone.'
+    ),
+    infoBox(rows),
+    cleanMessage ? quoteBox(cleanMessage) : '',
+    paragraph(
+      'If this activity was unintentional (for example, an automated loop or repeated retries), please pause it. Continued excessive usage may result in temporary restriction of AI access on your account.',
+      '4px 0 0 0'
+    ),
+  ].join('');
+
+  const html = renderLayout({
+    preheader: `Fair-use notice from your Folio workspace administrator: ${cleanReason}`,
+    heading,
+    bodyHtml,
+    action: safeAppUrl ? { label: 'Open Folio', url: safeAppUrl } : undefined,
+    footerReason:
+      'You received this notice because a Folio workspace administrator reviewed AI usage on your account.',
+    appUrl: safeAppUrl,
+  });
+
+  const text = [
+    `Hi${name && name.trim() ? ` ${name.trim()}` : ''},`,
+    '',
+    'An administrator flagged elevated or unusual AI request activity on your Folio workspace account.',
+    '',
+    `Reason: ${cleanReason}`,
+    ...(typeof requestCount === 'number' && requestCount > 0
+      ? [`Recorded requests: ${Math.round(requestCount)} (${cleanWindow})`]
+      : []),
+    ...(cleanMessage ? ['', `Note from administrator:`, cleanMessage] : []),
+    '',
+    'Please review your usage to help keep AI models reliable for everyone. Continued excessive usage may result in temporary restriction of AI access on your account.',
+    ...(safeAppUrl ? ['', `Open Folio: ${safeAppUrl}`] : []),
+  ].join('\n');
+
+  return { subject, html, text, attachments: logoAttachments() };
+}
+
 /** Plain-text excerpt from note Markdown (for share emails). */
 export function markdownExcerpt(markdown: string, maxLength = 300): string {
   const text = String(markdown || '')

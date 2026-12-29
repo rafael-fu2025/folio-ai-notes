@@ -55,6 +55,7 @@ import {
 import type { ChatAttachmentMeta } from '@/lib/chatAttachments';
 import { requireServiceUser } from '@/lib/serviceGuards';
 import { isServiceDisabled } from '@/lib/services';
+import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -219,6 +220,7 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
+    return await runWithAiTelemetryContext({ userId: user.id, feature: 'chat' }, async () => {
     await enforceRateLimitAsync(req, 'ai-chat', CHAT_RATE_LIMIT);
     await enforceRateLimitKeyAsync(`ai-chat:user:${user.id}`, CHAT_RATE_LIMIT);
     await ensureDatabaseReady();
@@ -1120,6 +1122,7 @@ export async function POST(req: Request) {
       retrievalMode,
       compactedCount,
       compactedNow,
+    });
     });
   } catch (err) {
     return apiError(err);

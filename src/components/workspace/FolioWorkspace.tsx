@@ -224,7 +224,11 @@ function settleToolCalls(toolCalls?: AgentToolCall[]): AgentToolCall[] | undefin
 interface AuthScreenProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onLogin: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onLogin: (
+    email: string,
+    password: string,
+    totpCode?: string
+  ) => Promise<{ ok: boolean; mfaRequired?: boolean; error?: string }>;
   onRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onForgotPassword: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onToast: (msg: string) => void;
@@ -242,6 +246,8 @@ function AuthScreen({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -251,6 +257,8 @@ function AuthScreen({
     setMode(next);
     setErr(null);
     setForgotSent(null);
+    setMfaRequired(false);
+    setTotpCode('');
     if (next === 'forgot') setPassword('');
   };
 
@@ -272,13 +280,25 @@ function AuthScreen({
         }
         return;
       }
-      const res =
-        mode === 'register'
-          ? await onRegister(name.trim(), email.trim(), password)
-          : await onLogin(email.trim(), password);
+      if (mode === 'register') {
+        const res = await onRegister(name.trim(), email.trim(), password);
+        if (res.ok) {
+          onToast('Account created and signed in.');
+          setPassword('');
+        } else {
+          setErr(res.error || 'Authentication failed.');
+        }
+        return;
+      }
+      const res = await onLogin(email.trim(), password, mfaRequired ? totpCode.trim() : undefined);
       if (res.ok) {
-        onToast(mode === 'register' ? 'Account created and signed in.' : 'Signed in.');
+        onToast('Signed in.');
         setPassword('');
+        setTotpCode('');
+        setMfaRequired(false);
+      } else if (res.mfaRequired) {
+        setMfaRequired(true);
+        setErr(null);
       } else {
         setErr(res.error || 'Authentication failed.');
       }
@@ -485,6 +505,29 @@ function AuthScreen({
                 </div>
               )}
 
+              {mode === 'login' && mfaRequired && (
+                <div className="space-y-1.5">
+                  <label htmlFor="folio-auth-totp" className="block text-[11px] font-medium text-ink-700 dark:text-paper-200">
+                    Two-Factor Code
+                  </label>
+                  <input
+                    id="folio-auth-totp"
+                    type="text"
+                    required
+                    autoFocus
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="6-digit code or recovery code"
+                    className="w-full h-10 px-3 r-control text-xs font-mono tracking-wider text-ink-900 dark:text-paper-50 placeholder:font-sans placeholder:tracking-normal placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-accent-600/60 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                  />
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                    Enter the 6-digit code from your authenticator app, or one of your saved recovery codes.
+                  </p>
+                </div>
+              )}
+
               {mode === 'forgot' && (
                 <p className="text-[11px] text-ink-500 dark:text-ink-400">
                   We will email a reset link to this address if an account exists for it.
@@ -517,6 +560,8 @@ function AuthScreen({
                     ? 'Create Account'
                     : mode === 'forgot'
                     ? 'Send reset link'
+                    : mfaRequired
+                    ? 'Verify & Sign In'
                     : 'Sign In'}
                 </span>
               </button>
