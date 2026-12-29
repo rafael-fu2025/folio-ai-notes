@@ -49,6 +49,7 @@ export type AdminSection =
   | 'overview'
   | 'ai'
   | 'monitoring'
+  | 'traffic'
   | 'transcription'
   | 'websearch'
   | 'email'
@@ -60,6 +61,7 @@ const ADMIN_SECTION_SLUGS: Record<AdminSection, string> = {
   overview: '/admin/overview',
   ai: '/admin/ai',
   monitoring: '/admin/monitoring',
+  traffic: '/admin/traffic',
   transcription: '/admin/transcription',
   websearch: '/admin/websearch',
   email: '/admin/email',

@@ -586,3 +586,30 @@ CREATE INDEX IF NOT EXISTS idx_note_trash_blobs_trash
 -- ---------------------------------------------------------------------------
 
 ALTER TABLE agent_tool_approvals ADD COLUMN IF NOT EXISTS preview JSONB;
+
+-- ---------------------------------------------------------------------------
+-- Site visitor analytics (migration 28)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS site_visits (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  visitor_hash  TEXT NOT NULL,
+  ip_address    TEXT NOT NULL DEFAULT '',
+  country       TEXT NOT NULL DEFAULT '',
+  region        TEXT NOT NULL DEFAULT '',
+  city          TEXT NOT NULL DEFAULT '',
+  path          TEXT NOT NULL DEFAULT '/',
+  referrer_host TEXT NOT NULL DEFAULT '',
+  browser       TEXT NOT NULL DEFAULT '',
+  os            TEXT NOT NULL DEFAULT '',
+  device_type   TEXT NOT NULL DEFAULT 'desktop',
+  user_id       UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_site_visits_created_at
+  ON site_visits (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_site_visits_visitor_created
+  ON site_visits (visitor_hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_site_visits_country_created
+  ON site_visits (country, created_at DESC);

@@ -21,6 +21,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  MapPin,
   Mic,
   Moon,
   MoreHorizontal,
@@ -61,6 +62,7 @@ import { Modal } from '@/components/ui/Modal';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
 import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
+import { TrafficPanel } from '@/components/admin/TrafficPanel';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 import {
@@ -2105,6 +2107,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
             ['overview', 'Overview', LayoutDashboard],
             ['ai', 'AI Configuration', Cpu],
             ['monitoring', 'AI Monitoring', Activity],
+            ['traffic', 'Visitor Traffic', MapPin],
             ['transcription', 'Transcription', Mic],
             ['websearch', 'Web Search', Globe],
             ['email', 'Email', Mail],
@@ -2159,6 +2162,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
               onToast={showToast}
             />
           )}
+
+          {section === 'traffic' && <TrafficPanel onToast={showToast} />}
 
           {section === 'overview' && stats && (
             <div className="space-y-6">

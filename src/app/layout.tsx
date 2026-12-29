@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { Inter, JetBrains_Mono } from 'next/font/google';
+import { VisitTracker } from '@/components/analytics/VisitTracker';
 import './globals.css';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
@@ -29,6 +30,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="h-full overflow-hidden bg-paper-50 text-ink-900 dark:bg-ink-950 dark:text-paper-100 font-sans antialiased">
+        <VisitTracker />
         {children}
       </body>
     </html>
