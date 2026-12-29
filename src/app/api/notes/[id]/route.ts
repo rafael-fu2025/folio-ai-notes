@@ -32,11 +32,11 @@ function toMsOrNull(value: Date | string | null | undefined): number | null {
 
 export async function GET(
   _req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const userId = await getCurrentUserId();
-    const noteId = parseUuidParam(context.params.id);
+    const noteId = parseUuidParam((await context.params).id);
     await ensureDatabaseReady();
     const pool = getPool();
 
@@ -163,13 +163,13 @@ export async function GET(
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     const userId = user.id;
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id);
+    const noteId = parseUuidParam((await context.params).id);
     const body = await readJson(req, notePatchSchema, MAX_JSON_BYTES);
 
     const updated = await withTransaction(async (client) => {
@@ -294,12 +294,12 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const userId = await getCurrentUserId();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id);
+    const noteId = parseUuidParam((await context.params).id);
 
     // Deleting moves the note into Trash (30-day retention) so a wrong
     // deletion can always be restored with its transcript, snapshots and files.

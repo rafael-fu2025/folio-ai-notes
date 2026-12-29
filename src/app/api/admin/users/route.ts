@@ -1,14 +1,15 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { hashPassword, normalizeRole, requireAdminUser } from '@/lib/auth';
+import { hashPasswordAsync, normalizeRole, requireAdminUser } from '@/lib/auth';
 import { normalizeTier } from '@/lib/tiers';
+import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { assertSameOrigin, apiError, HttpError, readJson } from '@/lib/api';
 
 const adminCreateUserSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  password: z.string().min(10, 'Password must be at least 10 characters.').max(128),
   role: z.enum(['admin', 'member']).optional().default('member'),
   tier: z.enum(['personal', 'pro', 'team']).optional().default('personal'),
 });
@@ -37,6 +38,10 @@ export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
     const admin = await requireAdminUser();
+    await enforceRateLimitKeyAsync(`admin:users:create:${admin.id}`, {
+      max: 30,
+      windowMs: 60_000,
+    });
 
     const body = await readJson(req, adminCreateUserSchema);
     const { email, password, role, tier } = body;
@@ -53,7 +58,7 @@ export async function POST(req: Request) {
       throw new HttpError(409, 'An account with this email already exists.');
     }
 
-    const passwordHash = hashPassword(password);
+    const passwordHash = await hashPasswordAsync(password);
     const created = await pool.query<{
       id: string;
       email: string;

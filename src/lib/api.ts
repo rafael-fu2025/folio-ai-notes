@@ -94,9 +94,9 @@ export function requireContentLength(req: Request, maxBytes: number): number | n
   return length;
 }
 
-async function readBodyTextWithLimit(req: Request, maxBytes: number): Promise<string> {
+export async function readBodyBufferWithLimit(req: Request, maxBytes: number): Promise<Buffer> {
   requireContentLength(req, maxBytes);
-  if (!req.body) return '';
+  if (!req.body) return Buffer.alloc(0);
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -119,7 +119,36 @@ async function readBodyTextWithLimit(req: Request, maxBytes: number): Promise<st
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+}
+
+export async function readBodyTextWithLimit(req: Request, maxBytes: number): Promise<string> {
+  const buf = await readBodyBufferWithLimit(req, maxBytes);
+  return buf.toString('utf8');
+}
+
+/**
+ * Stream-cap a multipart/form-data request before parsing so chunked uploads
+ * without a Content-Length header cannot exhaust server memory (F-06 / F-15).
+ * Adds a small overhead allowance for multipart boundaries/headers.
+ */
+export async function readFormDataWithLimit(
+  req: Request,
+  maxBytes: number,
+  overheadBytes = 256 * 1024
+): Promise<FormData> {
+  const contentType = req.headers.get('content-type') || '';
+  const bodyBuf = await readBodyBufferWithLimit(req, maxBytes + overheadBytes);
+  try {
+    const boundedReq = new Request(req.url, {
+      method: req.method,
+      headers: { 'content-type': contentType },
+      body: new Uint8Array(bodyBuf),
+    });
+    return await boundedReq.formData();
+  } catch {
+    throw new ValidationError('Invalid multipart form data.');
+  }
 }
 
 export async function readJson<T>(req: Request, schema: ZodType<T>, maxBytes = 1_000_000): Promise<T> {

@@ -13,12 +13,12 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(
   _req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     const userId = user.id;
-    const attachmentId = parseUuidParam(context.params.id);
+    const attachmentId = parseUuidParam((await context.params).id);
     await ensureDatabaseReady();
 
     const res = await getPool().query<{
@@ -58,13 +58,13 @@ export async function GET(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     const userId = user.id;
     assertSameOrigin(req);
-    const attachmentId = parseUuidParam(context.params.id);
+    const attachmentId = parseUuidParam((await context.params).id);
 
     await withTransaction(async (client) => {
       const res = await client.query<{ id: string }>(

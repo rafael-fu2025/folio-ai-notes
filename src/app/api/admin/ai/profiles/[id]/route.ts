@@ -10,11 +10,11 @@ import { maskAiConfig, maskAiProviderProfile } from '@/lib/aiConfigMask';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(req: Request, context: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(req);
     await requireAdminUser();
-    const profileId = parseUuidParam(context.params.id);
+    const profileId = parseUuidParam((await context.params).id);
     const aiConfig = await activateAiProviderProfile(profileId);
     if (!aiConfig) {
       throw new NotFoundError('Saved provider profile not found.');
@@ -33,11 +33,11 @@ export async function POST(req: Request, context: { params: { id: string } }) {
   }
 }
 
-export async function DELETE(req: Request, context: { params: { id: string } }) {
+export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(req);
     await requireAdminUser();
-    const profileId = parseUuidParam(context.params.id);
+    const profileId = parseUuidParam((await context.params).id);
     const deleted = await deleteAiProviderProfile(profileId);
     if (!deleted) {
       throw new NotFoundError('Saved provider profile not found.');

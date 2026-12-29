@@ -251,7 +251,7 @@ export function FloatingImageToolbar({
   const alignButtons: Array<{
     value: ImageAlign;
     label: string;
-    icon: JSX.Element;
+    icon: React.ReactNode;
   }> = [
     {
       value: 'left',

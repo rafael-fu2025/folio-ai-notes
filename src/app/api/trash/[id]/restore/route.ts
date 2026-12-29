@@ -11,12 +11,12 @@ export const dynamic = 'force-dynamic';
 /** Restore a trashed note back into the workspace. */
 export async function POST(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const trashId = parseUuidParam(context.params.id, 'id');
+    const trashId = parseUuidParam((await context.params).id, 'id');
     await ensureDatabaseReady();
 
     const restored = await withTransaction(async (client) => {

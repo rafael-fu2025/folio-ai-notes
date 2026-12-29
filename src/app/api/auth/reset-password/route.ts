@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import {
   createSession,
-  hashPassword,
+  hashPasswordAsync,
   isAdminRole,
   normalizeRole,
   pruneExpiredSessions,
@@ -67,7 +67,7 @@ export async function POST(req: Request) {
       throw new HttpError(400, INVALID_LINK);
     }
 
-    const passwordHash = hashPassword(password);
+    const passwordHash = await hashPasswordAsync(password);
     const user = await withTransaction(async (client) => {
       // Re-check inside the transaction so two concurrent requests cannot both
       // redeem the same token.

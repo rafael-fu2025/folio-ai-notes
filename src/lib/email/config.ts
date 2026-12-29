@@ -133,30 +133,68 @@ export function maskEmailConfig(config: EmailConfig = getEmailConfig()): MaskedE
   };
 }
 
+function isLoopbackOriginUrl(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0:0:0:0:0:0:0:1';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Public origin used for links in emails. Prefers FOLIO_APP_URL, then the
- * request's forwarded headers, then the request URL origin.
+ * Resolve the trusted Vercel platform origin when FOLIO_APP_URL is unset.
+ * These environment variables are set server-side by Vercel and cannot be
+ * spoofed by request headers.
+ */
+function getVercelOrigin(env: EmailEnv): string {
+  const prodHost = String(env.VERCEL_PROJECT_PRODUCTION_URL ?? '').trim();
+  if (prodHost) {
+    const normalized = normalizeAppUrl(
+      prodHost.includes('://') ? prodHost : `https://${prodHost}`
+    );
+    if (normalized) return normalized;
+  }
+  const deployHost = String(env.VERCEL_URL ?? '').trim();
+  if (deployHost) {
+    const normalized = normalizeAppUrl(
+      deployHost.includes('://') ? deployHost : `https://${deployHost}`
+    );
+    if (normalized) return normalized;
+  }
+  return '';
+}
+
+/**
+ * Public origin used for links in emails (password reset, welcome, share).
+ *
+ * Security (F-04): NEVER derives email links from untrusted `X-Forwarded-Host`
+ * or `Host` request headers, which would allow password-reset link poisoning.
+ * Precedence:
+ *   1. Explicit `FOLIO_APP_URL`
+ *   2. Vercel server-side platform URL (`VERCEL_PROJECT_PRODUCTION_URL` / `VERCEL_URL`)
+ *   3. Outside production only: loopback `req.url` origin or `http://localhost:3000`
+ *   4. In production without (1) or (2): fails closed by throwing an error.
  */
 export function getAppOrigin(req?: Request, env: EmailEnv = process.env): string {
   const configured = normalizeAppUrl(env.FOLIO_APP_URL);
   if (configured) return configured;
+
+  const vercelOrigin = getVercelOrigin(env);
+  if (vercelOrigin) return vercelOrigin;
+
+  const isProd = String(env.NODE_ENV ?? '').trim().toLowerCase() === 'production';
+  if (isProd) {
+    throw new Error(
+      'FOLIO_APP_URL must be configured in production before sending emails with links.'
+    );
+  }
+
   if (req) {
-    const headers = req.headers;
-    const proto =
-      headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ||
-      (() => {
-        try {
-          return new URL(req.url).protocol.replace(':', '');
-        } catch {
-          return 'http';
-        }
-      })();
-    const host = headers.get('x-forwarded-host')?.split(',')[0]?.trim() || headers.get('host');
-    if (host) {
-      return `${proto === 'https' ? 'https' : 'http'}://${host}`;
-    }
     try {
-      return new URL(req.url).origin;
+      const origin = new URL(req.url).origin;
+      if (isLoopbackOriginUrl(origin)) return origin;
     } catch {
       // fall through
     }

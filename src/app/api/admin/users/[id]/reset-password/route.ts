@@ -26,7 +26,7 @@ import {
  * for the target user and email it (reusing the forgot-password flow's token
  * storage and template).
  */
-export async function POST(req: Request, context: { params: { id: string } }) {
+export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     assertSameOrigin(req);
     const admin = await requireAdminUser();
@@ -34,7 +34,7 @@ export async function POST(req: Request, context: { params: { id: string } }) {
       max: 10,
       windowMs: 60_000,
     });
-    const targetId = parseUuidParam(context.params.id);
+    const targetId = parseUuidParam((await context.params).id);
 
     if (!isEmailConfigured()) {
       throw new HttpError(503, 'Email is not configured. Add SMTP credentials in .env.local.');

@@ -7,14 +7,15 @@ import { publishWorkspaceEvent } from '@/lib/realtime';
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     assertSameOrigin(req);
     const user = await requireUser();
     await enforceRateLimitAsync(req, 'recipes-delete', { max: 120, windowMs: 60_000 });
 
-    const recipeId = parseUuidParam(context.params?.id, 'recipe id');
+    const { id } = await context.params;
+    const recipeId = parseUuidParam(id, 'recipe id');
     await ensureDatabaseReady();
 
     const res = await getPool().query<{ id: string }>(

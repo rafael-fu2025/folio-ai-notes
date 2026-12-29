@@ -31,8 +31,11 @@ export const APPROVAL_REQUIRED_TOOLS: ReadonlySet<string> = new Set([
 export function getApprovalMode(env: NodeJS.ProcessEnv = process.env): ApprovalMode {
   const raw = String(env.FOLIO_AGENT_WRITE_APPROVAL ?? '').trim().toLowerCase();
   if (raw === 'off' || raw === 'none' || raw === 'false' || raw === '0') return 'off';
+  if (raw === 'destructive') return 'destructive';
   if (raw === 'all' || raw === 'every' || raw === 'writes') return 'all';
-  return 'destructive';
+  // Secure default (F-10): require explicit approval for all write tools so
+  // prompt-injected text cannot silently persist notes, flashcards, or events.
+  return 'all';
 }
 
 /** Whether a tool call must be explicitly approved before execution. */
@@ -44,6 +47,52 @@ export function toolRequiresApproval(
   if (mode === 'off') return false;
   if (mode === 'all') return WRITE_TOOL_NAMES.has(name);
   return APPROVAL_REQUIRED_TOOLS.has(name);
+}
+
+/** Normalize a URL for comparison against turn-trusted web sources. */
+export function normalizeTrustedUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    u.hash = '';
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** Extract explicit http(s) URLs written by the user in their prompt. */
+export function extractUrlsFromText(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/https?:\/\/[^\s<>"'`)\]]+/gi) || [];
+  const out: string[] = [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:!?]+$/, '');
+    const normalized = normalizeTrustedUrl(cleaned);
+    if (normalized) out.push(normalized);
+  }
+  return out;
+}
+
+const MAX_UNAPPROVED_FETCH_URL_LEN = 1024;
+
+/**
+ * Prompt-injection exfiltration guard for `fetch_web_page` (F-10):
+ * A page fetch requires explicit user approval unless the exact URL was either
+ * typed by the user in this turn or returned by `web_search` in this turn, and
+ * does not exceed a safe URL length.
+ */
+export function fetchUrlRequiresApproval(
+  rawUrl: unknown,
+  trustedUrls: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (getApprovalMode(env) === 'off') return false;
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  if (rawUrl.length > MAX_UNAPPROVED_FETCH_URL_LEN) return true;
+  const normalized = normalizeTrustedUrl(rawUrl);
+  if (!normalized) return false;
+  return !trustedUrls.has(normalized);
 }
 
 /** Default lifetime of a pending approval before it can no longer be executed. */

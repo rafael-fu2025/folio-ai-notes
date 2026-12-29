@@ -7,10 +7,10 @@ import {
   assertSameOrigin,
   isUuid,
   PayloadTooLargeError,
-  readJson,
-  requireContentLength,
+  readFormDataWithLimit,
   ValidationError,
 } from '@/lib/api';
+import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import {
   detectAllowedMime,
   isSafeInlineMime,
@@ -25,14 +25,10 @@ export async function POST(req: Request) {
     const user = await requireUser();
     const userId = user.id;
     assertSameOrigin(req);
-    requireContentLength(req, MAX_ATTACHMENT_BYTES);
+    await enforceRateLimitAsync(req, 'attachments:ip', { max: 60, windowMs: 60_000 });
+    await enforceRateLimitKeyAsync(`attachments:user:${userId}`, { max: 40, windowMs: 60_000 });
 
-    let formData: FormData;
-    try {
-      formData = await req.formData();
-    } catch {
-      throw new ValidationError('Invalid multipart form data.');
-    }
+    const formData = await readFormDataWithLimit(req, MAX_ATTACHMENT_BYTES);
 
     const file = formData.get('file');
     if (!(file instanceof Blob)) {

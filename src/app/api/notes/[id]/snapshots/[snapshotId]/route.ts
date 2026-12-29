@@ -13,13 +13,13 @@ const patchSnapshotSchema = z.object({
 
 export async function PATCH(
   req: Request,
-  context: { params: { id: string; snapshotId: string } }
+  context: { params: Promise<{ id: string; snapshotId: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
-    const snapshotId = parseUuidParam(context.params.snapshotId, 'snapshotId');
+    const noteId = parseUuidParam((await context.params).id, 'id');
+    const snapshotId = parseUuidParam((await context.params).snapshotId, 'snapshotId');
     const { reason } = await readJson(req, patchSnapshotSchema);
 
     await ensureDatabaseReady();
@@ -48,13 +48,13 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string; snapshotId: string } }
+  context: { params: Promise<{ id: string; snapshotId: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
-    const snapshotId = parseUuidParam(context.params.snapshotId, 'snapshotId');
+    const noteId = parseUuidParam((await context.params).id, 'id');
+    const snapshotId = parseUuidParam((await context.params).snapshotId, 'snapshotId');
 
     await ensureDatabaseReady();
     const res = await getPool().query<{ id: string }>(

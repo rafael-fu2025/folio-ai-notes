@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  HttpError,
   ValidationError,
   apiError,
   assertSameOrigin,
   parseUuidParam,
-  requireContentLength,
-  PayloadTooLargeError,
+  readBodyTextWithLimit,
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
@@ -46,11 +46,12 @@ function mapSnapshot(row: SnapshotRow) {
 
 export async function GET(
   _req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const { id } = await context.params;
+    const noteId = parseUuidParam(id, 'id');
 
     await ensureDatabaseReady();
     const pool = getPool();
@@ -72,18 +73,15 @@ export async function GET(
 
 export async function POST(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const { id } = await context.params;
+    const noteId = parseUuidParam(id, 'id');
 
-    requireContentLength(req, MAX_SNAPSHOT_REQUEST_BYTES);
-    const rawText = await req.text();
-    if (Buffer.byteLength(rawText, 'utf8') > MAX_SNAPSHOT_REQUEST_BYTES) {
-      throw new PayloadTooLargeError();
-    }
+    const rawText = await readBodyTextWithLimit(req, MAX_SNAPSHOT_REQUEST_BYTES);
     let reason = 'Manual snapshot';
     let snapshotTitle: string | undefined;
     let snapshotContent: string | undefined;
@@ -108,6 +106,12 @@ export async function POST(
     await ensureDatabaseReady();
     const pool = getPool();
     const note = await getOwnedNote(pool, user.id, noteId);
+    if (note.is_private) {
+      throw new HttpError(
+        403,
+        'This note is privacy-locked. Unlock it before saving snapshots.'
+      );
+    }
 
     const metadata = {
       type: note.note_type,

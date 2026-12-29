@@ -63,42 +63,102 @@ function isBlockedIpv4(ip: string, allowLocal: boolean): boolean {
   return false;
 }
 
-function ipv4FromMappedHex(hex: string): string | null {
-  // e.g. "7f00:1" -> 127.0.0.1
-  const parts = hex.split(':');
-  if (parts.length !== 2) return null;
-  const hi = parseInt(parts[0], 16);
-  const lo = parseInt(parts[1], 16);
-  if (!Number.isFinite(hi) || !Number.isFinite(lo)) return null;
+/**
+ * Expand any valid IPv6 literal (including compressed `::` and trailing dotted
+ * IPv4 syntax like `::ffff:127.0.0.1` or `::127.0.0.1`) into 8 16-bit hextets.
+ */
+function expandIpv6Hextets(rawIp: string): number[] | null {
+  let ip = rawIp.toLowerCase().split('%')[0];
+  // Convert trailing dotted IPv4 segment into two hex groups.
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
+    const o = ipv4Octets(ip.slice(lastColon + 1));
+    if (!o) return null;
+    const hi = ((o[0] << 8) | o[1]).toString(16);
+    const lo = ((o[2] << 8) | o[3]).toString(16);
+    ip = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+
+  const groups = [
+    ...left,
+    ...new Array<string>(Math.max(0, missing)).fill('0'),
+    ...right,
+  ];
+  if (groups.length !== 8) return null;
+
+  const out: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    out.push(parseInt(g, 16));
+  }
+  return out;
+}
+
+function ipv4FromHextets(hi: number, lo: number): string {
   return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
 }
 
 function isBlockedIpv6(rawIp: string, allowLocal: boolean): boolean {
-  const ip = rawIp.toLowerCase().split('%')[0];
-  if (ip === '::' || ip === '::0' || ip === '0:0:0:0:0:0:0:0') return true;
-  if (ip === '::1' || ip === '0:0:0:0:0:0:0:1') return !allowLocal;
-  if (ip.startsWith('::ffff:')) {
-    const rest = ip.slice('::ffff:'.length);
-    if (net.isIPv4(rest)) return isBlockedIpv4(rest, allowLocal);
-    const mapped = ipv4FromMappedHex(rest);
-    return mapped ? isBlockedIpv4(mapped, allowLocal) : true;
+  const h = expandIpv6Hextets(rawIp);
+  if (!h) return true;
+
+  const first6Zero =
+    h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+
+  // ::/128 (unspecified)
+  if (first6Zero && h[6] === 0 && h[7] === 0) return true;
+  // ::1/128 (loopback)
+  if (first6Zero && h[6] === 0 && h[7] === 1) return !allowLocal;
+  // Deprecated IPv4-compatible IPv6 ::/96 (e.g. ::7f00:1, ::a00:1, ::c0a8:101) (F-08):
+  // Always block non-loopback ::/96 addresses so URL-normalized hex forms can never bypass IPv4 checks.
+  if (first6Zero) {
+    return true;
   }
-  // IPv4-compatible ::a.b.c.d
-  if (ip.startsWith('::') && net.isIPv4(ip.slice(2))) {
-    return isBlockedIpv4(ip.slice(2), allowLocal);
+  // IPv4-mapped IPv6 ::ffff:0:0/96
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return isBlockedIpv4(ipv4FromHextets(h[6], h[7]), allowLocal);
   }
-  // Cloud metadata (AWS IMDSv2 IPv6 ULA)
-  if (ip === 'fd00:ec2::254') return true;
-  // Link-local (always blocked; includes metadata/link-local)
-  if (/^fe[89ab]/.test(ip)) return true;
-  // Multicast
-  if (ip.startsWith('ff')) return true;
+  // IPv4-translated ::ffff:0:0:0/96 (SIIT)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isBlockedIpv4(ipv4FromHextets(h[6], h[7]), allowLocal);
+  }
+  // Cloud metadata (AWS IMDSv2 IPv6 ULA fd00:ec2::254)
+  if (
+    h[0] === 0xfd00 &&
+    h[1] === 0x0ec2 &&
+    h[2] === 0 &&
+    h[3] === 0 &&
+    h[4] === 0 &&
+    h[5] === 0 &&
+    h[6] === 0 &&
+    h[7] === 0x0254
+  ) {
+    return true;
+  }
+  // Link-local fe80::/10 (always blocked; includes metadata/link-local)
+  if ((h[0] & 0xffc0) === 0xfe80) return true;
+  // Deprecated site-local fec0::/10
+  if ((h[0] & 0xffc0) === 0xfec0) return true;
+  // Multicast ff00::/8
+  if ((h[0] & 0xff00) === 0xff00) return true;
   // Unique local fc00::/7 (private)
-  if (/^f[cd]/.test(ip)) return !allowLocal;
+  if ((h[0] & 0xfe00) === 0xfc00) return !allowLocal;
   // Documentation 2001:db8::/32
-  if (ip.startsWith('2001:db8:')) return true;
-  // 6to4, Teredo, NAT64 — block to avoid bypassing IPv4 checks
-  if (ip.startsWith('2002:') || ip.startsWith('2001:0:') || ip.startsWith('64:ff9b:')) return true;
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+  // 6to4 (2002::/16), Teredo (2001::/32), NAT64 well-known & local-use (64:ff9b::/96, 64:ff9b:1::/48)
+  if (h[0] === 0x2002) return true;
+  if (h[0] === 0x2001 && h[1] === 0x0000) return true;
+  if (h[0] === 0x0064 && h[1] === 0xff9b) return true;
+  // Discard-only 100::/64
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
   return false;
 }
 
@@ -310,6 +370,21 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
     }
   };
 
+const SENSITIVE_REDIRECT_HEADERS = [
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'cookie',
+];
+
+function stripSensitiveHeadersForCrossOriginRedirect(headers: Headers): Headers {
+  const next = new Headers(headers);
+  for (const name of SENSITIVE_REDIRECT_HEADERS) {
+    next.delete(name);
+  }
+  return next;
+}
+
   try {
     let currentTarget = await resolveValidatedTarget(rawUrl, {
       allowLocal,
@@ -317,6 +392,7 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
     });
     let method = opts.method || 'GET';
     let body = opts.body;
+    let currentHeaders = opts.headers ? new Headers(opts.headers) : undefined;
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
       // A fresh agent per hop pins the connection to the addresses validated for
@@ -325,7 +401,7 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
       activeAgent = createPinnedAgent(currentTarget);
       const response = await fetchImpl(currentTarget.url.toString(), {
         method,
-        headers: opts.headers,
+        headers: currentHeaders,
         body: method === 'GET' || method === 'HEAD' ? undefined : body,
         redirect: 'manual',
         signal: controller.signal,
@@ -344,10 +420,15 @@ export async function safeFetchResponse(rawUrl: string, opts: SafeFetchOptions =
         }
         if (!location) throw new UnsafeUrlError('Redirect response is missing a Location header.');
         if (hop === maxRedirects) throw new UnsafeUrlError('Too many redirects.');
+        const previousOrigin = currentTarget.url.origin;
         currentTarget = await resolveValidatedTarget(new URL(location, currentTarget.url).toString(), {
           allowLocal,
           lookup: opts.lookup,
         });
+        // Strip credentials/API keys whenever a redirect crosses origins (F-09).
+        if (currentHeaders && currentTarget.url.origin !== previousOrigin) {
+          currentHeaders = stripSensitiveHeadersForCrossOriginRedirect(currentHeaders);
+        }
         if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
           method = 'GET';
           body = undefined;

@@ -5,12 +5,13 @@ import { assertSameOrigin, apiError } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 
-function readCookieToken(req: Request): string | null {
+async function readCookieToken(req: Request): Promise<string | null> {
   const nextReq = req as unknown as NextRequest;
   const fromRequest = nextReq.cookies?.get?.(SESSION_COOKIE)?.value;
   if (fromRequest) return fromRequest;
   try {
-    return cookies().get(SESSION_COOKIE)?.value || null;
+    const store = await cookies();
+    return store.get(SESSION_COOKIE)?.value || null;
   } catch {
     return null;
   }
@@ -19,7 +20,7 @@ function readCookieToken(req: Request): string | null {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    const token = readCookieToken(req);
+    const token = await readCookieToken(req);
     if (token) {
       try {
         await deleteSessionByToken(token);

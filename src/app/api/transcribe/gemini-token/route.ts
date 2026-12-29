@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, HttpError, ValidationError } from '@/lib/api';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceUserAndIpRateLimitAsync } from '@/lib/rateLimit';
 import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
 import {
   buildEphemeralTokenBody,
@@ -92,8 +92,11 @@ async function mintEphemeralToken(
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    await requireServiceUser('transcription');
-    await enforceRateLimitAsync(req, 'transcribe:gemini-token', { max: 30, windowMs: 5 * 60_000 });
+    const user = await requireServiceUser('transcription');
+    await enforceUserAndIpRateLimitAsync(req, user.id, 'transcribe:gemini-token', {
+      max: 30,
+      windowMs: 5 * 60_000,
+    });
 
     const cfg = await getTranscriptionConfig();
     const keys = getGeminiApiKeys(cfg);

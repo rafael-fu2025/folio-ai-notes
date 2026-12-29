@@ -24,13 +24,13 @@ interface SnapshotRow {
 
 export async function POST(
   req: Request,
-  context: { params: { id: string; snapshotId: string } }
+  context: { params: Promise<{ id: string; snapshotId: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
-    const snapshotId = parseUuidParam(context.params.snapshotId, 'snapshotId');
+    const noteId = parseUuidParam((await context.params).id, 'id');
+    const snapshotId = parseUuidParam((await context.params).snapshotId, 'snapshotId');
 
     await ensureDatabaseReady();
 

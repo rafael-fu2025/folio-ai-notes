@@ -4,8 +4,12 @@ import { apiError, AuthError } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
-const MAX_CONNECTION_MS = 60 * 60 * 1000; // 1 hour lifetime cap
+// On Vercel serverless, close SSE cleanly before function timeout so clients
+// reconnect via EventSource `retry: 3000` without hitting 504 errors.
+const MAX_CONNECTION_MS =
+  process.env.VERCEL === '1' ? 25 * 1000 : 60 * 60 * 1000;
 
 export async function GET(req: Request) {
   try {

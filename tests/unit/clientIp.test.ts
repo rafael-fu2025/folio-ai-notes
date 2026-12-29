@@ -7,24 +7,25 @@ import {
 } from '@/lib/clientIp';
 
 describe('parseTrustedProxyHops', () => {
-  it('defaults to 1 when unset or blank', () => {
-    expect(parseTrustedProxyHops(undefined)).toBe(1);
-    expect(parseTrustedProxyHops('')).toBe(1);
-    expect(parseTrustedProxyHops('   ')).toBe(1);
+  it('defaults to 0 when unset or blank (and 1 on Vercel)', () => {
+    expect(parseTrustedProxyHops(undefined, {})).toBe(0);
+    expect(parseTrustedProxyHops('', {})).toBe(0);
+    expect(parseTrustedProxyHops('   ', {})).toBe(0);
+    expect(parseTrustedProxyHops(undefined, { VERCEL: '1' })).toBe(1);
   });
 
   it('parses booleans and numbers', () => {
-    expect(parseTrustedProxyHops('false')).toBe(0);
-    expect(parseTrustedProxyHops('off')).toBe(0);
-    expect(parseTrustedProxyHops('true')).toBe(1);
-    expect(parseTrustedProxyHops('2')).toBe(2);
-    expect(parseTrustedProxyHops('0')).toBe(0);
+    expect(parseTrustedProxyHops('false', {})).toBe(0);
+    expect(parseTrustedProxyHops('off', {})).toBe(0);
+    expect(parseTrustedProxyHops('true', {})).toBe(1);
+    expect(parseTrustedProxyHops('2', {})).toBe(2);
+    expect(parseTrustedProxyHops('0', {})).toBe(0);
   });
 
   it('clamps invalid or extreme values safely', () => {
-    expect(parseTrustedProxyHops('-3')).toBe(1);
-    expect(parseTrustedProxyHops('abc')).toBe(1);
-    expect(parseTrustedProxyHops('999')).toBe(16);
+    expect(parseTrustedProxyHops('-3', {})).toBe(0);
+    expect(parseTrustedProxyHops('abc', {})).toBe(0);
+    expect(parseTrustedProxyHops('999', {})).toBe(16);
   });
 });
 
@@ -80,14 +81,16 @@ describe('getClientIp', () => {
   const makeReq = (headers: Record<string, string>) =>
     new Request('http://localhost/api/test', { headers });
 
-  it('uses the right-most X-Forwarded-For value by default', () => {
+  it('ignores X-Forwarded-For by default and uses right-most entry when 1 proxy hop is trusted', () => {
     const req = makeReq({ 'x-forwarded-for': '1.2.3.4, 203.0.113.9' });
-    expect(getClientIp(req)).toBe('203.0.113.9');
+    expect(getClientIp(req, { env: {} })).toBe('unknown');
+    expect(getClientIp(req, { trustedProxyHops: 1, env: {} })).toBe('203.0.113.9');
   });
 
-  it('falls back to X-Real-IP when no forwarded-for is present', () => {
+  it('falls back to X-Real-IP only when proxy headers are trusted', () => {
     const req = makeReq({ 'x-real-ip': '198.51.100.7' });
-    expect(getClientIp(req)).toBe('198.51.100.7');
+    expect(getClientIp(req, { env: {} })).toBe('unknown');
+    expect(getClientIp(req, { trustedProxyHops: 1, env: {} })).toBe('198.51.100.7');
   });
 
   it('returns unknown when proxy headers are disabled', () => {

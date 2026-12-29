@@ -42,9 +42,16 @@ describe('bootstrap token helpers', () => {
 });
 
 describe('canBootstrapOwnerWithoutToken', () => {
-  it('allows bootstrap outside production or in local mode only', () => {
+  it('allows bootstrap outside production or when explicitly opted into production local mode', () => {
     expect(canBootstrapOwnerWithoutToken({ NODE_ENV: 'development' })).toBe(true);
-    expect(canBootstrapOwnerWithoutToken({ NODE_ENV: 'production', FOLIO_LOCAL_MODE: 'true' })).toBe(true);
+    expect(canBootstrapOwnerWithoutToken({ NODE_ENV: 'production', FOLIO_LOCAL_MODE: 'true' })).toBe(false);
+    expect(
+      canBootstrapOwnerWithoutToken({
+        NODE_ENV: 'production',
+        FOLIO_LOCAL_MODE: 'true',
+        FOLIO_ALLOW_LOCAL_MODE_IN_PROD: 'true',
+      })
+    ).toBe(true);
     expect(canBootstrapOwnerWithoutToken({ NODE_ENV: 'production' })).toBe(false);
   });
 });
@@ -96,11 +103,17 @@ describe('decideInitialOwnerRole', () => {
     expect(decision.ownerClaimDenied).toBe(true);
   });
 
-  it('always grants owner to FOLIO_ADMIN_EMAIL even in production', () => {
+  it('does not grant owner from unverified FOLIO_ADMIN_EMAIL in production without bootstrap token (F-17)', () => {
     expect(
       decideInitialOwnerRole(
         { hasPrivilegedUser: false, isFirstRealUser: true, adminEmailMatch: true },
         { NODE_ENV: 'production' }
+      )
+    ).toEqual({ grantOwner: false, ownerClaimDenied: true });
+    expect(
+      decideInitialOwnerRole(
+        { hasPrivilegedUser: false, isFirstRealUser: true, adminEmailMatch: true },
+        { NODE_ENV: 'development' }
       )
     ).toEqual({ grantOwner: true, ownerClaimDenied: false });
   });

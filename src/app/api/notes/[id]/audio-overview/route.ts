@@ -12,10 +12,10 @@ export const dynamic = 'force-dynamic';
  * GET /api/notes/[id]/audio-overview?audio=1
  *   → binary audio bytes for the saved Study Mode overview
  */
-export async function GET(req: Request, context: { params: { id: string } }) {
+export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireServiceUser('study');
-    const noteId = parseUuidParam(context.params.id);
+    const noteId = parseUuidParam((await context.params).id);
     await ensureDatabaseReady();
     const pool = getPool();
     const wantsAudio = new URL(req.url).searchParams.get('audio') === '1';

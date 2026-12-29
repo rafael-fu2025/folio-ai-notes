@@ -10,11 +10,15 @@ export const SESSION_COOKIE = 'folio_session';
 const SESSION_TTL_DAYS = 30;
 
 export function normalizeRole(role?: string | null, email?: string | null): UserRole {
-  const adminEmail = (process.env.FOLIO_ADMIN_EMAIL || '').trim().toLowerCase();
-  if (adminEmail && email && email.trim().toLowerCase() === adminEmail) {
-    return 'owner';
-  }
   if (role === 'owner' || role === 'admin') return role;
+  // Never auto-escalate an unverified email to owner in production (F-17).
+  // In non-production local development, FOLIO_ADMIN_EMAIL convenience still works.
+  if (process.env.NODE_ENV !== 'production') {
+    const adminEmail = (process.env.FOLIO_ADMIN_EMAIL || '').trim().toLowerCase();
+    if (adminEmail && email && email.trim().toLowerCase() === adminEmail) {
+      return 'owner';
+    }
+  }
   return 'member';
 }
 
@@ -22,9 +26,24 @@ export function isAdminRole(role: UserRole): boolean {
   return role === 'owner' || role === 'admin';
 }
 
+function scryptAsync(password: string, salt: string, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = (await scryptAsync(password, salt, 64)).toString('hex');
   return `${salt}:${hash}`;
 }
 
@@ -37,6 +56,15 @@ export function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(derived, expected);
 }
 
+export async function verifyPasswordAsync(password: string, stored: string): Promise<boolean> {
+  const [salt, hash] = stored.split(':');
+  if (!salt || !hash) return false;
+  const derived = await scryptAsync(password, salt, 64);
+  const expected = Buffer.from(hash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
 /**
  * Constant-time-ish guard for unknown accounts: performs the same scrypt work
  * so login timing does not reveal whether an email exists.
@@ -44,6 +72,11 @@ export function verifyPassword(password: string, stored: string): boolean {
 export function burnPasswordCheck(password: string): void {
   const salt = '00000000000000000000000000000000';
   crypto.scryptSync(password, salt, 64);
+}
+
+export async function burnPasswordCheckAsync(password: string): Promise<void> {
+  const salt = '00000000000000000000000000000000';
+  await scryptAsync(password, salt, 64);
 }
 
 export function sessionCookieOptions(maxAgeSeconds = SESSION_TTL_DAYS * 86400) {
@@ -127,35 +160,54 @@ function isLoopbackHost(hostHeader: string | null | undefined): boolean {
   );
 }
 
-export function isLocalModeEnabled(): boolean {
-  return process.env.FOLIO_LOCAL_MODE === 'true';
+export type AuthEnv = Record<string, string | undefined>;
+
+export function isLocalModeEnabled(env: AuthEnv = process.env): boolean {
+  if (env.FOLIO_LOCAL_MODE !== 'true') return false;
+  // Never allow anonymous local-owner mode on hosted/cloud environments like Vercel.
+  if (env.VERCEL === '1' || Boolean(env.VERCEL_ENV)) return false;
+  // In production builds, require an explicit secondary opt-in and loopback-only binding
+  // (`npm run start:local` -> `next start -H 127.0.0.1`) so accidental production exposure
+  // cannot be bypassed via spoofed Host/X-Forwarded-For headers (F-01).
+  if (env.NODE_ENV === 'production' && env.FOLIO_ALLOW_LOCAL_MODE_IN_PROD !== 'true') {
+    return false;
+  }
+  return true;
 }
 
 export interface HeaderReader {
   get(name: string): string | null;
 }
 
+export interface LocalModeCheckOptions {
+  /** Authoritative peer socket IP when available (rejects non-loopback regardless of headers). */
+  peerAddress?: string | null;
+  env?: AuthEnv;
+}
+
 /**
- * Local mode is allowed only when explicitly enabled AND the request came
- * directly over loopback. Next.js may add forwarding headers for loopback
- * requests; those are accepted only when every forwarded value is loopback.
+ * Local mode is allowed only when explicitly enabled (never on Vercel, and
+ * disabled by default in production), the peer socket (when known) is loopback,
+ * and no proxy forwarding headers indicate a remote client.
  */
-export function isLocalModeRequest(headerReader?: HeaderReader): boolean {
-  if (!isLocalModeEnabled()) return false;
-  let h: HeaderReader | undefined = headerReader;
-  if (!h) {
-    try {
-      h = headers() as unknown as HeaderReader;
-    } catch {
-      return false;
-    }
+export function isLocalModeRequest(
+  headerReader: HeaderReader,
+  opts: LocalModeCheckOptions = {}
+): boolean {
+  if (!isLocalModeEnabled(opts.env)) return false;
+  if (opts.peerAddress !== undefined && opts.peerAddress !== null) {
+    if (!isLoopbackAddress(opts.peerAddress)) return false;
   }
+  const h = headerReader;
   if (h.get('forwarded')) return false;
+  if (h.get('x-vercel-forwarded-for') || h.get('cf-connecting-ip') || h.get('true-client-ip')) {
+    return false;
+  }
 
   const xff = h.get('x-forwarded-for');
   if (xff) {
     const parts = xff.split(',').map((p) => p.trim()).filter(Boolean);
-    if (parts.length === 0 || !parts.every(isLoopbackAddress)) return false;
+    if (parts.length !== 1 || !isLoopbackAddress(parts[0])) return false;
   }
   const xfh = h.get('x-forwarded-host');
   if (xfh) {
@@ -166,6 +218,16 @@ export function isLocalModeRequest(headerReader?: HeaderReader): boolean {
   if (xri && !isLoopbackAddress(xri)) return false;
 
   return isLoopbackHost(h.get('host'));
+}
+
+export async function isCurrentRequestLocalMode(): Promise<boolean> {
+  if (!isLocalModeEnabled()) return false;
+  try {
+    const h = await headers();
+    return isLocalModeRequest(h);
+  } catch {
+    return false;
+  }
 }
 
 export function getLocalOwnerUser(): AuthUser {
@@ -181,9 +243,10 @@ export function getLocalOwnerUser(): AuthUser {
   };
 }
 
-function readSessionToken(): string | null {
+async function readSessionToken(): Promise<string | null> {
   try {
-    return cookies().get(SESSION_COOKIE)?.value || null;
+    const store = await cookies();
+    return store.get(SESSION_COOKIE)?.value || null;
   } catch {
     // Outside a request context (e.g. build-time/static analysis)
     return null;
@@ -195,7 +258,7 @@ function readSessionToken(): string | null {
  * expired sessions. Database errors propagate so callers fail closed.
  */
 export async function getSessionUser(): Promise<AuthUser | null> {
-  const token = readSessionToken();
+  const token = await readSessionToken();
   if (!token) return null;
   await ensureDatabaseReady();
   const pool = getPool();
@@ -237,7 +300,7 @@ export async function getSessionUser(): Promise<AuthUser | null> {
 export async function getCurrentUser(): Promise<AuthUser | null> {
   const sessionUser = await getSessionUser();
   if (sessionUser) return sessionUser;
-  if (isLocalModeRequest()) return getLocalOwnerUser();
+  if (await isCurrentRequestLocalMode()) return getLocalOwnerUser();
   return null;
 }
 

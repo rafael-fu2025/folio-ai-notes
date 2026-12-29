@@ -25,9 +25,15 @@ export interface AiConfigMergeInput extends Partial<AiConfig> {
  */
 export function maskAiConfig(
   config: AiConfig,
-  opts: { includeEndpointUrl?: boolean; includeLogoLibrary?: boolean } = {}
+  opts: {
+    includeEndpointUrl?: boolean;
+    includeLogoLibrary?: boolean;
+    /** Include admin-only details (apiKeyHint, systemPrompt, backupKeyCount). Defaults to true when includeEndpointUrl is true. */
+    includeAdminDetails?: boolean;
+  } = {}
 ): AiConfig {
   const apiKeys = config.apiKeys || [];
+  const includeAdmin = opts.includeAdminDetails ?? Boolean(opts.includeEndpointUrl);
   const masked: AiConfig = {
     provider: config.provider,
     endpointUrl: opts.includeEndpointUrl ? config.endpointUrl : '',
@@ -39,12 +45,12 @@ export function maskAiConfig(
     apiKeys: [],
     temperature: config.temperature,
     tone: config.tone,
-    systemPrompt: config.systemPrompt,
-    activeProfileId: config.activeProfileId ?? null,
+    systemPrompt: includeAdmin ? config.systemPrompt : '',
+    activeProfileId: includeAdmin ? config.activeProfileId ?? null : null,
     endpointConfigured: Boolean(config.endpointUrl),
     hasApiKey: Boolean(config.apiKey),
-    apiKeyHint: maskKeyHint(config.apiKey),
-    backupKeyCount: apiKeys.length,
+    apiKeyHint: includeAdmin ? maskKeyHint(config.apiKey) : null,
+    backupKeyCount: includeAdmin ? apiKeys.length : 0,
   };
   if (opts.includeLogoLibrary) {
     masked.logoLibrary = sanitizeLogoLibrary(config.logoLibrary);

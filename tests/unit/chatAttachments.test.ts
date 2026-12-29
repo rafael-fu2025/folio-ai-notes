@@ -175,15 +175,50 @@ describe('extractAttachmentContent', () => {
   });
 
   it('extracts xlsx spreadsheets to CSV per sheet', async () => {
-    const XLSX = await import('xlsx');
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Name', 'Score'], ['Ada', '99']]), 'Scores');
-    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const { createZipBuffer } = await import('@/lib/zip');
+    const buf = createZipBuffer([
+      {
+        name: 'xl/workbook.xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Scores" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/sharedStrings.xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Name</t></si><si><t>Score</t></si><si><t>Ada</t></si></sst>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        content:
+          '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>99</v></c></row></sheetData></worksheet>',
+      },
+    ]);
     const res = await extractAttachmentContent('scores.xlsx', buf);
     expect(res.kind).toBe('spreadsheet');
     expect(res.text).toContain('## Sheet: Scores');
     expect(res.text).toContain('Name,Score');
     expect(res.text).toContain('Ada,99');
+  });
+
+  it('rejects zip bombs before decompressing into memory (F-06)', async () => {
+    const { zipSync } = await import('fflate');
+    // 10 MB of zeros compresses down to ~10 KB (ratio ~1000x > 100x cap).
+    const bomb = Buffer.from(
+      zipSync({ 'bomb.txt': new Uint8Array(10 * 1024 * 1024) }, { level: 9 })
+    );
+    expect(bomb.length).toBeLessThan(64 * 1024);
+    const { safeUnzip, ArchiveLimitError } = await import('@/lib/chatAttachmentExtract');
+    expect(() => safeUnzip(bomb)).toThrow(ArchiveLimitError);
+
+    // extractAttachmentContent gracefully falls back to binary metadata summary without OOM.
+    const res = await extractAttachmentContent('bomb.zip', bomb);
+    expect(res.note).toMatch(/compression ratio|failed/i);
+    expect(res.text).toContain('Binary file: bomb.zip');
   });
 
   it('extracts RTF and legacy text-like buffers', async () => {

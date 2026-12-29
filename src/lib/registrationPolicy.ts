@@ -18,7 +18,10 @@ import crypto from 'node:crypto';
 
 export interface RegistrationEnv {
   NODE_ENV?: string;
+  VERCEL?: string;
+  VERCEL_ENV?: string;
   FOLIO_LOCAL_MODE?: string;
+  FOLIO_ALLOW_LOCAL_MODE_IN_PROD?: string;
   FOLIO_ALLOW_REGISTRATION?: string;
   FOLIO_BOOTSTRAP_TOKEN?: string;
 }
@@ -78,8 +81,12 @@ export function bootstrapTokenMatches(provided: unknown, expected: string): bool
  * the bootstrap token. Only non-production/local deployments qualify.
  */
 export function canBootstrapOwnerWithoutToken(env: RegistrationEnv = process.env): boolean {
-  if (String(env.FOLIO_LOCAL_MODE ?? '').trim().toLowerCase() === 'true') return true;
-  return !isProduction(env);
+  if (env.VERCEL === '1' || Boolean(env.VERCEL_ENV)) return false;
+  if (!isProduction(env)) return true;
+  return (
+    String(env.FOLIO_LOCAL_MODE ?? '').trim().toLowerCase() === 'true' &&
+    String(env.FOLIO_ALLOW_LOCAL_MODE_IN_PROD ?? '').trim().toLowerCase() === 'true'
+  );
 }
 
 export interface OwnerClaimDecision {
@@ -105,15 +112,31 @@ export function decideInitialOwnerRole(
   },
   env: RegistrationEnv = process.env
 ): OwnerClaimDecision {
-  if (input.adminEmailMatch) return { grantOwner: true, ownerClaimDenied: false };
   if (input.hasPrivilegedUser) return { grantOwner: false, ownerClaimDenied: false };
 
+  // In production, NEVER grant owner solely from an unverified FOLIO_ADMIN_EMAIL match (F-17).
+  // A valid FOLIO_BOOTSTRAP_TOKEN is always required to bootstrap an owner in production.
   const configuredToken = getBootstrapToken(env);
+  if (isProduction(env)) {
+    if (configuredToken) {
+      if (bootstrapTokenMatches(input.providedToken, configuredToken)) {
+        return { grantOwner: true, ownerClaimDenied: false };
+      }
+      return { grantOwner: false, ownerClaimDenied: true };
+    }
+    if (canBootstrapOwnerWithoutToken(env)) {
+      return { grantOwner: input.isFirstRealUser || input.adminEmailMatch, ownerClaimDenied: false };
+    }
+    return { grantOwner: false, ownerClaimDenied: true };
+  }
+
+  // Non-production (local development / tests):
+  if (input.adminEmailMatch) return { grantOwner: true, ownerClaimDenied: false };
+
   if (configuredToken) {
     if (bootstrapTokenMatches(input.providedToken, configuredToken)) {
       return { grantOwner: true, ownerClaimDenied: false };
     }
-    // A token is configured: only a token holder may claim the owner role.
     return { grantOwner: false, ownerClaimDenied: true };
   }
 
@@ -121,6 +144,5 @@ export function decideInitialOwnerRole(
     return { grantOwner: input.isFirstRealUser, ownerClaimDenied: false };
   }
 
-  // Production with registration enabled but no bootstrap token: never auto-owner.
   return { grantOwner: false, ownerClaimDenied: true };
 }

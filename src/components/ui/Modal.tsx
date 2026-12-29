@@ -13,7 +13,7 @@ export interface ModalProps {
   /** Extra classes for the dialog panel (defaults to max-w-lg). */
   className?: string;
   /** Element to focus when the dialog opens. Falls back to the first focusable element. */
-  initialFocusRef?: RefObject<HTMLElement>;
+  initialFocusRef?: RefObject<HTMLElement | null>;
   /** When true, Escape/backdrop/close button are disabled while an action is running. */
   busy?: boolean;
   /** Allow closing by clicking the backdrop (default true, ignored while busy). */

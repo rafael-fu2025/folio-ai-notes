@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { withTransaction } from '@/lib/db';
 import {
   createSession,
-  hashPassword,
+  hashPasswordAsync,
   isAdminRole,
   normalizeRole,
   pruneExpiredSessions,
@@ -34,7 +34,7 @@ export async function POST(req: Request) {
 
     const { email, password, name: inputName, bootstrapToken } = await readJson(req, registerSchema);
     const name = inputName?.trim() || email.split('@')[0] || 'User';
-    const passwordHash = hashPassword(password);
+    const passwordHash = await hashPasswordAsync(password);
 
     if (hasWeakBootstrapToken()) {
       console.warn(

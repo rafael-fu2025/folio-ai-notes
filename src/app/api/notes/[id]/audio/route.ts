@@ -6,11 +6,12 @@ import {
   apiError,
   assertSameOrigin,
   parseUuidParam,
-  requireContentLength,
+  readFormDataWithLimit,
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { assertNoteOwned } from '@/lib/ownership';
+import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { publishWorkspaceEvent } from '@/lib/realtime';
 import { requireServiceUser } from '@/lib/serviceGuards';
 
@@ -67,11 +68,11 @@ function parseRangeHeader(
 
 export async function GET(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const noteId = parseUuidParam((await context.params).id, 'id');
 
     await ensureDatabaseReady();
     const res = await getPool().query<{
@@ -143,24 +144,18 @@ export async function GET(
 
 export async function POST(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireServiceUser('transcription');
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
-
-    requireContentLength(req, MAX_AUDIO_BYTES);
+    await enforceRateLimitKeyAsync(`notes:audio:user:${user.id}`, { max: 20, windowMs: 60_000 });
+    const noteId = parseUuidParam((await context.params).id, 'id');
 
     await ensureDatabaseReady();
     await assertNoteOwned(getPool(), user.id, noteId);
 
-    let formData: FormData;
-    try {
-      formData = await req.formData();
-    } catch {
-      throw new ValidationError('Invalid multipart form data.');
-    }
+    const formData = await readFormDataWithLimit(req, MAX_AUDIO_BYTES);
 
     const audio = formData.get('audio');
     const durationRaw = formData.get('durationMs');

@@ -3,38 +3,43 @@ import net from 'node:net';
 /**
  * Client IP extraction with trusted-proxy awareness.
  *
- * Next.js (Node runtime) sets `X-Forwarded-For` to the peer socket address when
- * the header is absent, and leaves it untouched when a client supplies one.
- * When a reverse proxy is in front, the proxy appends (or overwrites) the
- * header. The right-most entries are therefore the only ones a client cannot
- * forge: we scan right-to-left and take the entry `trustedProxyHops` positions
- * from the right (Express `trust proxy` semantics).
- *
- * Deployment guidance:
- * - Direct connection / single reverse proxy: `FOLIO_TRUST_PROXY_HOPS=1` (default).
- * - CDN + load balancer: `FOLIO_TRUST_PROXY_HOPS=2`.
- * - Configure your edge proxy to overwrite `X-Forwarded-For` (or append the
- *   observed client address) and block direct access to the app port.
- * - Set `FOLIO_TRUST_PROXY_HOPS=0` to ignore forwarding headers completely
- *   (every caller then shares one "unknown" bucket).
+ * Security (F-05): Forwarding headers (`X-Forwarded-For`, `X-Real-IP`) are
+ * client-spoofable unless a trusted reverse proxy strips/overwrites them.
+ * - Defaults to `0` (ignore forwarding headers) on direct/self-hosted servers
+ *   unless `FOLIO_TRUST_PROXY_HOPS` is explicitly configured.
+ * - On Vercel (`VERCEL=1`), the platform edge strips/overwrites client IP
+ *   headers (`x-vercel-forwarded-for`, `x-forwarded-for`), so 1 trusted hop
+ *   is enabled automatically when `FOLIO_TRUST_PROXY_HOPS` is unset.
  */
 
 const MAX_TRUSTED_PROXY_HOPS = 16;
 
+export type ClientIpEnv = Record<string, string | undefined>;
+
 export interface ClientIpOptions {
-  /** Number of trusted proxies in front of the app. Defaults to FOLIO_TRUST_PROXY_HOPS (1). */
+  /** Number of trusted proxies in front of the app. */
   trustedProxyHops?: number;
+  env?: ClientIpEnv;
 }
 
-/** Parse FOLIO_TRUST_PROXY_HOPS with safe bounds. Defaults to 1. */
-export function parseTrustedProxyHops(raw: string | undefined | null): number {
-  if (raw === undefined || raw === null) return 1;
+function defaultTrustedProxyHops(env: ClientIpEnv = process.env): number {
+  if (env.VERCEL === '1' || Boolean(env.VERCEL_ENV)) return 1;
+  return 0;
+}
+
+/** Parse FOLIO_TRUST_PROXY_HOPS with safe bounds. Defaults to 0 (or 1 on Vercel). */
+export function parseTrustedProxyHops(
+  raw: string | undefined | null,
+  env: ClientIpEnv = process.env
+): number {
+  const fallback = defaultTrustedProxyHops(env);
+  if (raw === undefined || raw === null) return fallback;
   const trimmed = String(raw).trim().toLowerCase();
-  if (!trimmed) return 1;
+  if (!trimmed) return fallback;
   if (trimmed === 'false' || trimmed === 'off' || trimmed === 'no') return 0;
   if (trimmed === 'true' || trimmed === 'on' || trimmed === 'yes') return 1;
   const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(parsed) || parsed < 0) return 1;
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
   return Math.min(parsed, MAX_TRUSTED_PROXY_HOPS);
 }
 
@@ -75,7 +80,9 @@ export function extractClientIpFromForwardedFor(
   headerValue: string | null | undefined,
   opts: ClientIpOptions = {}
 ): string | null {
-  const hops = opts.trustedProxyHops ?? parseTrustedProxyHops(process.env.FOLIO_TRUST_PROXY_HOPS);
+  const env = opts.env ?? process.env;
+  const hops =
+    opts.trustedProxyHops ?? parseTrustedProxyHops(env.FOLIO_TRUST_PROXY_HOPS, env);
   if (hops <= 0 || !headerValue) return null;
   const entries = headerValue
     .split(',')
@@ -88,13 +95,29 @@ export function extractClientIpFromForwardedFor(
 
 /**
  * Resolve the client IP for a Request using trusted-proxy settings.
- * Falls back to X-Real-IP (only when proxy headers are trusted), then "unknown".
+ * - Ignores client-supplied forwarding headers when `trustedProxyHops` is 0.
+ * - On Vercel, prefers `x-vercel-forwarded-for` (platform-injected).
+ * - Falls back to right-most `x-forwarded-for` / `x-real-ip` only when proxy
+ *   headers are trusted; otherwise returns `"direct"` so rotating headers
+ *   cannot bypass IP rate limits.
  */
 export function getClientIp(req: Request, opts: ClientIpOptions = {}): string {
-  const hops = opts.trustedProxyHops ?? parseTrustedProxyHops(process.env.FOLIO_TRUST_PROXY_HOPS);
+  const env = opts.env ?? process.env;
+  const hops =
+    opts.trustedProxyHops ?? parseTrustedProxyHops(env.FOLIO_TRUST_PROXY_HOPS, env);
   if (hops <= 0) return 'unknown';
+
+  if (env.VERCEL === '1' || Boolean(env.VERCEL_ENV)) {
+    const vercelForwarded = extractClientIpFromForwardedFor(
+      req.headers.get('x-vercel-forwarded-for'),
+      { trustedProxyHops: 1, env }
+    );
+    if (vercelForwarded) return vercelForwarded;
+  }
+
   const forwarded = extractClientIpFromForwardedFor(req.headers.get('x-forwarded-for'), {
     trustedProxyHops: hops,
+    env,
   });
   if (forwarded) return forwarded;
   const realIp = normalizeIpToken(req.headers.get('x-real-ip'));

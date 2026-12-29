@@ -41,12 +41,12 @@ async function readOptionalShareBody(req: Request): Promise<ShareBody> {
 
 export async function POST(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireServiceUser('sharing');
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const noteId = parseUuidParam((await context.params).id, 'id');
 
     const body = await readOptionalShareBody(req);
     await ensureDatabaseReady();
@@ -78,12 +78,12 @@ export async function POST(
 
 export async function DELETE(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const noteId = parseUuidParam((await context.params).id, 'id');
 
     await ensureDatabaseReady();
     const pool = getPool();

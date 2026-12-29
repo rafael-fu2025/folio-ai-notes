@@ -18,13 +18,12 @@ const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
  */
 export async function GET(
   req: Request,
-  context: { params: { token: string; id: string } }
+  context: { params: Promise<{ token: string; id: string }> }
 ) {
   try {
     await enforceRateLimitAsync(req, 'share-attachment', { max: 240, windowMs: 60_000 });
 
-    const token = context.params.token;
-    const attachmentId = context.params.id;
+    const { token, id: attachmentId } = await context.params;
     if (!SHARE_TOKEN_RE.test(token) || !isUuid(attachmentId)) {
       throw new NotFoundError('Attachment not found.');
     }
@@ -44,6 +43,7 @@ export async function GET(
          AND n.is_archived = false
          AND n.is_private = false
          AND (n.share_expires_at IS NULL OR n.share_expires_at > now())
+         AND u.disabled_at IS NULL
          AND NOT COALESCE(('sharing' = ANY(u.disabled_services)), false)
        LIMIT 1`,
       [attachmentId.trim().toLowerCase(), token]

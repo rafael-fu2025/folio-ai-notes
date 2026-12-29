@@ -20,28 +20,32 @@ const REAL_CONFIG: AiConfig = {
 };
 
 describe('maskAiConfig', () => {
-  it('never exposes keys or endpoint URL to workspace clients', () => {
+  it('never exposes keys, endpoint URL, or admin-only details to workspace clients', () => {
     const masked = maskAiConfig(REAL_CONFIG, { includeEndpointUrl: false });
     expect(masked.apiKey).toBe('');
     expect(masked.apiKeys).toEqual([]);
     expect(masked.endpointUrl).toBe('');
     expect(masked.endpointConfigured).toBe(true);
     expect(masked.hasApiKey).toBe(true);
-    expect(masked.apiKeyHint).toBe('…1234');
-    expect(masked.backupKeyCount).toBe(2);
+    expect(masked.apiKeyHint).toBeNull();
+    expect(masked.systemPrompt).toBe('');
+    expect(masked.backupKeyCount).toBe(0);
     expect(masked.modelDisplayName).toBe('GPT-4o mini (fast)');
-    expect(masked.activeProfileId).toBe(REAL_CONFIG.activeProfileId);
+    expect(masked.activeProfileId).toBeNull();
     expect(JSON.stringify(masked)).not.toContain('sk-supersecret');
     expect(JSON.stringify(masked)).not.toContain('api.example.com');
   });
 
-  it('includes endpoint URL for admins when requested', () => {
+  it('includes endpoint URL and admin details for admins when requested', () => {
     const masked = maskAiConfig(REAL_CONFIG, { includeEndpointUrl: true });
     expect(masked.endpointUrl).toBe(REAL_CONFIG.endpointUrl);
     expect(masked.apiKey).toBe('');
     expect(masked.apiKeys).toEqual([]);
     expect(masked.endpointConfigured).toBe(true);
     expect(masked.hasApiKey).toBe(true);
+    expect(masked.apiKeyHint).toBe('…1234');
+    expect(masked.backupKeyCount).toBe(2);
+    expect(masked.activeProfileId).toBe(REAL_CONFIG.activeProfileId);
   });
 
   it('reports empty config properly', () => {

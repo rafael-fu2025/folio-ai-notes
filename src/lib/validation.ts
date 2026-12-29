@@ -21,13 +21,15 @@ export const toneSchema = z.enum(TONES);
 export const PROVIDERS = ['local', 'custom'] as const;
 export const providerSchema = z.enum(PROVIDERS);
 
-export const uuidSchema = z.string().uuid();
+export const uuidSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'Invalid UUID');
 
 // ---------- Auth ----------
 
 export const registerSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  password: z.string().min(10, 'Password must be at least 10 characters.').max(128),
   name: z.string().trim().min(1).max(100).optional(),
   /** Optional owner-bootstrap token for production deployments (FOLIO_BOOTSTRAP_TOKEN). */
   bootstrapToken: z.string().trim().max(256).optional(),
@@ -44,7 +46,7 @@ export const forgotPasswordSchema = z.object({
 
 export const resetPasswordSchema = z.object({
   token: z.string().trim().min(20, 'This reset link is invalid or has expired.').max(200),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  password: z.string().min(10, 'Password must be at least 10 characters.').max(128),
 });
 
 // ---------- Email ----------

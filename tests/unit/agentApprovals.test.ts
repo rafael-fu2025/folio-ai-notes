@@ -7,10 +7,10 @@ import {
 } from '@/lib/ai/agentApprovals';
 
 describe('getApprovalMode', () => {
-  it('defaults to destructive', () => {
-    expect(getApprovalMode({} as unknown as NodeJS.ProcessEnv)).toBe('destructive');
+  it('defaults to all write tools gated (F-10)', () => {
+    expect(getApprovalMode({} as unknown as NodeJS.ProcessEnv)).toBe('all');
     expect(getApprovalMode({ FOLIO_AGENT_WRITE_APPROVAL: 'weird' } as unknown as NodeJS.ProcessEnv)).toBe(
-      'destructive'
+      'all'
     );
   });
 
@@ -24,21 +24,31 @@ describe('getApprovalMode', () => {
 });
 
 describe('toolRequiresApproval', () => {
-  it('gates destructive/overwriting tools by default', () => {
-    for (const name of ['delete_note', 'replace_note_content', 'update_note', 'delete_calendar_event', 'update_calendar_event']) {
+  it('gates all write tools by default and keeps read tools ungated', () => {
+    for (const name of [
+      'delete_note',
+      'replace_note_content',
+      'update_note',
+      'delete_calendar_event',
+      'update_calendar_event',
+      'create_note',
+      'append_to_note',
+      'add_flashcards',
+      'create_calendar_event',
+    ]) {
       expect(toolRequiresApproval(name, {} as unknown as NodeJS.ProcessEnv), name).toBe(true);
     }
-    for (const name of ['search_notes', 'get_note', 'create_note', 'append_to_note', 'add_flashcards']) {
+    for (const name of ['search_notes', 'get_note', 'list_notes']) {
       expect(toolRequiresApproval(name, {} as unknown as NodeJS.ProcessEnv), name).toBe(false);
     }
     expect(APPROVAL_REQUIRED_TOOLS.size).toBeGreaterThan(0);
   });
 
-  it('gates every write tool in "all" mode', () => {
-    const env = { FOLIO_AGENT_WRITE_APPROVAL: 'all' } as unknown as NodeJS.ProcessEnv;
-    expect(toolRequiresApproval('create_note', env)).toBe(true);
-    expect(toolRequiresApproval('append_to_note', env)).toBe(true);
-    expect(toolRequiresApproval('search_notes', env)).toBe(false);
+  it('gates only destructive/overwriting tools in "destructive" mode', () => {
+    const env = { FOLIO_AGENT_WRITE_APPROVAL: 'destructive' } as unknown as NodeJS.ProcessEnv;
+    expect(toolRequiresApproval('delete_note', env)).toBe(true);
+    expect(toolRequiresApproval('create_note', env)).toBe(false);
+    expect(toolRequiresApproval('append_to_note', env)).toBe(false);
   });
 
   it('gates nothing when mode is off', () => {

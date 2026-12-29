@@ -1,14 +1,14 @@
 import { NextResponse } from 'next/server';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import {
-  burnPasswordCheck,
+  burnPasswordCheckAsync,
   createSession,
   isAdminRole,
   normalizeRole,
   pruneExpiredSessions,
   SESSION_COOKIE,
   sessionCookieOptions,
-  verifyPassword,
+  verifyPasswordAsync,
 } from '@/lib/auth';
 import { assertSameOrigin, AuthError, apiError, readJson } from '@/lib/api';
 import { loginSchema } from '@/lib/validation';
@@ -46,10 +46,10 @@ export async function POST(req: Request) {
 
     const user = found.rows[0];
     if (!user) {
-      burnPasswordCheck(password);
+      await burnPasswordCheckAsync(password);
       throw new AuthError(401, 'Invalid email or password.');
     }
-    if (!verifyPassword(password, user.password_hash)) {
+    if (!(await verifyPasswordAsync(password, user.password_hash))) {
       throw new AuthError(401, 'Invalid email or password.');
     }
     if (user.disabled_at) {

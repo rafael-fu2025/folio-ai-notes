@@ -6,14 +6,14 @@ import {
   apiError,
   assertSameOrigin,
   parseUuidParam,
+  readFormDataWithLimit,
   readJson,
-  requireContentLength,
 } from '@/lib/api';
 import { requireUser } from '@/lib/auth';
 import { ensureDatabaseReady, formatMsToTimestamp, getPool, withTransaction } from '@/lib/db';
 import { assertNoteOwned } from '@/lib/ownership';
 import { publishWorkspaceEvent } from '@/lib/realtime';
-import { enforceRateLimitAsync } from '@/lib/rateLimit';
+import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { assertServiceAllowed } from '@/lib/serviceGuards';
 import { safeFetchBuffer, validateAiEndpoint } from '@/lib/safeFetch';
 import { transcriptBodySchema, transcriptCorrectionsApplySchema } from '@/lib/validation';
@@ -444,12 +444,12 @@ async function tryMultimodal(
 
 export async function POST(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const noteId = parseUuidParam((await context.params).id, 'id');
 
     await ensureDatabaseReady();
     // Ownership must be checked before reading heavy bodies or calling upstream.
@@ -502,14 +502,11 @@ export async function POST(
     // 2. Multipart form upload: transcript text file OR audio transcription
     if (contentType.includes('multipart/form-data')) {
       await enforceRateLimitAsync(req, 'transcript:upload', { max: 20, windowMs: 5 * 60_000 });
-      requireContentLength(req, MAX_MULTIPART_BYTES);
-
-      let form: FormData;
-      try {
-        form = await req.formData();
-      } catch {
-        throw new ValidationError('Invalid multipart form data.');
-      }
+      await enforceRateLimitKeyAsync(`transcript:upload:user:${user.id}`, {
+        max: 20,
+        windowMs: 5 * 60_000,
+      });
+      const form = await readFormDataWithLimit(req, MAX_MULTIPART_BYTES);
 
       const fileValue = form.get('file') ?? form.get('audio');
       if (!(fileValue instanceof Blob)) {
@@ -647,12 +644,12 @@ export async function POST(
  */
 export async function PATCH(
   req: Request,
-  context: { params: { id: string } }
+  context: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await requireUser();
     assertSameOrigin(req);
-    const noteId = parseUuidParam(context.params.id, 'id');
+    const noteId = parseUuidParam((await context.params).id, 'id');
     const clientId = req.headers.get('x-folio-client-id') || undefined;
 
     await ensureDatabaseReady();
