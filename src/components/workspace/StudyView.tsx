@@ -179,14 +179,6 @@ function formatNextDue(ts: number): string {
   return `in ${days} days`;
 }
 
-function speechSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    typeof window.SpeechSynthesisUtterance !== 'undefined'
-  );
-}
-
 function ProgressRing({
   value,
   size = 96,
@@ -307,12 +299,10 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   const [audioProgress, setAudioProgress] = useState(0);
   const [activeSegment, setActiveSegment] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [audioSource, setAudioSource] = useState<'gemini' | 'browser' | null>(null);
+  const [audioSource, setAudioSource] = useState<'gemini' | null>(null);
   const [audioVoiceName, setAudioVoiceName] = useState('');
   const [audioDuration, setAudioDuration] = useState(0);
   const [loadingSavedAudio, setLoadingSavedAudio] = useState(false);
-  const speechUtterRef = useRef<SpeechSynthesisUtterance | null>(null);
-  const speechOffsetRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -462,12 +452,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   };
 
   const stopSpeech = (reset = false) => {
-    speechUtterRef.current = null;
-    if (speechSupported()) window.speechSynthesis.cancel();
     setSpeaking(false);
     setPaused(false);
     if (reset) {
-      speechOffsetRef.current = 0;
       setAudioProgress(0);
       setActiveSegment(0);
     }
@@ -523,122 +510,50 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     }
   }, [audioSource, audioUrl]);
 
-  const startSpeech = (rate: number, offset = 0) => {
-    if (!speechSupported()) {
-      onToast('Spoken playback is not supported in this browser.');
-      return;
-    }
-    const script = audioScript;
-    if (!script.trim()) return;
-    const start = Math.max(0, Math.min(script.length, Math.floor(offset)));
-    const slice = script.slice(start);
-    if (!slice.trim()) {
-      setSpeaking(false);
-      setPaused(false);
-      setAudioProgress(1);
-      return;
-    }
-    speechUtterRef.current = null;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(slice);
-    utter.rate = rate;
-    utter.onboundary = (event) => {
-      if (speechUtterRef.current !== utter) return;
-      const absolute = start + (typeof event.charIndex === 'number' ? event.charIndex : 0);
-      speechOffsetRef.current = absolute;
-      setAudioProgress(Math.min(1, absolute / Math.max(1, script.length)));
-      setActiveSegment(segmentIndexAtOffset(audioSegments, absolute));
-    };
-    utter.onend = () => {
-      if (speechUtterRef.current !== utter) return;
-      speechUtterRef.current = null;
-      setSpeaking(false);
-      setPaused(false);
-      setAudioProgress(1);
-      setActiveSegment(Math.max(0, audioSegments.length - 1));
-    };
-    utter.onerror = () => {
-      if (speechUtterRef.current !== utter) return;
-      speechUtterRef.current = null;
-      setSpeaking(false);
-      setPaused(false);
-    };
-    speechUtterRef.current = utter;
-    speechOffsetRef.current = start;
-    setAudioProgress(start / Math.max(1, script.length));
-    setSpeaking(true);
-    setPaused(false);
-    window.speechSynthesis.speak(utter);
-  };
+  const audioLoading = loadingSavedAudio || (generatingAudio && audioStage === 'voice');
+  const audioReady = Boolean(audioUrl && audioSource === 'gemini' && !audioLoading);
 
   const toggleSpeech = () => {
-    if (audioUrl && audioRef.current) {
-      const el = audioRef.current;
-      if (speaking) {
-        el.pause();
-        setSpeaking(false);
-        setPaused(true);
-      } else {
-        if (el.ended || audioProgress >= 0.999) {
-          el.currentTime = 0;
-          setAudioProgress(0);
-          setActiveSegment(0);
-        }
-        setupAnalyser();
-        void el.play().catch(() => {
-          setSpeaking(false);
-          setPaused(false);
-        });
-      }
-      return;
-    }
-    if (!speechSupported()) {
-      onToast('Spoken playback is not supported in this browser.');
-      return;
-    }
+    if (!audioReady || !audioUrl || !audioRef.current) return;
+    const el = audioRef.current;
     if (speaking) {
-      if (paused) {
-        window.speechSynthesis.resume();
-        setPaused(false);
-      } else {
-        window.speechSynthesis.pause();
-        setPaused(true);
+      el.pause();
+      setSpeaking(false);
+      setPaused(true);
+    } else {
+      if (el.ended || audioProgress >= 0.999) {
+        el.currentTime = 0;
+        setAudioProgress(0);
+        setActiveSegment(0);
       }
-      return;
+      setupAnalyser();
+      void el.play().catch(() => {
+        setSpeaking(false);
+        setPaused(false);
+      });
     }
-    const start = audioProgress >= 0.999 ? 0 : speechOffsetRef.current;
-    startSpeech(speechRate, start);
   };
 
   const handleRateChange = (rate: number) => {
     setSpeechRate(rate);
     if (audioUrl && audioRef.current) {
       audioRef.current.playbackRate = rate;
-      return;
-    }
-    const offset = speaking ? speechOffsetRef.current : 0;
-    if (speaking && audioScript.trim()) {
-      startSpeech(rate, offset);
     }
   };
 
   const jumpToSegment = (index: number) => {
     const segment = audioSegments[index];
-    if (!segment) return;
+    if (!segment || !audioReady || !audioUrl || !audioRef.current) return;
     setActiveSegment(index);
     setAudioProgress(segment.start / Math.max(1, audioScript.length));
-    if (audioUrl && audioRef.current) {
-      const el = audioRef.current;
-      const duration =
-        Number.isFinite(el.duration) && el.duration > 0 ? el.duration : audioDuration;
-      if (duration > 0) {
-        el.currentTime = (segment.start / Math.max(1, audioScript.length)) * duration;
-      }
-      void el.play().catch(() => {});
-      return;
+    const el = audioRef.current;
+    const duration =
+      Number.isFinite(el.duration) && el.duration > 0 ? el.duration : audioDuration;
+    if (duration > 0) {
+      el.currentTime = (segment.start / Math.max(1, audioScript.length)) * duration;
     }
-    speechOffsetRef.current = segment.start;
-    startSpeech(speechRate, segment.start);
+    setupAnalyser();
+    void el.play().catch(() => {});
   };
 
   // ---------- Flashcard handlers ----------
@@ -1042,50 +957,80 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
         return;
       }
       const script = data.script;
-      setAudioStage('voice');
-
-      // Prefer Gemini TTS (uses the transcription Gemini keys); fall back to
-      // the browser's built-in voice when Gemini voice is unavailable.
-      let nextUrl: string | null = null;
-      let nextSource: 'gemini' | 'browser' = 'browser';
-      let voiceName = '';
-      try {
-        const ttsRes = await fetch('/api/ai/study/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: script, noteId: selectedNote.id }),
-        });
-        if (noteEpochRef.current !== epoch) return;
-        if (ttsRes.ok) {
-          const blob = await ttsRes.blob();
-          if (noteEpochRef.current !== epoch) return;
-          if (blob.size > 0) {
-            nextUrl = URL.createObjectURL(blob);
-            nextSource = 'gemini';
-            voiceName = ttsRes.headers.get('x-folio-voice') || '';
-          }
-        }
-      } catch {
-        // Gemini voice failed — keep the browser voice fallback.
-      }
-      if (noteEpochRef.current !== epoch) {
-        if (nextUrl) URL.revokeObjectURL(nextUrl);
-        return;
-      }
       stopSpeech(true);
       setAudioScript(script);
-      setAudioObjectUrl(nextUrl);
-      setAudioSource(nextSource);
-      setAudioVoiceName(voiceName);
-      setAudioDuration(0);
-      setAudioProgress(0);
-      setActiveSegment(0);
+      setAudioStage('voice');
+
+      // Synthesize Gemini TTS audio only (no browser speechSynthesis fallback).
+      await synthesizeGeminiVoice(selectedNote.id, script, epoch);
     } catch {
       if (noteEpochRef.current !== epoch) return;
       const msg = 'Network error while generating audio overview.';
       setAudioError(msg);
       setErrorMsg(msg);
       onToast(msg);
+    } finally {
+      if (noteEpochRef.current === epoch) {
+        setGeneratingAudio(false);
+        setAudioStage(null);
+      }
+    }
+  };
+
+  const synthesizeGeminiVoice = async (noteId: string, script: string, epoch: number) => {
+    let nextUrl: string | null = null;
+    let voiceName = '';
+    let ttsErr = '';
+    try {
+      const ttsRes = await fetch('/api/ai/study/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: script, noteId }),
+      });
+      if (noteEpochRef.current !== epoch) return;
+      if (ttsRes.ok) {
+        const blob = await ttsRes.blob();
+        if (noteEpochRef.current !== epoch) return;
+        if (blob.size > 0) {
+          nextUrl = URL.createObjectURL(blob);
+          voiceName = ttsRes.headers.get('x-folio-voice') || '';
+        } else {
+          ttsErr = 'Gemini returned empty audio. Try retrying.';
+        }
+      } else {
+        const errData = await readJsonSafe<{ error?: string }>(ttsRes);
+        ttsErr = errData.error || 'Gemini voice is unavailable right now.';
+      }
+    } catch {
+      ttsErr = 'Network error while generating Gemini voice.';
+    }
+    if (noteEpochRef.current !== epoch) {
+      if (nextUrl) URL.revokeObjectURL(nextUrl);
+      return;
+    }
+    if (nextUrl) {
+      setAudioObjectUrl(nextUrl);
+      setAudioSource('gemini');
+      setAudioVoiceName(voiceName);
+      setAudioDuration(0);
+      setAudioProgress(0);
+      setActiveSegment(0);
+      setAudioError(null);
+    } else {
+      setAudioObjectUrl(null);
+      setAudioSource(null);
+      setAudioError(ttsErr || 'Gemini voice could not be generated.');
+    }
+  };
+
+  const handleRetryGeminiVoice = async () => {
+    if (!selectedNote?.id || !audioScript.trim() || generatingAudio || loadingSavedAudio) return;
+    const epoch = noteEpochRef.current;
+    setGeneratingAudio(true);
+    setAudioStage('voice');
+    setAudioError(null);
+    try {
+      await synthesizeGeminiVoice(selectedNote.id, audioScript, epoch);
     } finally {
       if (noteEpochRef.current === epoch) {
         setGeneratingAudio(false);
@@ -1166,7 +1111,8 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             }
           }
         }
-        setAudioSource('browser');
+        // Saved script exists without Gemini audio yet — synthesize Gemini voice now.
+        await synthesizeGeminiVoice(noteId, overview.script, epoch);
       } catch {
         // Saved overview could not be loaded; the tab stays usable.
       } finally {
@@ -1181,11 +1127,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     setErrorMsg(null);
   }, [tab]);
 
-  // Stop speech/audio, release object URLs, and close the audio analyser on unmount.
+  // Stop audio, release object URLs, and close the audio analyser on unmount.
   useEffect(
     () => () => {
-      speechUtterRef.current = null;
-      if (speechSupported()) window.speechSynthesis.cancel();
       if (audioRef.current) audioRef.current.pause();
       if (waveRafRef.current) cancelAnimationFrame(waveRafRef.current);
       try {
@@ -2774,9 +2718,18 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             {audioError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[11px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
               >
-                {audioError}
+                <span>{audioError}</span>
+                {audioScript && !audioReady && !audioLoading && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryGeminiVoice()}
+                    className="rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-ink-900 dark:text-red-300 dark:hover:bg-red-950/60"
+                  >
+                    Retry Gemini voice
+                  </button>
+                )}
               </div>
             )}
 
@@ -2855,12 +2808,31 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   <button
                     type="button"
                     onClick={toggleSpeech}
+                    disabled={!audioReady}
+                    aria-busy={audioLoading}
                     aria-label={
-                      speaking ? (paused ? 'Resume playback' : 'Pause playback') : 'Play overview'
+                      audioLoading
+                        ? 'Loading Gemini voice audio'
+                        : !audioReady
+                        ? 'Gemini voice unavailable'
+                        : speaking
+                        ? paused
+                          ? 'Resume playback'
+                          : 'Pause playback'
+                        : 'Play overview'
                     }
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-600 text-paper-50 shadow-sm transition-colors hover:bg-accent-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:ring-offset-2 dark:bg-emerald-500 dark:text-ink-950 dark:hover:bg-emerald-400"
+                    title={
+                      audioLoading
+                        ? 'Preparing Gemini voice...'
+                        : !audioReady
+                        ? 'Gemini voice is not ready'
+                        : undefined
+                    }
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-600 text-paper-50 shadow-sm transition-colors hover:bg-accent-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-emerald-500 dark:text-ink-950 dark:hover:bg-emerald-400"
                   >
-                    {speaking && !paused ? (
+                    {audioLoading ? (
+                      <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                    ) : speaking && !paused ? (
                       <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
                     ) : (
                       <Play className="h-5 w-5 fill-current" aria-hidden="true" />
@@ -2868,21 +2840,19 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   </button>
                   <button
                     type="button"
+                    disabled={!audioReady}
                     onClick={() => {
-                      if (audioUrl && audioRef.current) {
-                        const el = audioRef.current;
-                        el.currentTime = 0;
-                        setAudioProgress(0);
-                        setActiveSegment(0);
-                        void el.play().catch(() => {});
-                        return;
-                      }
-                      stopSpeech(true);
-                      startSpeech(speechRate, 0);
+                      if (!audioReady || !audioUrl || !audioRef.current) return;
+                      const el = audioRef.current;
+                      el.currentTime = 0;
+                      setAudioProgress(0);
+                      setActiveSegment(0);
+                      setupAnalyser();
+                      void el.play().catch(() => {});
                     }}
                     aria-label="Restart from beginning"
                     title="Restart"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-paper-200 text-ink-500 transition-colors hover:bg-paper-100 hover:text-ink-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:border-ink-800 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-paper-100"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-paper-200 text-ink-500 transition-colors hover:bg-paper-100 hover:text-ink-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-ink-800 dark:text-ink-400 dark:hover:bg-ink-800 dark:hover:text-paper-100"
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -2893,19 +2863,28 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                         Spoken overview
                         <span
                           className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${
-                            audioSource === 'gemini'
+                            audioReady
                               ? 'border-accent-600/25 bg-accent-50 text-accent-700 dark:border-emerald-500/20 dark:bg-accent-900/30 dark:text-emerald-300'
-                              : 'border-paper-200 bg-paper-100 text-ink-500 dark:border-ink-800 dark:bg-ink-800 dark:text-ink-400'
+                              : audioLoading
+                              ? 'border-amber-500/30 bg-amber-50 text-amber-800 dark:border-amber-500/25 dark:bg-amber-950/40 dark:text-amber-300'
+                              : 'border-red-300 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300'
                           }`}
                           title={
-                            audioSource === 'gemini'
+                            audioReady
                               ? 'Generated with Gemini voice'
-                              : 'Gemini voice unavailable — using your browser voice'
+                              : audioLoading
+                              ? 'Loading Gemini voice audio'
+                              : 'Gemini voice could not be loaded'
                           }
                         >
-                          {audioSource === 'gemini'
+                          {audioLoading && <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />}
+                          {audioReady
                             ? `Gemini voice${audioVoiceName ? ` · ${audioVoiceName}` : ''}`
-                            : 'Browser voice'}
+                            : audioLoading
+                            ? generatingAudio
+                              ? 'Generating Gemini voice...'
+                              : 'Loading Gemini voice...'
+                            : 'Gemini voice unavailable'}
                         </span>
                       </span>
                       <span className="tabular-nums">
