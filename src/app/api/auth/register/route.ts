@@ -21,6 +21,7 @@ import {
   hasWeakBootstrapToken,
   isRegistrationEnabled,
 } from '@/lib/registrationPolicy';
+import { verifyTurnstileToken } from '@/lib/turnstile';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +33,11 @@ export async function POST(req: Request) {
     }
     await enforceRateLimitAsync(req, 'auth:register:ip', { max: 5, windowMs: 60 * 60 * 1000 });
 
-    const { email, password, name: inputName, bootstrapToken } = await readJson(req, registerSchema);
+    const { email, password, name: inputName, bootstrapToken, turnstileToken } = await readJson(
+      req,
+      registerSchema
+    );
+    await verifyTurnstileToken(req, turnstileToken);
     const name = inputName?.trim() || email.split('@')[0] || 'User';
     const passwordHash = await hashPasswordAsync(password);
 

@@ -35,12 +35,64 @@ import {
   type ThinkStreamState,
 } from '@/lib/ai/thinking';
 
-const MAX_HISTORY_TURNS = 10;
-const MAX_HISTORY_TURN_CHARS = 4000;
-const MAX_SUMMARY_CHARS = 4000;
-const MAX_CONTEXT_CHARS = 24_000;
-const MAX_USER_PROMPT_CHARS = 120_000;
+export const MAX_HISTORY_TURNS = 120;
+export const MAX_HISTORY_TURN_CHARS = 32_000;
+export const MAX_TOTAL_HISTORY_CHARS = 1_200_000;
+export const MAX_SUMMARY_CHARS = 32_000;
+export const MAX_CONTEXT_CHARS = 240_000;
+const MAX_USER_PROMPT_CHARS = 250_000;
 const AGENT_TOOL_TIMEOUT_MS = 30_000;
+const MAX_TOOL_HISTORY_PREVIEW_CHARS = 1200;
+const MAX_TOOL_HISTORY_BLOCK_CHARS = 6000;
+
+/**
+ * Format an assistant chat turn together with a compact summary of any tool
+ * calls it executed so subsequent turns remember note IDs, edits, searches,
+ * and pending/approved actions instead of forgetting immediately.
+ */
+export function formatHistoryTurnWithTools(
+  content: string,
+  toolCalls?: unknown
+): string {
+  const text = typeof content === 'string' ? content.trim() : '';
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return text;
+
+  const lines: string[] = [];
+  for (const raw of toolCalls) {
+    if (!raw || typeof raw !== 'object') continue;
+    const call = raw as Partial<AgentToolCallInfo>;
+    const name = typeof call.name === 'string' ? call.name.trim() : '';
+    if (!name) continue;
+    let argsStr = '';
+    if (call.arguments && typeof call.arguments === 'object') {
+      try {
+        argsStr = JSON.stringify(call.arguments);
+        if (argsStr.length > 260) argsStr = `${argsStr.slice(0, 260)}…`;
+      } catch {
+        argsStr = '';
+      }
+    }
+    const status =
+      call.status === 'pending_approval'
+        ? `pending_approval${call.approvalStatus ? `:${call.approvalStatus}` : ''}`
+        : call.error || call.status === 'error'
+        ? 'error'
+        : 'ok';
+    const rawOut = typeof call.output === 'string' ? call.output.replace(/\s+/g, ' ').trim() : '';
+    const outPreview = rawOut
+      ? rawOut.length > MAX_TOOL_HISTORY_PREVIEW_CHARS
+        ? `${rawOut.slice(0, MAX_TOOL_HISTORY_PREVIEW_CHARS)}…`
+        : rawOut
+      : '';
+    lines.push(
+      `- ${name}(${argsStr}) [${status}]${outPreview ? ` => ${outPreview}` : ''}`
+    );
+  }
+
+  if (lines.length === 0) return text;
+  const block = `[Previous tool calls]\n${lines.join('\n')}`.slice(0, MAX_TOOL_HISTORY_BLOCK_CHARS);
+  return text ? `${text}\n\n${block}` : block;
+}
 
 /** Mirrors provider.ts SAFE_UNTRUSTED_INSTRUCTION (kept in sync without editing provider). */
 const SAFE_UNTRUSTED_INSTRUCTION =
@@ -184,15 +236,23 @@ export function buildAgentMessages(opts: BuildAgentMessagesOptions): OpenAiChatM
   ];
 
   if (history && history.length > 0) {
-    for (const turn of history.slice(-MAX_HISTORY_TURNS)) {
+    const recent = history.slice(-MAX_HISTORY_TURNS);
+    const kept: OpenAiChatMessage[] = [];
+    let usedChars = 0;
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const turn = recent[i];
       if (!turn || (turn.role !== 'user' && turn.role !== 'assistant')) continue;
       const content = typeof turn.content === 'string' ? turn.content.trim() : '';
       if (!content) continue;
-      messages.push({
-        role: turn.role,
-        content: content.slice(0, MAX_HISTORY_TURN_CHARS),
-      });
+      const clipped = content.slice(0, MAX_HISTORY_TURN_CHARS);
+      if (usedChars + clipped.length > MAX_TOTAL_HISTORY_CHARS && kept.length > 0) {
+        break;
+      }
+      usedChars += clipped.length;
+      kept.push({ role: turn.role, content: clipped });
     }
+    kept.reverse();
+    messages.push(...kept);
   }
 
   const sections: string[] = [];

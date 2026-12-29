@@ -21,6 +21,8 @@ import {
   Loader2,
   Lock,
   Mail,
+  MapPin,
+  MessageSquarePlus,
   Mic,
   Moon,
   MoreHorizontal,
@@ -61,6 +63,9 @@ import { Modal } from '@/components/ui/Modal';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
 import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
+import { TrafficPanel } from '@/components/admin/TrafficPanel';
+import { FeedbackPanel } from '@/components/admin/FeedbackPanel';
+import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 import {
   adminSectionFromPathname,
@@ -485,8 +490,27 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [loginPassword, setLoginPassword] = useState('');
   const [loginMfaRequired, setLoginMfaRequired] = useState(false);
   const [loginTotpCode, setLoginTotpCode] = useState('');
+  const [loginTurnstileSiteKey, setLoginTurnstileSiteKey] = useState<string | null>(null);
+  const [loginTurnstileToken, setLoginTurnstileToken] = useState('');
+  const [loginTurnstileReset, setLoginTurnstileReset] = useState(0);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!forbidden) return;
+    let cancelled = false;
+    fetch('/api/auth/providers', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { turnstileSiteKey?: string | null } | null) => {
+        if (!cancelled && data?.turnstileSiteKey) {
+          setLoginTurnstileSiteKey(data.turnstileSiteKey);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [forbidden]);
 
   const showToast = useCallback((msg: string, ok = true) => {
     setToast({ msg, ok });
@@ -1766,11 +1790,22 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
 
   const handleAdminSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loginTurnstileSiteKey && !loginTurnstileToken) {
+      setLoginErr('Please complete the bot verification check.');
+      return;
+    }
     setLoginBusy(true);
     setLoginErr(null);
+    const resetTurnstile = () => {
+      if (loginTurnstileSiteKey) {
+        setLoginTurnstileToken('');
+        setLoginTurnstileReset((k) => k + 1);
+      }
+    };
     try {
       const payload: Record<string, string> = { email: loginEmail, password: loginPassword };
       if (loginMfaRequired && loginTotpCode.trim()) payload.totpCode = loginTotpCode.trim();
+      if (loginTurnstileToken) payload.turnstileToken = loginTurnstileToken;
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1785,9 +1820,11 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       }>(res);
       if (!res.ok) {
         setLoginErr(extractError(data, 'Invalid credentials.'));
+        resetTurnstile();
       } else if (data?.mfaRequired) {
         setLoginMfaRequired(true);
         setLoginErr(null);
+        resetTurnstile();
       } else if (!data?.user?.isAdmin) {
         // Login sets a session cookie even for members; end that session right
         // away so a non-admin login never leaves an active member session here.
@@ -1800,14 +1837,17 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           // best effort cleanup
         }
         setLoginErr('This account does not have administrator privileges.');
+        resetTurnstile();
       } else {
         setLoginPassword('');
         setLoginTotpCode('');
         setLoginMfaRequired(false);
+        resetTurnstile();
         await loadOverview();
       }
     } catch {
       setLoginErr('Network error while signing in.');
+      resetTurnstile();
     } finally {
       setLoginBusy(false);
     }
@@ -1959,6 +1999,17 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 />
               </div>
             )}
+            {loginTurnstileSiteKey && (
+              <div className="pt-1 flex justify-center">
+                <TurnstileWidget
+                  siteKey={loginTurnstileSiteKey}
+                  darkMode={darkMode}
+                  resetKey={loginTurnstileReset}
+                  onToken={setLoginTurnstileToken}
+                  onExpire={() => setLoginTurnstileToken('')}
+                />
+              </div>
+            )}
             {loginErr && (
               <div
                 role="alert"
@@ -1969,7 +2020,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
             )}
             <button
               type="submit"
-              disabled={loginBusy}
+              disabled={loginBusy || (Boolean(loginTurnstileSiteKey) && !loginTurnstileToken)}
               aria-busy={loginBusy}
               className="w-full h-9 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
@@ -2058,6 +2109,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
             ['overview', 'Overview', LayoutDashboard],
             ['ai', 'AI Configuration', Cpu],
             ['monitoring', 'AI Monitoring', Activity],
+            ['traffic', 'Visitor Traffic', MapPin],
+            ['feedback', 'Feedback', MessageSquarePlus],
             ['transcription', 'Transcription', Mic],
             ['websearch', 'Web Search', Globe],
             ['email', 'Email', Mail],
@@ -2112,6 +2165,10 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
               onToast={showToast}
             />
           )}
+
+          {section === 'traffic' && <TrafficPanel onToast={showToast} />}
+
+          {section === 'feedback' && <FeedbackPanel onToast={showToast} />}
 
           {section === 'overview' && stats && (
             <div className="space-y-6">

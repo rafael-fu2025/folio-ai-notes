@@ -71,8 +71,8 @@ function generateCspNonce(): string {
 function buildContentSecurityPolicy(nonce: string): string {
   const isProd = process.env.NODE_ENV === 'production';
   const scriptSrc = isProd
-    ? `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`
-    : `script-src 'self' 'nonce-${nonce}' 'unsafe-eval'`;
+    ? `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://challenges.cloudflare.com`
+    : `script-src 'self' 'nonce-${nonce}' 'unsafe-eval' https://challenges.cloudflare.com`;
   return [
     "default-src 'self'",
     scriptSrc,
@@ -80,7 +80,8 @@ function buildContentSecurityPolicy(nonce: string): string {
     "img-src 'self' data: blob: https:",
     "font-src 'self' data: https:",
     "media-src 'self' blob: data:",
-    "connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
+    "connect-src 'self' https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://challenges.cloudflare.com",
+    "frame-src https://challenges.cloudflare.com",
     "worker-src 'self' blob:",
     "frame-ancestors 'none'",
     "object-src 'none'",

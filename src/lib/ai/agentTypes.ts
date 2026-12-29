@@ -8,10 +8,10 @@ import type { ChatContentPart } from '@/lib/ai/contentParts';
  */
 
 export const AGENT_MAX_TOOL_ROUNDS = 10;
-export const AGENT_MAX_TOOL_RESULT_CHARS = 8000;
+export const AGENT_MAX_TOOL_RESULT_CHARS = 32_000;
 /** get_note may return a full note body so the model can edit it accurately. */
-export const AGENT_MAX_NOTE_TOOL_RESULT_CHARS = 160_000;
-export const AGENT_MAX_OUTPUT_TOKENS = 4096;
+export const AGENT_MAX_NOTE_TOOL_RESULT_CHARS = 240_000;
+export const AGENT_MAX_OUTPUT_TOKENS = 8192;
 
 export interface AgentToolDefinition {
   type: 'function';

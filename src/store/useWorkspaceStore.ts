@@ -383,14 +383,22 @@ export interface WorkspaceState {
   ) => Promise<{ ok: boolean; event?: CalendarEvent; error?: string }>;
   deleteCalendarEvent: (eventId: string) => Promise<void>;
 
-  authRegister: (name: string, email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  authRegister: (
+    name: string,
+    email: string,
+    password: string,
+    turnstileToken?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   authLogin: (
     email: string,
     password: string,
-    totpCode?: string
+    totpCode?: string,
+    turnstileToken?: string
   ) => Promise<{ ok: boolean; mfaRequired?: boolean; error?: string }>;
+  authCompleteOAuthMfa: (totpCode: string) => Promise<{ ok: boolean; error?: string }>;
   authForgotPassword: (
-    email: string
+    email: string,
+    turnstileToken?: string
   ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   authLogout: () => Promise<void>;
 
@@ -2047,12 +2055,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await fetch(`/api/calendar/${eventId}`, { method: 'DELETE' }).catch(() => {});
   },
 
-  authRegister: async (name, email, password) => {
+  authRegister: async (name, email, password, turnstileToken) => {
     try {
+      const payload: Record<string, string> = { name, email, password };
+      if (turnstileToken && turnstileToken.trim()) payload.turnstileToken = turnstileToken.trim();
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) return { ok: false, error: data.error || 'Registration failed.' };
@@ -2064,10 +2074,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  authLogin: async (email, password, totpCode) => {
+  authLogin: async (email, password, totpCode, turnstileToken) => {
     try {
       const payload: Record<string, string> = { email, password };
       if (totpCode && totpCode.trim()) payload.totpCode = totpCode.trim();
+      if (turnstileToken && turnstileToken.trim()) payload.turnstileToken = turnstileToken.trim();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2084,18 +2095,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  authCompleteOAuthMfa: async (totpCode) => {
+    try {
+      const res = await fetch('/api/auth/oauth/mfa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ totpCode: totpCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: data.error || 'Verification failed.' };
+      set({ activeNoteId: null, ...EMPTY_CHAT_STATE });
+      await get().hydrate({ silent: true });
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error during two-factor verification.' };
+    }
+  },
+
   authLogout: async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     set({ activeNoteId: null, ...EMPTY_CHAT_STATE });
     await get().hydrate({ silent: true });
   },
 
-  authForgotPassword: async (email) => {
+  authForgotPassword: async (email, turnstileToken) => {
     try {
+      const payload: Record<string, string> = { email };
+      if (turnstileToken && turnstileToken.trim()) payload.turnstileToken = turnstileToken.trim();
       const res = await fetch('/api/auth/forgot-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;

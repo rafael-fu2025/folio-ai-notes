@@ -41,9 +41,10 @@ describe('aiThreadKeyForView', () => {
     expect(aiThreadKeyForView('folder:work notes', NOTEBOOKS)).toEqual({ kind: 'notebook', notebookId: NB_B.id });
   });
 
-  it('maps Unfiled to the unfiled thread and other views to nothing', () => {
+  it('maps All Notes to the workspace thread, Unfiled to unfiled, and non-notebook views to nothing', () => {
+    expect(aiThreadKeyForView('all', NOTEBOOKS)).toEqual({ kind: 'workspace', notebookId: null });
     expect(aiThreadKeyForView('unfiled', NOTEBOOKS)).toEqual({ kind: 'unfiled', notebookId: null });
-    for (const view of ['all', 'daily', 'pinned', 'archive', 'smart:recent', 'database'] as const) {
+    for (const view of ['daily', 'pinned', 'archive', 'smart:recent', 'database'] as const) {
       expect(aiThreadKeyForView(view, NOTEBOOKS)).toBeNull();
     }
   });
@@ -54,16 +55,17 @@ describe('aiThreadKeyForView', () => {
 });
 
 describe('shouldFollowView', () => {
-  it('follows when a different notebook is opened', () => {
+  it('follows when a different notebook or All Notes is opened', () => {
     expect(shouldFollowView('all', 'folder:Alpha', NOTEBOOKS)).toBe(true);
+    expect(shouldFollowView('folder:Alpha', 'all', NOTEBOOKS)).toBe(true);
     expect(shouldFollowView('folder:Alpha', 'folder:Work Notes', NOTEBOOKS)).toBe(true);
     expect(shouldFollowView('unfiled', 'folder:Alpha', NOTEBOOKS)).toBe(true);
     expect(shouldFollowView('folder:Alpha', 'unfiled', NOTEBOOKS)).toBe(true);
   });
 
-  it('leaves the chat alone when re-entering the same notebook or leaving notebooks', () => {
+  it('leaves the chat alone when re-entering the same view or opening non-notebook views', () => {
     expect(shouldFollowView('folder:Alpha', 'folder:Alpha', NOTEBOOKS)).toBe(false);
-    expect(shouldFollowView('folder:Alpha', 'all', NOTEBOOKS)).toBe(false);
+    expect(shouldFollowView('all', 'all', NOTEBOOKS)).toBe(false);
     expect(shouldFollowView('all', 'daily', NOTEBOOKS)).toBe(false);
   });
 });

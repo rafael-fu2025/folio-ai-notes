@@ -33,16 +33,19 @@ export const registerSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   /** Optional owner-bootstrap token for production deployments (FOLIO_BOOTSTRAP_TOKEN). */
   bootstrapToken: z.string().trim().max(256).optional(),
+  turnstileToken: z.string().trim().max(4096).optional(),
 });
 
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().min(1).max(254),
   password: z.string().min(1).max(128),
   totpCode: z.string().trim().max(32).optional(),
+  turnstileToken: z.string().trim().max(4096).optional(),
 });
 
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address.').max(254),
+  turnstileToken: z.string().trim().max(4096).optional(),
 });
 
 export const resetPasswordSchema = z.object({
@@ -270,7 +273,7 @@ export const aiScopeSchema = z.enum(['note', 'notebook', 'meetings', 'all']);
 
 export const chatTurnSchema = z.object({
   role: z.enum(['user', 'assistant']),
-  content: z.string().max(20_000),
+  content: z.string().max(32_000),
 });
 
 /** Which conversation a chat request belongs to. */
@@ -294,7 +297,7 @@ export const aiThreadCreateSchema = z
 
 export const aiChatSchema = z
   .object({
-    question: z.string().trim().max(20_000).default(''),
+    question: z.string().trim().max(120_000).default(''),
     scope: aiScopeSchema.optional(),
     noteId: uuidSchema.nullable().optional(),
     /**
@@ -303,7 +306,7 @@ export const aiChatSchema = z
      */
     threadId: uuidSchema.optional(),
     stream: z.boolean().optional(),
-    history: z.array(chatTurnSchema).max(50).optional(),
+    history: z.array(chatTurnSchema).max(120).optional(),
   /** Chat attachments to include as model context (text + vision images). */
   attachmentIds: z.array(uuidSchema).max(100).optional(),
   /** Optional selected model id (must be in the provider's configured models). */

@@ -1043,6 +1043,80 @@ const aiRequestLogsMigration: Migration = {
   },
 };
 
+/**
+ * Version 27: OAuth provider account links (Google & GitHub sign-in).
+ */
+const userOAuthAccountsMigration: Migration = {
+  version: 27,
+  name: 'user-oauth-accounts',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_oauth_accounts (
+        id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id          UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider         TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+        provider_user_id TEXT NOT NULL,
+        email            TEXT NOT NULL DEFAULT '',
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (provider, provider_user_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_oauth_accounts_user ON user_oauth_accounts (user_id);
+    `);
+  },
+};
+
+const siteVisitsMigration: Migration = {
+  version: 28,
+  name: 'site-visits',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS site_visits (
+        id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        visitor_hash  TEXT NOT NULL,
+        ip_address    TEXT NOT NULL DEFAULT '',
+        country       TEXT NOT NULL DEFAULT '',
+        region        TEXT NOT NULL DEFAULT '',
+        city          TEXT NOT NULL DEFAULT '',
+        path          TEXT NOT NULL DEFAULT '/',
+        referrer_host TEXT NOT NULL DEFAULT '',
+        browser       TEXT NOT NULL DEFAULT '',
+        os            TEXT NOT NULL DEFAULT '',
+        device_type   TEXT NOT NULL DEFAULT 'desktop',
+        user_id       UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_site_visits_created_at ON site_visits (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_site_visits_visitor_created ON site_visits (visitor_hash, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_site_visits_country_created ON site_visits (country, created_at DESC);
+    `);
+  },
+};
+
+const userFeedbackMigration: Migration = {
+  version: 29,
+  name: 'user-feedback',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_feedback (
+        id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        kind         TEXT NOT NULL CHECK (kind IN ('feature', 'feedback', 'bug')),
+        title        TEXT NOT NULL,
+        message      TEXT NOT NULL,
+        sender_name  TEXT NOT NULL DEFAULT '',
+        sender_email TEXT NOT NULL DEFAULT '',
+        user_id      UUID REFERENCES users(id) ON DELETE SET NULL,
+        status       TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'planned', 'in_progress', 'done', 'dismissed')),
+        admin_note   TEXT NOT NULL DEFAULT '',
+        ip_address   TEXT NOT NULL DEFAULT '',
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_feedback_created_at ON user_feedback (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_user_feedback_status_created ON user_feedback (status, created_at DESC);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1070,6 +1144,9 @@ export const MIGRATIONS: Migration[] = [
   userMfaMigration,
   userMcpTokensMigration,
   aiRequestLogsMigration,
+  userOAuthAccountsMigration,
+  siteVisitsMigration,
+  userFeedbackMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
