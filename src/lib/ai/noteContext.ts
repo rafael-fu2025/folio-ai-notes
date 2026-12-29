@@ -1,6 +1,6 @@
 import type { AiNoteContext, OwnedTranscriptSegmentRow } from '@/lib/ownership';
 
-export const MAX_NOTE_CONTEXT_CHARS = 24_000;
+export const MAX_NOTE_CONTEXT_CHARS = 240_000;
 
 export function formatTranscriptTime(ms: number): string {
   const totalSec = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 1000));

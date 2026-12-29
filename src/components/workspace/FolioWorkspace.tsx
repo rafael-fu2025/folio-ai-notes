@@ -2837,7 +2837,7 @@ export function FolioWorkspace() {
 
     const history = threadMessages
       .filter((m) => !m.error && m.text.trim())
-      .slice(-10)
+      .slice(-80)
       .map((m) => ({ role: m.role, content: m.text }));
 
     push({

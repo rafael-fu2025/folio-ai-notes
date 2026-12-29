@@ -13,6 +13,7 @@ import { clearThread, getOrCreateThread, getOwnedThread, touchThread } from '@/l
 import {
   AgentRunError,
   buildAgentMessages,
+  formatHistoryTurnWithTools,
   runAgentChat,
   runAgentChatEvents,
   type AgentRunResult,
@@ -59,9 +60,9 @@ import { runWithAiTelemetryContext } from '@/lib/ai/telemetry';
 
 export const dynamic = 'force-dynamic';
 
-const COMPACT_THRESHOLD = 10;
-const KEEP_RECENT_TURNS = 6;
-const MAX_CHAT_REQUEST_BYTES = 1_000_000;
+const COMPACT_THRESHOLD = 120;
+const KEEP_RECENT_TURNS = 60;
+const MAX_CHAT_REQUEST_BYTES = 4_000_000;
 const CHAT_RATE_LIMIT = { max: 120, windowMs: 60_000 };
 const TRUNCATED_AGENT_ERROR =
   'The assistant reached the tool-call limit before producing an answer. Please try again or ask a narrower question.';
@@ -342,8 +343,8 @@ export async function POST(req: Request) {
         `SELECT summary, compacted_count FROM ai_chat_sessions WHERE thread_id = $1 AND user_id = $2`,
         [threadId, userId]
       ),
-      pool.query<{ role: 'user' | 'assistant'; content: string }>(
-        `SELECT role, content
+      pool.query<{ role: 'user' | 'assistant'; content: string; tool_calls: unknown }>(
+        `SELECT role, content, tool_calls
          FROM ai_chat_messages
          WHERE thread_id = $1 AND user_id = $2 AND is_error = false
          ORDER BY created_at ASC`,
@@ -357,7 +358,10 @@ export async function POST(req: Request) {
 
     const dbHistory: ChatTurn[] = msgRes.rows.map((r) => ({
       role: r.role,
-      content: r.content,
+      content:
+        r.role === 'assistant'
+          ? formatHistoryTurnWithTools(r.content, r.tool_calls)
+          : r.content,
     }));
 
     const fullHistory: ChatTurn[] =

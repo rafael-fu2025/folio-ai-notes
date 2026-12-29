@@ -3,17 +3,21 @@ import {
   AgentRunError,
   buildAgentMessages,
   buildAgentSystemPrompt,
+  formatHistoryTurnWithTools,
+  MAX_HISTORY_TURN_CHARS,
+  MAX_HISTORY_TURNS,
   runAgentChat,
   runAgentChatEvents,
   sanitizeNotebookName,
 } from '@/lib/ai/agentRunner';
 import { TOOL_DEFINITIONS } from '@/lib/ai/agentTools';
-import type {
-  AgentSseEvent,
-  AgentToolCallRequest,
-  AgentToolContext,
-  AgentToolDefinition,
-  ToolChatRequest,
+import {
+  AGENT_MAX_TOOL_RESULT_CHARS,
+  type AgentSseEvent,
+  type AgentToolCallRequest,
+  type AgentToolContext,
+  type AgentToolDefinition,
+  type ToolChatRequest,
 } from '@/lib/ai/agentTypes';
 import type { ToolStreamOpenResult } from '@/lib/ai/agentProvider';
 import type { AiConfig, AuthUser } from '@/lib/types';
@@ -195,18 +199,53 @@ describe('buildAgentMessages', () => {
     expect(last.content).toContain('What did we discuss?');
   });
 
-  it('limits history to last 10 turns and truncates long turns to 4000 chars', () => {
-    const history = Array.from({ length: 15 }, (_, i) => ({
+  it('limits history to last MAX_HISTORY_TURNS turns and truncates long turns to MAX_HISTORY_TURN_CHARS', () => {
+    const history = Array.from({ length: MAX_HISTORY_TURNS + 5 }, (_, i) => ({
       role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
-      content: `turn-${i}-${'z'.repeat(5000)}`,
+      content: `turn-${i}-${'z'.repeat(120)}`,
     }));
     const messages = buildAgentMessages({ config: CONFIG, question: 'q', history });
-    expect(messages).toHaveLength(12);
+    expect(messages).toHaveLength(MAX_HISTORY_TURNS + 2);
     const historyMsgs = messages.slice(1, -1);
-    expect(historyMsgs).toHaveLength(10);
+    expect(historyMsgs).toHaveLength(MAX_HISTORY_TURNS);
     expect(typeof historyMsgs[0].content).toBe('string');
     expect((historyMsgs[0].content as string).startsWith('turn-5-')).toBe(true);
-    expect(historyMsgs[0].content?.length).toBe(4000);
+
+    const oversized = buildAgentMessages({
+      config: CONFIG,
+      question: 'q',
+      history: [{ role: 'user', content: 'x'.repeat(MAX_HISTORY_TURN_CHARS + 500) }],
+    });
+    expect((oversized[1].content as string).length).toBe(MAX_HISTORY_TURN_CHARS);
+  });
+
+  it('preserves tool-call memory across turns even when assistant text is empty', () => {
+    const withText = formatHistoryTurnWithTools('Updated your note.', [
+      {
+        id: 'c1',
+        name: 'update_note',
+        arguments: { noteId: 'note-123', title: 'Roadmap' },
+        output: '{"ok":true,"noteId":"note-123"}',
+        status: 'complete',
+      },
+    ]);
+    expect(withText).toContain('Updated your note.');
+    expect(withText).toContain('[Previous tool calls]');
+    expect(withText).toContain('update_note');
+    expect(withText).toContain('note-123');
+
+    const toolOnly = formatHistoryTurnWithTools('', [
+      {
+        id: 'c2',
+        name: 'create_calendar_event',
+        arguments: { title: 'Design Review' },
+        status: 'pending_approval',
+        approvalStatus: 'pending',
+      },
+    ]);
+    expect(toolOnly).toContain('[Previous tool calls]');
+    expect(toolOnly).toContain('create_calendar_event');
+    expect(toolOnly).toContain('pending_approval:pending');
   });
 });
 
@@ -269,7 +308,7 @@ describe('runAgentChat', () => {
     const requests: Array<{ req: ToolChatRequest; messages: ToolChatRequest['messages'] }> = [];
     const executed: Array<{ name: string; args: Record<string, unknown> }> = [];
     const toolEvents: AgentSseEvent[] = [];
-    const bigOutput = `${'x'.repeat(9000)}`;
+    const bigOutput = `${'x'.repeat(AGENT_MAX_TOOL_RESULT_CHARS + 1000)}`;
     let cleanedUp = 0;
 
     const result = await runAgentChat({

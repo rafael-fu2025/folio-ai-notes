@@ -87,17 +87,21 @@ describe('buildMessages', () => {
     expect(finalUser.content).toContain('---BEGIN EARLIER CONVERSATION SUMMARY');
   });
 
-  it('limits history to the last 10 turns and truncates long content', () => {
-    const history = Array.from({ length: 15 }, (_, i) => ({
+  it('limits history to the last 120 turns and truncates long content to 32000 chars', () => {
+    const history = Array.from({ length: 125 }, (_, i) => ({
       role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
-      content: `turn-${i}-${'z'.repeat(5000)}`,
+      content: `turn-${i}-${'z'.repeat(100)}`,
     }));
     const messages = buildMessages(LOCAL_CONFIG, 'q', '', undefined, history);
     const historyMessages = messages.slice(1, -1);
-    expect(historyMessages).toHaveLength(10);
+    expect(historyMessages).toHaveLength(120);
     expect(typeof historyMessages[0].content).toBe('string');
     expect((historyMessages[0].content as string).startsWith('turn-5-')).toBe(true);
-    for (const m of historyMessages) expect(m.content.length).toBe(4000);
+
+    const oversized = buildMessages(LOCAL_CONFIG, 'q', '', undefined, [
+      { role: 'user', content: 'z'.repeat(35_000) },
+    ]);
+    expect((oversized[1].content as string).length).toBe(32_000);
   });
 });
 
@@ -138,7 +142,7 @@ describe('requestOpenAICompatible (local mock server)', () => {
       expect(request.headers.authorization).toBe('Bearer secret-key');
       const payload = JSON.parse(request.body);
       expect(payload.model).toBe('test-model');
-      expect(payload.max_tokens).toBe(2048);
+      expect(payload.max_tokens).toBe(8192);
       expect(payload.messages[0].role).toBe('system');
     } finally {
       await server.close();

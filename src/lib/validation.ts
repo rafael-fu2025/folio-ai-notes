@@ -273,7 +273,7 @@ export const aiScopeSchema = z.enum(['note', 'notebook', 'meetings', 'all']);
 
 export const chatTurnSchema = z.object({
   role: z.enum(['user', 'assistant']),
-  content: z.string().max(20_000),
+  content: z.string().max(32_000),
 });
 
 /** Which conversation a chat request belongs to. */
@@ -297,7 +297,7 @@ export const aiThreadCreateSchema = z
 
 export const aiChatSchema = z
   .object({
-    question: z.string().trim().max(20_000).default(''),
+    question: z.string().trim().max(120_000).default(''),
     scope: aiScopeSchema.optional(),
     noteId: uuidSchema.nullable().optional(),
     /**
@@ -306,7 +306,7 @@ export const aiChatSchema = z
      */
     threadId: uuidSchema.optional(),
     stream: z.boolean().optional(),
-    history: z.array(chatTurnSchema).max(50).optional(),
+    history: z.array(chatTurnSchema).max(120).optional(),
   /** Chat attachments to include as model context (text + vision images). */
   attachmentIds: z.array(uuidSchema).max(100).optional(),
   /** Optional selected model id (must be in the provider's configured models). */
