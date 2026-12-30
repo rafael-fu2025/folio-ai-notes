@@ -3,9 +3,17 @@ import { apiError, parseIntParam } from '@/lib/api';
 import { requireAdminUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getAvailableModelOptions } from '@/lib/modelOptions';
-import { computeModelHealthStatus, ModelHealthStatus } from '@/lib/ai/telemetry';
+import {
+  computeModelHealthStatus,
+  formatServiceModelLabel,
+  ModelHealthStatus,
+  SERVICE_API_FEATURES,
+  ServiceApiFeature,
+} from '@/lib/ai/telemetry';
 import { normalizeDisabledServices } from '@/lib/services';
 import { getAiConfigFromDb } from '@/lib/workspaceRepo';
+import { getTranscriptionConfig, maskTranscriptionConfig } from '@/lib/transcriptionConfig';
+import { getStoredWebSearchConfig, maskWebSearchConfig } from '@/lib/webSearchConfig';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +40,15 @@ export async function GET(req: Request) {
     const since = new Date(Date.now() - windowSpec.hours * 3600_000);
 
     const filterModel = (searchParams.get('model') || '').trim();
+    const filterServiceRaw = (searchParams.get('service') || 'all').trim();
+    const filterService =
+      filterServiceRaw === 'llm' ||
+      filterServiceRaw === 'tts' ||
+      filterServiceRaw === 'web_search' ||
+      filterServiceRaw === 'web_fetch' ||
+      filterServiceRaw === 'transcription'
+        ? filterServiceRaw
+        : 'all';
     const filterUserRaw = (searchParams.get('userId') || '').trim();
     const filterUserId = UUID_RE.test(filterUserRaw) ? filterUserRaw : '';
     const filterOutcomeRaw = (searchParams.get('outcome') || 'all').trim();
@@ -81,9 +98,16 @@ export async function GET(req: Request) {
     const userQuery = (searchParams.get('userQuery') || '').trim().slice(0, 120);
 
     const pool = getPool();
-    const aiConfig = await getAiConfigFromDb();
+    const [aiConfig, transcriptionCfg, webSearchCfg] = await Promise.all([
+      getAiConfigFromDb(),
+      getTranscriptionConfig().catch(() => null),
+      getStoredWebSearchConfig().catch(() => null),
+    ]);
     const configuredModels = getAvailableModelOptions(aiConfig);
     const activeDefaultId = (aiConfig.model || '').trim();
+    const maskedTranscription = transcriptionCfg ? maskTranscriptionConfig(transcriptionCfg) : null;
+    const maskedWebSearch = webSearchCfg ? maskWebSearchConfig(webSearchCfg) : null;
+    const serviceFeatureList = [...SERVICE_API_FEATURES];
 
     // Recent requests filter clause (shared by count + page query)
     const recentConditions = ['l.created_at >= $1'];
@@ -93,6 +117,11 @@ export async function GET(req: Request) {
       return `$${recentFilterParams.length}`;
     };
     if (filterModel) recentConditions.push(`l.model_id = ${addRecentParam(filterModel)}`);
+    if (filterService === 'llm') {
+      recentConditions.push(`NOT (l.feature = ANY(${addRecentParam(serviceFeatureList)}::text[]))`);
+    } else if (filterService !== 'all') {
+      recentConditions.push(`l.feature = ${addRecentParam(filterService)}`);
+    }
     if (filterUserId) recentConditions.push(`l.user_id = ${addRecentParam(filterUserId)}`);
     if (filterOutcome !== 'all') recentConditions.push(`l.outcome = ${addRecentParam(filterOutcome)}`);
     const recentWhere = recentConditions.join(' AND ');
@@ -112,9 +141,11 @@ export async function GET(req: Request) {
     const userLimitIdx = userParams.length - 1;
     const userOffsetIdx = userParams.length;
 
-    const [summaryRes, modelsRes, usersRes, warningsRes, recentCountRes, recentRes] = await Promise.all([
+    const [summaryRes, servicesRes, modelsRes, usersRes, warningsRes, recentCountRes, recentRes] = await Promise.all([
       pool.query<{
         total_requests: string;
+        llm_requests: string;
+        service_requests: string;
         ok_count: string;
         empty_count: string;
         error_count: string;
@@ -123,6 +154,8 @@ export async function GET(req: Request) {
         p95_latency_ms: string | null;
       }>(
         `SELECT COUNT(*)::text AS total_requests,
+                COUNT(*) FILTER (WHERE NOT (feature = ANY($2::text[])))::text AS llm_requests,
+                COUNT(*) FILTER (WHERE feature = ANY($2::text[]))::text AS service_requests,
                 COUNT(*) FILTER (WHERE outcome = 'ok')::text AS ok_count,
                 COUNT(*) FILTER (WHERE outcome = 'empty')::text AS empty_count,
                 COUNT(*) FILTER (WHERE outcome = 'error')::text AS error_count,
@@ -131,7 +164,38 @@ export async function GET(req: Request) {
                 ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms))::text AS p95_latency_ms
          FROM ai_request_logs
          WHERE created_at >= $1`,
-        [since.toISOString()]
+        [since.toISOString(), serviceFeatureList]
+      ),
+      pool.query<{
+        feature: ServiceApiFeature;
+        total_requests: string;
+        ok_count: string;
+        empty_count: string;
+        error_count: string;
+        timeout_count: string;
+        avg_latency_ms: string | null;
+        p95_latency_ms: string | null;
+        last_request_at: Date | null;
+        last_error: string | null;
+        last_error_at: Date | null;
+        last_model_id: string | null;
+      }>(
+        `SELECT feature,
+                COUNT(*)::text AS total_requests,
+                COUNT(*) FILTER (WHERE outcome = 'ok')::text AS ok_count,
+                COUNT(*) FILTER (WHERE outcome = 'empty')::text AS empty_count,
+                COUNT(*) FILTER (WHERE outcome = 'error')::text AS error_count,
+                COUNT(*) FILTER (WHERE outcome = 'timeout')::text AS timeout_count,
+                ROUND(AVG(latency_ms))::text AS avg_latency_ms,
+                ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms))::text AS p95_latency_ms,
+                MAX(created_at) AS last_request_at,
+                (ARRAY_AGG(error_summary ORDER BY created_at DESC) FILTER (WHERE outcome <> 'ok' AND error_summary <> ''))[1] AS last_error,
+                MAX(created_at) FILTER (WHERE outcome <> 'ok') AS last_error_at,
+                (ARRAY_AGG(model_id ORDER BY created_at DESC))[1] AS last_model_id
+         FROM ai_request_logs
+         WHERE created_at >= $1 AND feature = ANY($2::text[])
+         GROUP BY feature`,
+        [since.toISOString(), serviceFeatureList]
       ),
       pool.query<{
         model_id: string;
@@ -160,9 +224,9 @@ export async function GET(req: Request) {
                 (ARRAY_AGG(error_summary ORDER BY created_at DESC) FILTER (WHERE outcome <> 'ok' AND error_summary <> ''))[1] AS last_error,
                 MAX(created_at) FILTER (WHERE outcome <> 'ok') AS last_error_at
          FROM ai_request_logs
-         WHERE created_at >= $1
+         WHERE created_at >= $1 AND NOT (feature = ANY($2::text[]))
          GROUP BY model_id`,
-        [since.toISOString()]
+        [since.toISOString(), serviceFeatureList]
       ),
       pool.query<{
         user_id: string;
@@ -252,6 +316,7 @@ export async function GET(req: Request) {
         user_email: string | null;
         feature: string;
         model_id: string;
+        provider: string | null;
         outcome: 'ok' | 'empty' | 'error' | 'timeout';
         http_status: number | null;
         latency_ms: number;
@@ -265,6 +330,7 @@ export async function GET(req: Request) {
                 u.email AS user_email,
                 l.feature,
                 l.model_id,
+                l.provider,
                 l.outcome,
                 l.http_status,
                 l.latency_ms,
@@ -282,10 +348,92 @@ export async function GET(req: Request) {
 
     const sRow = summaryRes.rows[0];
     const totalRequests = Number(sRow?.total_requests || 0);
+    const llmRequests = Number(sRow?.llm_requests || 0);
+    const serviceRequests = Number(sRow?.service_requests || 0);
     const okCount = Number(sRow?.ok_count || 0);
     const emptyCount = Number(sRow?.empty_count || 0);
     const errorCount = Number(sRow?.error_count || 0);
     const timeoutCount = Number(sRow?.timeout_count || 0);
+
+    const serviceStatsMap = new Map(servicesRes.rows.map((r) => [r.feature, r]));
+    const geminiKeyCount = maskedTranscription?.keyCount ?? 0;
+    const serperKeyCount = maskedWebSearch?.keyCount ?? 0;
+
+    const serviceDefinitions: Array<{
+      serviceKey: ServiceApiFeature;
+      label: string;
+      provider: string;
+      configured: boolean;
+      configSummary: string;
+      configSection: 'transcription' | 'websearch';
+    }> = [
+      {
+        serviceKey: 'tts',
+        label: 'Gemini TTS (Audio Overview)',
+        provider: 'gemini-tts',
+        configured: Boolean(maskedTranscription?.configured),
+        configSummary: maskedTranscription?.configured
+          ? `${maskedTranscription.geminiTtsModel} · ${maskedTranscription.geminiVoice} · ${geminiKeyCount} key${geminiKeyCount === 1 ? '' : 's'}`
+          : 'No Gemini API key configured',
+        configSection: 'transcription',
+      },
+      {
+        serviceKey: 'web_search',
+        label: 'Web Search (Serper)',
+        provider: 'serper',
+        configured: Boolean(maskedWebSearch?.configured),
+        configSummary: maskedWebSearch?.configured
+          ? `${serperKeyCount} Serper key${serperKeyCount === 1 ? '' : 's'} (${maskedWebSearch.source})`
+          : 'No Serper API key configured',
+        configSection: 'websearch',
+      },
+      {
+        serviceKey: 'web_fetch',
+        label: 'Web Page Reader',
+        provider: 'web-fetch',
+        configured: true,
+        configSummary: 'Built-in SSRF-safe reader',
+        configSection: 'websearch',
+      },
+      {
+        serviceKey: 'transcription',
+        label: 'Gemini Live Transcription',
+        provider: 'gemini-live',
+        configured: Boolean(maskedTranscription?.configured),
+        configSummary: maskedTranscription?.configured
+          ? `${maskedTranscription.geminiModel} · ${geminiKeyCount} key${geminiKeyCount === 1 ? '' : 's'}`
+          : 'No Gemini API key configured',
+        configSection: 'transcription',
+      },
+    ];
+
+    const services = serviceDefinitions.map((def) => {
+      const st = serviceStatsMap.get(def.serviceKey);
+      const total = Number(st?.total_requests || 0);
+      const ok = Number(st?.ok_count || 0);
+      const successRate = total > 0 ? Math.round((ok / total) * 1000) / 10 : 100;
+      return {
+        serviceKey: def.serviceKey,
+        label: def.label,
+        provider: def.provider,
+        configured: def.configured,
+        configSummary: def.configSummary,
+        configSection: def.configSection,
+        totalRequests: total,
+        okCount: ok,
+        emptyCount: Number(st?.empty_count || 0),
+        errorCount: Number(st?.error_count || 0),
+        timeoutCount: Number(st?.timeout_count || 0),
+        successRate,
+        avgLatencyMs: st?.avg_latency_ms != null ? Number(st.avg_latency_ms) : null,
+        p95LatencyMs: st?.p95_latency_ms != null ? Number(st.p95_latency_ms) : null,
+        lastError: st?.last_error || '',
+        lastErrorAt: st?.last_error_at ? new Date(st.last_error_at).getTime() : null,
+        lastRequestAt: st?.last_request_at ? new Date(st.last_request_at).getTime() : null,
+        lastModelId: st?.last_model_id || '',
+        health: computeModelHealthStatus({ totalRequests: total, successRate }),
+      };
+    });
 
     const modelStatsMap = new Map(modelsRes.rows.map((r) => [r.model_id, r]));
     const configuredMap = new Map(configuredModels.map((m) => [m.id, m]));
@@ -390,7 +538,9 @@ export async function GET(req: Request) {
         successRate: total > 0 ? Math.round((ok / total) * 1000) / 10 : 100,
         avgLatencyMs: r.avg_latency_ms != null ? Number(r.avg_latency_ms) : null,
         topModelId: r.top_model_id || '',
-        topModelLabel: topCfg?.displayName || r.top_model_id || '',
+        topModelLabel: r.top_model_id
+          ? formatServiceModelLabel(r.top_model_id, topCfg?.displayName)
+          : '',
         lastRequestAt: new Date(r.last_request_at).getTime(),
         warningsSent: warn?.count ?? 0,
         lastWarningAt: warn?.lastAt ?? null,
@@ -406,7 +556,8 @@ export async function GET(req: Request) {
         userEmail: r.user_email || '',
         feature: r.feature,
         modelId: r.model_id,
-        modelLabel: cfg?.displayName || r.model_id,
+        provider: r.provider || '',
+        modelLabel: formatServiceModelLabel(r.model_id, cfg?.displayName),
         outcome: r.outcome,
         httpStatus: r.http_status,
         latencyMs: Number(r.latency_ms) || 0,
@@ -424,6 +575,8 @@ export async function GET(req: Request) {
       windowLabel: windowSpec.label,
       summary: {
         totalRequests,
+        llmRequests,
+        serviceRequests,
         okCount,
         emptyCount,
         errorCount,
@@ -432,6 +585,7 @@ export async function GET(req: Request) {
         avgLatencyMs: sRow?.avg_latency_ms != null ? Number(sRow.avg_latency_ms) : null,
         p95LatencyMs: sRow?.p95_latency_ms != null ? Number(sRow.p95_latency_ms) : null,
       },
+      services,
       models,
       users,
       usersPagination: {

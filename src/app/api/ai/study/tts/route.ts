@@ -15,6 +15,7 @@ import {
 } from '@/lib/geminiTts';
 import { aiStudyTtsSchema } from '@/lib/validation';
 import { requireServiceUser } from '@/lib/serviceGuards';
+import { recordAiRequest } from '@/lib/ai/telemetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -74,8 +75,31 @@ export async function POST(req: Request) {
 
     let lastStatus = 0;
     let lastMessage = '';
+    let lastModel = configuredModel;
+    const startedAt = Date.now();
+    let telemetryRecorded = false;
+    const recordTtsTelemetry = (
+      outcome: 'ok' | 'empty' | 'error' | 'timeout',
+      modelId: string,
+      httpStatus: number | null,
+      errorSummary?: string
+    ) => {
+      if (telemetryRecorded) return;
+      telemetryRecorded = true;
+      recordAiRequest({
+        userId: user.id,
+        feature: 'tts',
+        modelId,
+        provider: 'gemini-tts',
+        outcome,
+        httpStatus,
+        latencyMs: Date.now() - startedAt,
+        errorSummary: errorSummary || '',
+      });
+    };
 
     for (const model of models) {
+      lastModel = model;
       for (let i = 0; i < keys.length; i++) {
         const key = keys[i];
         const hasMoreKeys = i < keys.length - 1;
@@ -99,8 +123,10 @@ export async function POST(req: Request) {
           if (res.ok) {
             const audio = parseGeminiTtsResponse(raw);
             if (!audio) {
+              recordTtsTelemetry('empty', model, res.status, 'Gemini returned no audio for this overview.');
               throw new HttpError(502, 'Gemini returned no audio for this overview.');
             }
+            recordTtsTelemetry('ok', model, res.status);
             if (body.noteId) {
               try {
                 await ensureDatabaseReady();
@@ -151,6 +177,7 @@ export async function POST(req: Request) {
           if (isGeminiTtsFailoverError(res.status, upstreamMessage)) {
             break;
           }
+          recordTtsTelemetry('error', model, res.status, upstreamMessage || `HTTP ${res.status}`);
           throw new HttpError(502, 'Could not generate voice audio with Gemini.');
         } catch (err) {
           if (err instanceof HttpError) throw err;
@@ -173,6 +200,17 @@ export async function POST(req: Request) {
         }
       }
     }
+
+    recordTtsTelemetry(
+      lastStatus === 504 ? 'timeout' : 'error',
+      lastModel,
+      lastStatus || null,
+      lastMessage === 'timeout'
+        ? 'Gemini voice request timed out.'
+        : lastMessage === 'network'
+        ? 'Could not reach the Gemini voice service.'
+        : lastMessage || (lastStatus ? `Gemini TTS failed (HTTP ${lastStatus}).` : 'Gemini TTS failed.')
+    );
 
     if (lastStatus === 429) {
       throw new HttpError(429, 'Gemini voice rate limit reached. Try again shortly.');

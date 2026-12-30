@@ -1,6 +1,7 @@
 import { safeFetchBuffer, UnsafeUrlError, validateOutboundUrl } from '@/lib/safeFetch';
 import { extractReadablePage } from '@/lib/readablePage';
 import { serperKeyFormatError } from '@/lib/webSearchConfig';
+import { getAiTelemetryContext, recordAiRequest } from '@/lib/ai/telemetry';
 
 export { serperKeyFormatError };
 
@@ -140,6 +141,8 @@ export interface SerperSearchOptions {
   /** Serper supports "gl" (country) and "hl" (language); optional. */
   gl?: string;
   hl?: string;
+  /** Optional telemetry attribution (defaults to active AsyncLocalStorage user). */
+  telemetry?: { userId?: string | null; feature?: string };
 }
 
 /** Ordered, deduped, non-empty Serper keys from the options. */
@@ -183,6 +186,26 @@ export async function searchWeb(
   if (opts.gl) body.gl = opts.gl;
   if (opts.hl) body.hl = opts.hl;
 
+  const startedAt = Date.now();
+  const telemetryUserId = opts.telemetry?.userId ?? getAiTelemetryContext()?.userId ?? null;
+  const telemetryFeature = opts.telemetry?.feature || 'web_search';
+  const recordSearch = (
+    outcome: 'ok' | 'empty' | 'error' | 'timeout',
+    httpStatus: number | null,
+    errorSummary?: string
+  ) => {
+    recordAiRequest({
+      userId: telemetryUserId,
+      feature: telemetryFeature,
+      modelId: 'serper-search',
+      provider: 'serper',
+      outcome,
+      httpStatus,
+      latencyMs: Date.now() - startedAt,
+      errorSummary: errorSummary || '',
+    });
+  };
+
   let lastError: WebSearchError | null = null;
   for (let i = 0; i < keys.length; i++) {
     const apiKey = keys[i];
@@ -203,12 +226,14 @@ export async function searchWeb(
         maxBytes: MAX_SERPER_RESPONSE_BYTES,
       });
     } catch (err) {
-      if (err instanceof UnsafeUrlError) throw new WebSearchError('Web search endpoint is not allowed.');
-      throw new WebSearchError(
-        err instanceof Error && /timed out/i.test(err.message)
-          ? 'Web search timed out.'
-          : 'Could not reach the web search service.'
-      );
+      if (err instanceof UnsafeUrlError) {
+        recordSearch('error', null, 'Web search endpoint is not allowed.');
+        throw new WebSearchError('Web search endpoint is not allowed.');
+      }
+      const isTimeout = err instanceof Error && /timed out/i.test(err.message);
+      const msg = isTimeout ? 'Web search timed out.' : 'Could not reach the web search service.';
+      recordSearch(isTimeout ? 'timeout' : 'error', isTimeout ? 504 : null, msg);
+      throw new WebSearchError(msg);
     }
 
     if (result.status === 401 || result.status === 403 || result.status === 402) {
@@ -225,6 +250,7 @@ export async function searchWeb(
       );
       // Try the next key when this one is rejected / out of credits.
       if (!isLastKey) continue;
+      recordSearch('error', result.status, lastError.message);
       throw lastError;
     }
     if (result.status === 429) {
@@ -235,21 +261,28 @@ export async function searchWeb(
         429
       );
       if (!isLastKey) continue;
+      recordSearch('error', 429, lastError.message);
       throw lastError;
     }
     if (!result.ok) {
-      throw new WebSearchError(`Web search failed (HTTP ${result.status}).`, result.status);
+      const msg = `Web search failed (HTTP ${result.status}).`;
+      recordSearch('error', result.status, msg);
+      throw new WebSearchError(msg, result.status);
     }
 
     let payload: unknown;
     try {
       payload = JSON.parse(result.text);
     } catch {
-      throw new WebSearchError('The web search service returned an unreadable response.');
+      const msg = 'The web search service returned an unreadable response.';
+      recordSearch('error', result.status, msg);
+      throw new WebSearchError(msg);
     }
+    recordSearch('ok', result.status);
     return parseSerperResults(payload, cleanQuery, limit);
   }
 
+  recordSearch('error', lastError?.status ?? null, lastError?.message || 'Web search failed.');
   throw lastError ?? new WebSearchError('Web search failed.');
 }
 
@@ -269,9 +302,34 @@ export interface FetchedPage {
  */
 export async function fetchWebPage(
   rawUrl: string,
-  opts: { maxChars?: number; timeoutMs?: number; allowLocal?: boolean } = {}
+  opts: {
+    maxChars?: number;
+    timeoutMs?: number;
+    allowLocal?: boolean;
+    telemetry?: { userId?: string | null; feature?: string };
+  } = {}
 ): Promise<FetchedPage> {
   const maxChars = opts.maxChars ?? 12_000;
+  const startedAt = Date.now();
+  const telemetryUserId = opts.telemetry?.userId ?? getAiTelemetryContext()?.userId ?? null;
+  const telemetryFeature = opts.telemetry?.feature || 'web_fetch';
+  const recordFetch = (
+    outcome: 'ok' | 'empty' | 'error' | 'timeout',
+    httpStatus: number | null,
+    errorSummary?: string
+  ) => {
+    recordAiRequest({
+      userId: telemetryUserId,
+      feature: telemetryFeature,
+      modelId: 'web-fetch',
+      provider: 'web-fetch',
+      outcome,
+      httpStatus,
+      latencyMs: Date.now() - startedAt,
+      errorSummary: errorSummary || '',
+    });
+  };
+
   let url: URL;
   try {
     url = await validateOutboundUrl(rawUrl, { allowLocal: Boolean(opts.allowLocal) });
@@ -284,11 +342,13 @@ export async function fetchWebPage(
       } catch {
         // keep the raw value
       }
-      throw new WebSearchError(
-        `Could not find the site "${host}" (the domain does not exist). Check the address or search the web for the right URL first.`
-      );
+      const errMsg = `Could not find the site "${host}" (the domain does not exist). Check the address or search the web for the right URL first.`;
+      recordFetch('error', null, errMsg);
+      throw new WebSearchError(errMsg);
     }
-    throw new WebSearchError(`This URL cannot be opened: ${message}`);
+    const errMsg = `This URL cannot be opened: ${message}`;
+    recordFetch('error', null, errMsg);
+    throw new WebSearchError(errMsg);
   }
 
   let result;
@@ -304,21 +364,29 @@ export async function fetchWebPage(
       maxBytes: MAX_PAGE_BYTES,
     });
   } catch (err) {
-    if (err instanceof UnsafeUrlError) throw new WebSearchError(`This URL cannot be opened: ${err.message}`);
-    throw new WebSearchError(
-      err instanceof Error && /timed out/i.test(err.message)
-        ? 'The page took too long to respond.'
-        : 'Could not fetch the page.'
-    );
+    if (err instanceof UnsafeUrlError) {
+      const errMsg = `This URL cannot be opened: ${err.message}`;
+      recordFetch('error', null, errMsg);
+      throw new WebSearchError(errMsg);
+    }
+    const isTimeout = err instanceof Error && /timed out/i.test(err.message);
+    const errMsg = isTimeout ? 'The page took too long to respond.' : 'Could not fetch the page.';
+    recordFetch(isTimeout ? 'timeout' : 'error', isTimeout ? 504 : null, errMsg);
+    throw new WebSearchError(errMsg);
   }
 
-  if (!result.ok) throw new WebSearchError(`The page returned HTTP ${result.status}.`, result.status);
+  if (!result.ok) {
+    const errMsg = `The page returned HTTP ${result.status}.`;
+    recordFetch('error', result.status, errMsg);
+    throw new WebSearchError(errMsg, result.status);
+  }
   const contentType = result.contentType || '';
   const isHtml = contentType === 'text/html' || contentType === 'application/xhtml+xml' || contentType === '';
   const isText = contentType.startsWith('text/');
 
   if (isHtml) {
     const page = extractReadablePage(result.text, url.toString(), { maxChars });
+    recordFetch('ok', result.status);
     return {
       url: url.toString(),
       title: page.title,
@@ -330,6 +398,7 @@ export async function fetchWebPage(
   if (isText) {
     const text = result.text.replace(/\r\n?/g, '\n').trim();
     const truncated = text.length > maxChars;
+    recordFetch('ok', result.status);
     return {
       url: url.toString(),
       title: url.hostname,
@@ -338,5 +407,7 @@ export async function fetchWebPage(
       truncated,
     };
   }
-  throw new WebSearchError(`This URL is not a readable web page (${contentType || 'unknown type'}).`);
+  const errMsg = `This URL is not a readable web page (${contentType || 'unknown type'}).`;
+  recordFetch('error', result.status, errMsg);
+  throw new WebSearchError(errMsg);
 }

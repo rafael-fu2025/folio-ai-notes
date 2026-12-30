@@ -11,20 +11,45 @@ import {
   Clock,
   Eye,
   EyeOff,
+  FileSearch,
   Flag,
+  Globe,
   Loader2,
+  Mic,
   RefreshCw,
   Search,
   Send,
+  Settings,
   ShieldCheck,
   UserCheck,
+  Volume2,
 } from 'lucide-react';
 import type { AiConfig } from '@/lib/types';
 import type { ServiceKey } from '@/lib/services';
+import type { AdminSection } from '@/lib/workspaceRoutes';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { Modal } from '@/components/ui/Modal';
 
 interface MonitoringSummary {
+  totalRequests: number;
+  llmRequests?: number;
+  serviceRequests?: number;
+  okCount: number;
+  emptyCount: number;
+  errorCount: number;
+  timeoutCount: number;
+  successRate: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+}
+
+interface ServiceHealthRow {
+  serviceKey: 'tts' | 'web_search' | 'web_fetch' | 'transcription';
+  label: string;
+  provider: string;
+  configured: boolean;
+  configSummary: string;
+  configSection: 'transcription' | 'websearch';
   totalRequests: number;
   okCount: number;
   emptyCount: number;
@@ -33,6 +58,11 @@ interface MonitoringSummary {
   successRate: number;
   avgLatencyMs: number | null;
   p95LatencyMs: number | null;
+  lastError: string;
+  lastErrorAt: number | null;
+  lastRequestAt: number | null;
+  lastModelId: string;
+  health: 'healthy' | 'degraded' | 'failing' | 'idle';
 }
 
 interface ModelHealthRow {
@@ -85,6 +115,7 @@ interface RecentRequestRow {
   userEmail: string;
   feature: string;
   modelId: string;
+  provider?: string;
   modelLabel: string;
   outcome: 'ok' | 'empty' | 'error' | 'timeout';
   httpStatus: number | null;
@@ -105,6 +136,7 @@ interface MonitoringPayload {
   window: '24h' | '7d' | '30d';
   windowLabel: string;
   summary: MonitoringSummary;
+  services?: ServiceHealthRow[];
   models: ModelHealthRow[];
   users: UserUsageRow[];
   usersPagination: PaginationInfo;
@@ -184,6 +216,7 @@ function PaginationBar({
 interface Props {
   onAiConfigUpdated: (aiConfig: AiConfig) => void;
   onUserUpdated?: () => void;
+  onNavigateSection?: (section: AdminSection) => void;
   onToast: (msg: string, ok?: boolean) => void;
 }
 
@@ -227,8 +260,57 @@ function formatTimeAgo(ts: number | null | undefined): string {
   return new Date(ts).toLocaleDateString();
 }
 
-export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }: Props) {
+function serviceIcon(serviceKey: ServiceHealthRow['serviceKey']) {
+  switch (serviceKey) {
+    case 'tts':
+      return <Volume2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />;
+    case 'web_search':
+      return <Globe className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />;
+    case 'web_fetch':
+      return <FileSearch className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />;
+    case 'transcription':
+      return <Mic className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />;
+  }
+}
+
+function featureBadgeInfo(feature: string): { label: string; className: string } {
+  switch (feature) {
+    case 'tts':
+      return {
+        label: 'Gemini TTS',
+        className: 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300',
+      };
+    case 'web_search':
+      return {
+        label: 'Web Search',
+        className: 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300',
+      };
+    case 'web_fetch':
+      return {
+        label: 'Web Fetch',
+        className: 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300',
+      };
+    case 'transcription':
+      return {
+        label: 'Live Transcribe',
+        className: 'bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300',
+      };
+    default:
+      return {
+        label: feature,
+        className: 'bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300',
+      };
+  }
+}
+
+export function AiMonitoringPanel({
+  onAiConfigUpdated,
+  onUserUpdated,
+  onNavigateSection,
+  onToast,
+}: Props) {
   const [windowKey, setWindowKey] = useState<'24h' | '7d' | '30d'>('24h');
+  const [serviceFilter, setServiceFilter] = useState<string>('all');
   const [modelFilter, setModelFilter] = useState<string>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [userFilter, setUserFilter] = useState<{ id: string; label: string } | null>(null);
@@ -278,6 +360,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         userPage: String(userPage),
         userPageSize: String(userPageSize),
       });
+      if (serviceFilter !== 'all') qs.set('service', serviceFilter);
       if (modelFilter !== 'all') qs.set('model', modelFilter);
       if (outcomeFilter !== 'all') qs.set('outcome', outcomeFilter);
       if (userFilter) qs.set('userId', userFilter.id);
@@ -300,6 +383,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
     }
   }, [
     windowKey,
+    serviceFilter,
     modelFilter,
     outcomeFilter,
     userFilter,
@@ -415,9 +499,13 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
   };
 
   const summary = data?.summary;
-  const unhealthyCount = (data?.models || []).filter(
+  const unhealthyModelCount = (data?.models || []).filter(
     (m) => !m.disabled && (m.health === 'failing' || m.health === 'degraded')
   ).length;
+  const unhealthyServiceCount = (data?.services || []).filter(
+    (s) => s.health === 'failing' || s.health === 'degraded'
+  ).length;
+  const unhealthyCount = unhealthyModelCount + unhealthyServiceCount;
   const disabledModelCount = (data?.models || []).filter((m) => m.disabled).length;
 
   const modelFilterOptions = [
@@ -453,9 +541,9 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">AI Request Monitoring</h1>
+          <h1 className="text-lg font-semibold tracking-tight">AI &amp; External API Monitoring</h1>
           <p className="text-xs text-ink-500 dark:text-ink-400">
-            Track model response health, latency, and per-user request volume. Metadata only — prompts and note contents are never stored.
+            Track LLM models, Gemini TTS, Web Search (Serper), Live Transcription, and per-user request volume. Metadata only — prompts and note contents are never stored.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -505,7 +593,11 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
           </div>
           <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-1">
             {summary
-              ? `${summary.okCount} ok · ${summary.emptyCount} empty · ${summary.errorCount + summary.timeoutCount} failed`
+              ? `${summary.okCount} ok · ${summary.emptyCount} empty · ${summary.errorCount + summary.timeoutCount} failed${
+                  typeof summary.serviceRequests === 'number' && summary.serviceRequests > 0
+                    ? ` · ${summary.serviceRequests} TTS/Web/Live`
+                    : ''
+                }`
               : 'Loading…'}
           </div>
         </div>
@@ -544,7 +636,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         </div>
 
         <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
-          <div className="text-[11px] text-ink-500 dark:text-ink-400">Model Health</div>
+          <div className="text-[11px] text-ink-500 dark:text-ink-400">API &amp; Model Health</div>
           <div className="text-2xl font-semibold tabular-nums mt-1">
             {unhealthyCount > 0 ? (
               <span className="text-red-600 dark:text-red-400">{unhealthyCount} degraded</span>
@@ -557,6 +649,159 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
           </div>
         </div>
       </div>
+
+      {/* External APIs: Gemini TTS, Web Search (Serper), Web Page Reader, Live Transcription */}
+      {data?.services && data.services.length > 0 && (
+        <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
+          <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                Voice, Web Search &amp; External APIs
+              </h2>
+              <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                Real-time health, success rates, and latency for Gemini TTS, Serper Web Search, Web Page Reader, and Live Transcription.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 divide-y md:divide-y-0 md:gap-px bg-paper-200/70 dark:bg-ink-800/70">
+            {data.services.map((svc) => {
+              const isSelected = serviceFilter === svc.serviceKey;
+              const failedCount = svc.errorCount + svc.timeoutCount;
+              return (
+                <div
+                  key={svc.serviceKey}
+                  className={`p-4 bg-white dark:bg-ink-900 flex flex-col justify-between gap-3 ${
+                    isSelected ? 'ring-1 ring-inset ring-accent-600/60 dark:ring-emerald-500/60' : ''
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {serviceIcon(svc.serviceKey)}
+                        <span className="font-semibold text-xs text-ink-900 dark:text-paper-100 truncate">
+                          {svc.label}
+                        </span>
+                      </div>
+                      {!svc.configured ? (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500 whitespace-nowrap">
+                          Not set
+                        </span>
+                      ) : svc.health === 'failing' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 whitespace-nowrap">
+                          <AlertTriangle className="w-3 h-3" />
+                          Failing
+                        </span>
+                      ) : svc.health === 'degraded' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                          <AlertTriangle className="w-3 h-3" />
+                          Degraded
+                        </span>
+                      ) : svc.health === 'healthy' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Healthy
+                        </span>
+                      ) : (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500 whitespace-nowrap">
+                          Idle
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="text-[10px] text-ink-500 dark:text-ink-400 truncate"
+                      title={svc.configSummary}
+                    >
+                      {svc.configSummary}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      <div>
+                        <div className="text-[10px] text-ink-500">Requests</div>
+                        <div className="font-semibold tabular-nums text-sm">
+                          {svc.totalRequests.toLocaleString()}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-ink-500">Success</div>
+                        <div
+                          className={`font-semibold tabular-nums text-sm ${
+                            svc.totalRequests === 0
+                              ? 'text-ink-400'
+                              : svc.successRate >= 95
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : svc.successRate >= 85
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {svc.totalRequests > 0 ? `${svc.successRate}%` : '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-ink-500">Avg / P95</div>
+                        <div className="font-semibold tabular-nums text-[11px] leading-tight mt-0.5">
+                          {formatLatency(svc.avgLatencyMs)}
+                        </div>
+                        <div className="text-[9px] text-ink-500 tabular-nums">
+                          p95 {formatLatency(svc.p95LatencyMs)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {svc.lastError ? (
+                      <div
+                        className="text-[10px] text-red-700 dark:text-red-300 bg-red-50/70 dark:bg-red-950/30 px-2 py-1 r-control truncate"
+                        title={svc.lastError}
+                      >
+                        {svc.lastError}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-ink-500 dark:text-ink-400">
+                        {svc.lastRequestAt
+                          ? `Last call ${formatTimeAgo(svc.lastRequestAt)}${
+                              failedCount > 0 ? ` · ${failedCount} failed` : ''
+                            }`
+                          : `No calls in ${data.windowLabel}`}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-paper-200/70 dark:border-ink-800/70">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServiceFilter((cur) => (cur === svc.serviceKey ? 'all' : svc.serviceKey));
+                        setModelFilter('all');
+                        setRecentPage(1);
+                      }}
+                      className={`text-[11px] font-medium hover:underline ${
+                        isSelected
+                          ? 'text-accent-700 dark:text-emerald-300'
+                          : 'text-ink-700 dark:text-paper-200'
+                      }`}
+                    >
+                      {isSelected ? 'Showing logs ✓' : 'Filter logs'}
+                    </button>
+                    {onNavigateSection && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateSection(svc.configSection)}
+                        className="inline-flex items-center gap-1 text-[11px] text-ink-500 hover:text-ink-900 dark:hover:text-paper-100"
+                      >
+                        <Settings className="w-3 h-3" />
+                        <span>Configure</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Model Health Table */}
       <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
@@ -629,7 +874,11 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                             <button
                               type="button"
                               onClick={() => {
-                                setModelFilter((cur) => (cur === m.modelId ? 'all' : m.modelId));
+                                setModelFilter((cur) => {
+                                  const next = cur === m.modelId ? 'all' : m.modelId;
+                                  if (next !== 'all') setServiceFilter('llm');
+                                  return next;
+                                });
                                 setRecentPage(1);
                               }}
                               className="font-semibold hover:underline text-left truncate max-w-[220px]"
@@ -946,12 +1195,32 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <CustomSelect
+              ariaLabel="Filter by service"
+              size="sm"
+              align="right"
+              value={serviceFilter}
+              onChange={(v) => {
+                setServiceFilter(v);
+                if (v !== 'all' && v !== 'llm') setModelFilter('all');
+                setRecentPage(1);
+              }}
+              options={[
+                { value: 'all', label: 'All services' },
+                { value: 'llm', label: 'LLM / Chat models' },
+                { value: 'tts', label: 'Gemini TTS' },
+                { value: 'web_search', label: 'Web Search (Serper)' },
+                { value: 'web_fetch', label: 'Web Page Reader' },
+                { value: 'transcription', label: 'Live Transcription' },
+              ]}
+            />
+            <CustomSelect
               ariaLabel="Filter by model"
               size="sm"
               align="right"
               value={modelFilter}
               onChange={(v) => {
                 setModelFilter(v);
+                if (v !== 'all') setServiceFilter('llm');
                 setRecentPage(1);
               }}
               options={modelFilterOptions}
@@ -1006,9 +1275,14 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                       {r.userName}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap">
-                      <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
-                        {r.feature}
-                      </span>
+                      {(() => {
+                        const badge = featureBadgeInfo(r.feature);
+                        return (
+                          <span className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="py-2 px-3 max-w-[180px] truncate" title={r.modelId}>
                       {r.modelLabel}

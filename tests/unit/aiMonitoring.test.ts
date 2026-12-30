@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   chunkHasModelOutput,
   computeModelHealthStatus,
+  formatServiceModelLabel,
+  isServiceApiFeature,
   sanitizeTelemetryError,
+  SERVICE_API_FEATURES,
 } from '@/lib/ai/telemetry';
 import { maskAiConfig } from '@/lib/aiConfigMask';
 import { usageWarningEmail } from '@/lib/email/templates';
@@ -46,6 +49,24 @@ describe('AI telemetry helpers', () => {
     expect(computeModelHealthStatus({ totalRequests: 10, successRate: 98 })).toBe('healthy');
     expect(computeModelHealthStatus({ totalRequests: 5, successRate: 70 })).toBe('degraded');
     expect(computeModelHealthStatus({ totalRequests: 4, successRate: 25 })).toBe('failing');
+  });
+
+  it('separates external service API features from LLM chat models and formats service labels', () => {
+    expect(SERVICE_API_FEATURES).toEqual(['tts', 'web_search', 'web_fetch', 'transcription']);
+    expect(isServiceApiFeature('tts')).toBe(true);
+    expect(isServiceApiFeature('web_search')).toBe(true);
+    expect(isServiceApiFeature('web_fetch')).toBe(true);
+    expect(isServiceApiFeature('transcription')).toBe(true);
+    expect(isServiceApiFeature('chat')).toBe(false);
+    expect(isServiceApiFeature('study')).toBe(false);
+    expect(isServiceApiFeature(null)).toBe(false);
+
+    expect(formatServiceModelLabel('serper-search')).toBe('Serper Search API');
+    expect(formatServiceModelLabel('web-fetch')).toBe('Web Page Reader');
+    expect(formatServiceModelLabel('gpt-4o', 'GPT-4o')).toBe('GPT-4o');
+    expect(formatServiceModelLabel('gemini-2.5-flash-preview-tts')).toBe(
+      'gemini-2.5-flash-preview-tts'
+    );
   });
 });
 

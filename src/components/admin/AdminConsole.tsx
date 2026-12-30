@@ -2162,6 +2162,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 setDraft(aiConfig);
               }}
               onUserUpdated={() => void loadOverview()}
+              onNavigateSection={(sec) => setSection(sec)}
               onToast={showToast}
             />
           )}
