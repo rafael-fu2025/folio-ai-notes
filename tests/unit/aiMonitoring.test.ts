@@ -35,6 +35,11 @@ import {
   maskTranscriptionConfig,
   mergeTranscriptionConfig,
 } from '@/lib/transcriptionConfig';
+import {
+  aggregateElevenLabsCredits,
+  aggregateFishCredits,
+  parseNumericCredit,
+} from '@/lib/voiceCredits';
 import { EMPTY_AI_CONFIG } from '@/lib/types';
 
 describe('AI telemetry helpers', () => {
@@ -227,6 +232,83 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
     expect(cleared.fishApiKeys).toEqual([]);
     expect(cleared.elevenlabsApiKey).toBe('');
     expect(cleared.elevenlabsApiKeys).toEqual([]);
+  });
+
+  it('aggregates total limits and remaining credits across multiple Fish Audio and ElevenLabs keys', () => {
+    expect(parseNumericCredit('9981.275')).toBeCloseTo(9981.275);
+    expect(parseNumericCredit('1E+4')).toBe(10000);
+    expect(parseNumericCredit('bad')).toBe(0);
+
+    const el = aggregateElevenLabsCredits([
+      {
+        keyHint: '…1111',
+        ok: true,
+        tier: 'free',
+        used: 3000,
+        limit: 10000,
+        remaining: 7000,
+        resetAt: 2000,
+      },
+      {
+        keyHint: '…2222',
+        ok: true,
+        tier: 'starter',
+        used: 5000,
+        limit: 30000,
+        remaining: 25000,
+        resetAt: 1500,
+      },
+      {
+        keyHint: '…3333',
+        ok: false,
+        tier: '',
+        used: 0,
+        limit: 0,
+        remaining: 0,
+        resetAt: null,
+        error: 'Invalid key',
+      },
+    ]);
+    expect(el.totalKeys).toBe(3);
+    expect(el.validKeys).toBe(2);
+    expect(el.errorKeys).toBe(1);
+    expect(el.totalLimit).toBe(40000);
+    expect(el.totalUsed).toBe(8000);
+    expect(el.totalRemaining).toBe(32000);
+    expect(el.earliestResetAt).toBe(1500);
+
+    const fish = aggregateFishCredits(
+      [
+        {
+          keyHint: '…aaaa',
+          ok: true,
+          availableCredit: 12.5,
+          packageCredit: 2.5,
+          totalCredit: 15,
+          topUpTotal: 20,
+          balanceStatus: 'normal',
+          hasFreeCredit: true,
+        },
+        {
+          keyHint: '…bbbb',
+          ok: true,
+          availableCredit: 7.25,
+          packageCredit: 0,
+          totalCredit: 7.25,
+          topUpTotal: 10,
+          balanceStatus: 'normal',
+          hasFreeCredit: false,
+        },
+      ],
+      's3-pro-free'
+    );
+    expect(fish.totalKeys).toBe(2);
+    expect(fish.validKeys).toBe(2);
+    expect(fish.totalAvailableCredit).toBe(19.75);
+    expect(fish.totalPackageCredit).toBe(2.5);
+    expect(fish.totalRemaining).toBe(22.25);
+    expect(fish.totalTopUp).toBe(30);
+    expect(fish.activeModel).toBe('s3-pro-free');
   });
 });
 

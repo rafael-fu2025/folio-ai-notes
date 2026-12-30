@@ -32,6 +32,7 @@ import type { AdminSection } from '@/lib/workspaceRoutes';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/DropdownMenu';
 import { Modal } from '@/components/ui/Modal';
+import { VoiceCreditsCard } from '@/components/admin/VoiceCreditsCard';
 
 interface MonitoringSummary {
   totalRequests: number;
@@ -805,6 +806,11 @@ export function AiMonitoringPanel({
           </div>
         </section>
       )}
+
+      {/* Voice Provider Credits & Limits (Gemini, Fish Audio, ElevenLabs) */}
+      <VoiceCreditsCard
+        onConfigure={onNavigateSection ? () => onNavigateSection('transcription') : undefined}
+      />
 
       {/* Model Health Table */}
       <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">

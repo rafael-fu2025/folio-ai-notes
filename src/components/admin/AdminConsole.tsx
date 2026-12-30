@@ -70,6 +70,7 @@ import { Modal } from '@/components/ui/Modal';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
 import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
+import { VoiceCreditsCard } from '@/components/admin/VoiceCreditsCard';
 import {
   AdminOverviewPanel,
   type OverviewInsights,
@@ -464,6 +465,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false);
   const [clearElevenlabsBackupKeys, setClearElevenlabsBackupKeys] = useState(false);
   const [savingTranscription, setSavingTranscription] = useState(false);
+  const [voiceCreditsRefresh, setVoiceCreditsRefresh] = useState(0);
 
   type ProviderOption = { value: string; label: string; description?: string };
   const [fetchingGeminiModels, setFetchingGeminiModels] = useState(false);
@@ -1047,6 +1049,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setClearFishBackupKeys(false);
         setClearElevenlabsKey(false);
         setClearElevenlabsBackupKeys(false);
+        setVoiceCreditsRefresh((n) => n + 1);
         showToast('Transcription & voice settings saved.');
       } else {
         showToast(extractError(data, 'Failed to save transcription settings.'), false);
@@ -3682,6 +3685,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   encrypted at rest and never sent to browsers — the server mints short-lived tokens per session.
                 </p>
               </div>
+
+              <VoiceCreditsCard refreshSignal={voiceCreditsRefresh} />
 
               <form
                 onSubmit={handleSaveTranscription}
