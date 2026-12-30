@@ -6,6 +6,7 @@ import {
   isEmailConfigured,
   type EmailConfig,
 } from './config';
+import { recordEmailDelivery, type EmailCategory } from './logs';
 
 export interface EmailAttachment {
   filename: string;
@@ -21,6 +22,12 @@ export interface SendEmailInput {
   text: string;
   attachments?: EmailAttachment[];
   replyTo?: string;
+  /** Semantic category recorded in email_delivery_logs (metadata only). */
+  category?: EmailCategory;
+  /** User who initiated the email, if applicable. */
+  actorUserId?: string | null;
+  /** Target user account for the email, if applicable. */
+  targetUserId?: string | null;
 }
 
 export interface SendEmailResult {
@@ -133,29 +140,70 @@ export async function sendEmail(
   input: SendEmailInput,
   config: EmailConfig = getEmailConfig()
 ): Promise<SendEmailResult> {
-  if (!isEmailConfigured(config)) {
-    throw new EmailError('Email is not configured.', {
-      code: 'NOT_CONFIGURED',
-      safeMessage:
-        'Email is not configured. Set SMTP_USER and SMTP_PASS in .env.local and restart the server.',
-    });
-  }
-
-  const recipients = (Array.isArray(input.to) ? input.to : [input.to])
+  const startedAt = Date.now();
+  const category = input.category ?? 'other';
+  const rawRecipients = (Array.isArray(input.to) ? input.to : [input.to])
     .map((r) => String(r || '').trim())
     .filter(Boolean);
-  if (recipients.length === 0 || recipients.some((r) => !isPlausibleEmail(r))) {
-    throw new EmailError('Invalid recipient address.', {
-      code: 'INVALID_RECIPIENT',
-      safeMessage: 'Enter a valid recipient email address.',
+  const rawSubject = sanitizeSubject(input.subject);
+
+  if (!isEmailConfigured(config)) {
+    const safeMessage =
+      'Email is not configured. Set SMTP_USER and SMTP_PASS in .env.local and restart the server.';
+    await recordEmailDelivery({
+      category,
+      status: 'skipped',
+      recipient: rawRecipients,
+      subject: rawSubject,
+      errorCode: 'NOT_CONFIGURED',
+      errorSummary: safeMessage,
+      latencyMs: Date.now() - startedAt,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+    });
+    throw new EmailError('Email is not configured.', {
+      code: 'NOT_CONFIGURED',
+      safeMessage,
     });
   }
 
-  const subject = sanitizeSubject(input.subject);
+  const recipients = rawRecipients;
+  if (recipients.length === 0 || recipients.some((r) => !isPlausibleEmail(r))) {
+    const safeMessage = 'Enter a valid recipient email address.';
+    await recordEmailDelivery({
+      category,
+      status: 'failed',
+      recipient: recipients,
+      subject: rawSubject,
+      errorCode: 'INVALID_RECIPIENT',
+      errorSummary: safeMessage,
+      latencyMs: Date.now() - startedAt,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+    });
+    throw new EmailError('Invalid recipient address.', {
+      code: 'INVALID_RECIPIENT',
+      safeMessage,
+    });
+  }
+
+  const subject = rawSubject;
   if (!subject) {
+    const safeMessage = 'Email subject is required.';
+    await recordEmailDelivery({
+      category,
+      status: 'failed',
+      recipient: recipients,
+      subject: '',
+      errorCode: 'INVALID_SUBJECT',
+      errorSummary: safeMessage,
+      latencyMs: Date.now() - startedAt,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+    });
     throw new EmailError('Email subject is required.', {
       code: 'INVALID_SUBJECT',
-      safeMessage: 'Email subject is required.',
+      safeMessage,
     });
   }
 
@@ -183,18 +231,71 @@ export async function sendEmail(
     const info = (await transporter.sendMail(message)) as {
       messageId?: string;
       accepted?: unknown;
+      rejected?: unknown;
     };
+    const messageId = String(info?.messageId || '');
+    const accepted = Array.isArray(info?.accepted) ? info.accepted.map(String) : recipients;
+    const rejected = Array.isArray(info?.rejected) ? info.rejected.map(String) : [];
+
+    if (accepted.length === 0 && rejected.length > 0) {
+      const safeMessage = `Mail server rejected recipient(s): ${rejected.join(', ')}`;
+      await recordEmailDelivery({
+        category,
+        status: 'failed',
+        recipient: rejected,
+        subject,
+        messageId,
+        errorCode: 'RECIPIENT_REJECTED',
+        errorSummary: safeMessage,
+        latencyMs: Date.now() - startedAt,
+        actorUserId: input.actorUserId,
+        targetUserId: input.targetUserId,
+      });
+      throw new EmailError(safeMessage, {
+        code: 'RECIPIENT_REJECTED',
+        safeMessage,
+      });
+    }
+
+    await recordEmailDelivery({
+      category,
+      status: 'sent',
+      recipient: accepted,
+      subject,
+      messageId,
+      errorCode: rejected.length > 0 ? 'PARTIAL_REJECT' : '',
+      errorSummary:
+        rejected.length > 0 ? `Partially rejected: ${rejected.join(', ')}` : '',
+      latencyMs: Date.now() - startedAt,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+    });
+
     return {
       ok: true,
-      messageId: String(info?.messageId || ''),
-      accepted: Array.isArray(info?.accepted) ? info.accepted.map(String) : recipients,
+      messageId,
+      accepted,
     };
   } catch (err) {
+    if (err instanceof EmailError) {
+      throw err;
+    }
     const safeMessage = describeSmtpError(err);
     const code =
       (err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
         ? (err as { code: string }).code
         : '') || 'SEND_FAILED';
+    await recordEmailDelivery({
+      category,
+      status: 'failed',
+      recipient: recipients,
+      subject,
+      errorCode: code,
+      errorSummary: safeMessage,
+      latencyMs: Date.now() - startedAt,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+    });
     throw new EmailError(`Failed to send email: ${safeMessage}`, {
       code,
       safeMessage,

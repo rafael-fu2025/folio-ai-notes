@@ -14,6 +14,7 @@ import { registerSchema } from '@/lib/validation';
 import { enforceRateLimitAsync } from '@/lib/rateLimit';
 import { normalizeTier } from '@/lib/tiers';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { sendEmail, EmailError } from '@/lib/email/transport';
 import { welcomeEmail } from '@/lib/email/templates';
 import {
@@ -138,6 +139,9 @@ export async function POST(req: Request) {
           html: rendered.html,
           text: rendered.text,
           attachments: rendered.attachments,
+          category: 'welcome',
+          actorUserId: created.id,
+          targetUserId: created.id,
         });
       } catch (mailErr) {
         console.warn(
@@ -145,6 +149,17 @@ export async function POST(req: Request) {
           mailErr instanceof EmailError ? mailErr.safeMessage : mailErr instanceof Error ? mailErr.message : mailErr
         );
       }
+    } else {
+      await recordEmailDelivery({
+        category: 'welcome',
+        status: 'skipped',
+        recipient: created.email,
+        subject: 'Welcome to Folio',
+        errorCode: 'NOT_CONFIGURED',
+        errorSummary: 'SMTP email is not configured (set SMTP_USER and SMTP_PASS).',
+        actorUserId: created.id,
+        targetUserId: created.id,
+      });
     }
 
     return res;

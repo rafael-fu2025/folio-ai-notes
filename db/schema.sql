@@ -646,3 +646,29 @@ CREATE INDEX IF NOT EXISTS idx_user_feedback_created_at
   ON user_feedback (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_user_feedback_status_created
   ON user_feedback (status, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Outgoing email delivery logs (metadata only, migration 33)
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS email_delivery_logs (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  category       TEXT NOT NULL DEFAULT 'other',
+  status         TEXT NOT NULL CHECK (status IN ('sent', 'failed', 'skipped')),
+  recipient      TEXT NOT NULL DEFAULT '',
+  subject        TEXT NOT NULL DEFAULT '',
+  message_id     TEXT NOT NULL DEFAULT '',
+  error_code     TEXT NOT NULL DEFAULT '',
+  error_summary  TEXT NOT NULL DEFAULT '',
+  latency_ms     INT NOT NULL DEFAULT 0,
+  actor_user_id  UUID REFERENCES users(id) ON DELETE SET NULL,
+  target_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_created
+  ON email_delivery_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_status_created
+  ON email_delivery_logs (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_category_created
+  ON email_delivery_logs (category, created_at DESC);

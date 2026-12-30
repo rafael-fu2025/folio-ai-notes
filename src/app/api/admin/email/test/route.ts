@@ -4,6 +4,7 @@ import { apiError, assertSameOrigin, readJson } from '@/lib/api';
 import { adminEmailTestSchema } from '@/lib/validation';
 import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { getAppOrigin, isEmailConfigured, maskEmailConfig } from '@/lib/email/config';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { EmailError, isPlausibleEmail, sendEmail } from '@/lib/email/transport';
 import { testEmail } from '@/lib/email/templates';
 
@@ -41,6 +42,16 @@ export async function POST(req: Request) {
       );
     }
     if (!isEmailConfigured()) {
+      await recordEmailDelivery({
+        category: 'test',
+        status: 'skipped',
+        recipient: to,
+        subject: 'Folio test email',
+        errorCode: 'NOT_CONFIGURED',
+        errorSummary:
+          'Email is not configured. Set SMTP_USER and SMTP_PASS in .env.local and restart the server.',
+        actorUserId: admin.id,
+      });
       return NextResponse.json(
         {
           ok: false,
@@ -60,6 +71,8 @@ export async function POST(req: Request) {
         html: rendered.html,
         text: rendered.text,
         attachments: rendered.attachments,
+        category: 'test',
+        actorUserId: admin.id,
       });
       return NextResponse.json({ ok: true, message: `Test email sent to ${to}.` });
     } catch (mailErr) {

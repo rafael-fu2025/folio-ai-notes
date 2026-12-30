@@ -7,6 +7,7 @@ import { createOrReuseShareLink } from '@/lib/noteShare';
 import { shareEmailSchema } from '@/lib/validation';
 import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { EmailError, isPlausibleEmail, sendEmail } from '@/lib/email/transport';
 import { markdownExcerpt, shareNoteEmail } from '@/lib/email/templates';
 import { requireServiceUser } from '@/lib/serviceGuards';
@@ -32,6 +33,15 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       throw new HttpError(400, 'Enter a valid recipient email address.');
     }
     if (!isEmailConfigured()) {
+      await recordEmailDelivery({
+        category: 'note_share',
+        status: 'skipped',
+        recipient: body.to,
+        subject: 'Shared note from Folio',
+        errorCode: 'NOT_CONFIGURED',
+        errorSummary: 'Email is not configured. Ask an admin to set it up.',
+        actorUserId: user.id,
+      });
       throw new HttpError(503, 'Email is not configured. Ask an admin to set it up.');
     }
 
@@ -70,6 +80,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         text: rendered.text,
         attachments: rendered.attachments,
         replyTo: user.email || undefined,
+        category: 'note_share',
+        actorUserId: user.id,
       });
     } catch (mailErr) {
       const safeMessage =
