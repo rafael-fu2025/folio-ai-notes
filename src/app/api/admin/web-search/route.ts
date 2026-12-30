@@ -82,6 +82,7 @@ export async function POST(req: Request) {
       const override = getSerperEndpointOverride();
       const res = await searchWeb('test', 1, {
         apiKeys: keys,
+        keyStrategy: body.keyStrategy ?? stored.keyStrategy,
         telemetry: { userId: admin.id, feature: 'web_search' },
         ...(override ? override : {}),
       });

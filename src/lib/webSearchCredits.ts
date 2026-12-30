@@ -5,6 +5,12 @@
  * all valid keys configured in Admin Console → Web Search.
  */
 
+import {
+  DEFAULT_KEY_ROTATION_STRATEGY,
+  normalizeKeyRotationStrategy,
+  type KeyRotationStrategy,
+} from './keyRotationOptions';
+
 export type WebSearchRange = '24h' | '7d' | '30d' | 'all';
 export type WebSearchFeatureFilter = 'all' | 'web_search' | 'web_fetch';
 
@@ -25,6 +31,7 @@ export interface SerperKeyBalance {
 export interface SerperCreditsSummary {
   configured: boolean;
   source: 'admin' | 'env' | 'none';
+  keyStrategy: KeyRotationStrategy;
   totalKeys: number;
   validKeys: number;
   errorKeys: number;
@@ -126,7 +133,8 @@ export function parseSerperAccountPayload(payload: unknown): {
 /** Sum credit balances, QPS limits, and key health across a multi-key Serper pool. */
 export function aggregateSerperCredits(
   keys: SerperKeyBalance[],
-  source: 'admin' | 'env' | 'none'
+  source: 'admin' | 'env' | 'none',
+  keyStrategy: KeyRotationStrategy = DEFAULT_KEY_ROTATION_STRATEGY
 ): SerperCreditsSummary {
   let validKeys = 0;
   let errorKeys = 0;
@@ -158,6 +166,7 @@ export function aggregateSerperCredits(
   return {
     configured: keys.length > 0,
     source,
+    keyStrategy: normalizeKeyRotationStrategy(keyStrategy),
     totalKeys: keys.length,
     validKeys,
     errorKeys,

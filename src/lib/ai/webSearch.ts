@@ -2,6 +2,12 @@ import { safeFetchBuffer, UnsafeUrlError, validateOutboundUrl } from '@/lib/safe
 import { extractReadablePage } from '@/lib/readablePage';
 import { serperKeyFormatError } from '@/lib/webSearchConfig';
 import { getAiTelemetryContext, recordAiRequest } from '@/lib/ai/telemetry';
+import {
+  orderCandidateKeys,
+  recordKeyFailure,
+  recordKeySuccess,
+  type KeyRotationStrategy,
+} from '@/lib/keyRotation';
 
 export { serperKeyFormatError };
 
@@ -133,6 +139,8 @@ export interface SerperSearchOptions {
    * used as the only candidate.
    */
   apiKeys?: string[];
+  /** Multi-key routing strategy (failover, sticky, round_robin, random, least_used). */
+  keyStrategy?: KeyRotationStrategy;
   /** Override the endpoint (tests use a local mock server). */
   endpointUrl?: string;
   /** Allow loopback endpoints (only for local mock servers in tests). */
@@ -174,12 +182,13 @@ export async function searchWeb(
 ): Promise<WebSearchResponse> {
   const cleanQuery = (query || '').replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY_CHARS);
   if (!cleanQuery) throw new WebSearchError('Search query is required.');
-  const keys = candidateSerperKeys(opts);
-  if (keys.length === 0) {
+  const rawKeys = candidateSerperKeys(opts);
+  if (rawKeys.length === 0) {
     throw new WebSearchError(
       'Web search is not configured. Ask an admin to add a Serper API key in Admin Console → Web Search.'
     );
   }
+  const keys = orderCandidateKeys('serper', rawKeys, opts.keyStrategy);
 
   const endpoint = opts.endpointUrl || SERPER_SEARCH_URL;
   const body: Record<string, unknown> = { q: cleanQuery, num: Math.min(10, Math.max(1, limit)) };
@@ -248,6 +257,9 @@ export async function searchWeb(
         `The ${keyLabel} was rejected${detail ? ` (HTTP ${result.status}: ${detail})` : ` (HTTP ${result.status})`}.${hint}`,
         result.status
       );
+      recordKeyFailure('serper', apiKey, {
+        exhausted: result.status === 402 || /credit|quota|balance/i.test(detail || ''),
+      });
       // Try the next key when this one is rejected / out of credits.
       if (!isLastKey) continue;
       recordSearch('error', result.status, lastError.message);
@@ -260,6 +272,7 @@ export async function searchWeb(
           : 'The web search rate limit was reached. Try again shortly.',
         429
       );
+      recordKeyFailure('serper', apiKey, { exhausted: false });
       if (!isLastKey) continue;
       recordSearch('error', 429, lastError.message);
       throw lastError;
@@ -278,6 +291,7 @@ export async function searchWeb(
       recordSearch('error', result.status, msg);
       throw new WebSearchError(msg);
     }
+    recordKeySuccess('serper', apiKey);
     recordSearch('ok', result.status);
     return parseSerperResults(payload, cleanQuery, limit);
   }

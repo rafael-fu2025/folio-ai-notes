@@ -217,6 +217,8 @@ export const aiModelOptionSchema = z.object({
     .optional(),
 });
 
+const keyStrategySchema = z.enum(['failover', 'sticky', 'round_robin', 'random', 'least_used']);
+
 export const aiConfigSchema = z.object({
   provider: providerSchema.optional(),
   endpointUrl: z.string().trim().max(2000).optional(),
@@ -231,6 +233,7 @@ export const aiConfigSchema = z.object({
   models: z.array(aiModelOptionSchema).max(50).optional(),
   apiKey: z.string().max(4000).optional(),
   apiKeys: z.array(z.string().max(4000)).max(20).optional(),
+  apiKeyStrategy: keyStrategySchema.optional(),
   temperature: z.number().finite().min(0).max(2).optional(),
   tone: toneSchema.optional(),
   systemPrompt: z.string().max(20_000).optional(),
@@ -247,6 +250,7 @@ export const transcriptionConfigSchema = z.object({
   geminiApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearGeminiApiKeys: z.boolean().optional(),
   removeGeminiBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
+  geminiKeyStrategy: keyStrategySchema.optional(),
   geminiModel: z.string().trim().max(100).optional(),
   geminiTtsModel: z.string().trim().max(100).optional(),
   geminiVoice: z.string().trim().max(40).optional(),
@@ -255,6 +259,7 @@ export const transcriptionConfigSchema = z.object({
   fishApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearFishApiKeys: z.boolean().optional(),
   removeFishBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
+  fishKeyStrategy: keyStrategySchema.optional(),
   fishModel: z.string().trim().max(64).optional(),
   fishReferenceId: z.string().trim().max(128).optional(),
   elevenlabsApiKey: z.string().max(4000).optional(),
@@ -262,6 +267,7 @@ export const transcriptionConfigSchema = z.object({
   elevenlabsApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearElevenlabsApiKeys: z.boolean().optional(),
   removeElevenlabsBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
+  elevenlabsKeyStrategy: keyStrategySchema.optional(),
   elevenlabsVoiceId: z.string().trim().max(100).optional(),
   elevenlabsModelId: z.string().trim().max(100).optional(),
   ttsProviderOrder: z.array(z.enum(['gemini', 'fish', 'elevenlabs'])).max(6).optional(),
@@ -274,6 +280,7 @@ export const webSearchConfigSchema = z.object({
   serperApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearSerperApiKeys: z.boolean().optional(),
   removeSerperBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
+  keyStrategy: keyStrategySchema.optional(),
 });
 
 export const aiProfileSchema = z.object({

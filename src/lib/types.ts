@@ -201,6 +201,7 @@ export interface AiConfig {
   logoLibrary?: AiModelLogo[];
   apiKey: string;
   apiKeys?: string[];
+  apiKeyStrategy?: 'failover' | 'sticky' | 'round_robin' | 'random' | 'least_used';
   temperature: number;
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;
@@ -227,6 +228,7 @@ export interface AiProviderProfile {
   models?: AiModelOption[];
   apiKey: string;
   apiKeys: string[];
+  apiKeyStrategy?: 'failover' | 'sticky' | 'round_robin' | 'random' | 'least_used';
   temperature: number;
   tone: 'concise' | 'executive' | 'detailed';
   systemPrompt: string;

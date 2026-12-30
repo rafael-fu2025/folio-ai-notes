@@ -2,6 +2,7 @@ import { AiConfig, AiProviderProfile } from './types';
 import { isValidModelLogoDataUrl } from './modelLogo';
 import { sanitizeModelOptions } from './modelOptions';
 import { sanitizeLogoLibrary } from './logoLibrary';
+import { normalizeKeyRotationStrategy } from './keyRotationOptions';
 
 export function maskKeyHint(key: string | null | undefined): string | null {
   const trimmed = (key || '').trim();
@@ -51,6 +52,9 @@ export function maskAiConfig(
     models: visibleModels,
     apiKey: '',
     apiKeys: [],
+    ...(includeAdmin
+      ? { apiKeyStrategy: normalizeKeyRotationStrategy(config.apiKeyStrategy) }
+      : {}),
     temperature: config.temperature,
     tone: config.tone,
     systemPrompt: includeAdmin ? config.systemPrompt : '',
@@ -82,6 +86,7 @@ export function maskAiProviderProfile(
     endpointUrl: opts.includeEndpointUrl ? profile.endpointUrl : '',
     apiKey: '',
     apiKeys: [],
+    apiKeyStrategy: normalizeKeyRotationStrategy(profile.apiKeyStrategy),
     endpointConfigured: Boolean(profile.endpointUrl),
     hasApiKey: Boolean(profile.apiKey),
     apiKeyHint: maskKeyHint(profile.apiKey),
@@ -187,6 +192,11 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
       ? input.activeProfileId ?? null
       : existing.activeProfileId ?? null;
 
+  const apiKeyStrategy =
+    input.apiKeyStrategy !== undefined
+      ? normalizeKeyRotationStrategy(input.apiKeyStrategy)
+      : normalizeKeyRotationStrategy(existing.apiKeyStrategy);
+
   return {
     provider,
     endpointUrl,
@@ -196,6 +206,7 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
     models,
     apiKey,
     apiKeys,
+    apiKeyStrategy,
     temperature,
     tone,
     systemPrompt,

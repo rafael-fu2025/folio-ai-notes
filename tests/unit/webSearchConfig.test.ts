@@ -116,15 +116,26 @@ describe('webSearchConfig helpers', () => {
   });
 
   it('merges settings while preserving stored primary + backups', () => {
-    const existing: WebSearchConfig = { serperApiKey: 'stored-key', serperApiKeys: ['backup-1', 'backup-2'] };
+    const existing: WebSearchConfig = {
+      serperApiKey: 'stored-key',
+      serperApiKeys: ['backup-1', 'backup-2'],
+      keyStrategy: 'failover',
+    };
 
-    // Omitted fields preserve stored primary + backups
+    // Omitted fields preserve stored primary + backups + strategy
     expect(mergeWebSearchConfig({}, existing)).toEqual(existing);
+
+    // Updating strategy preserves stored keys
+    expect(mergeWebSearchConfig({ keyStrategy: 'round_robin' }, existing)).toEqual({
+      ...existing,
+      keyStrategy: 'round_robin',
+    });
 
     // Replacing the primary dedupes it out of the stored backups
     expect(mergeWebSearchConfig({ serperApiKey: 'backup-1' }, existing)).toEqual({
       serperApiKey: 'backup-1',
       serperApiKeys: ['backup-2'],
+      keyStrategy: 'failover',
     });
 
     // Non-empty backup list appends to stored backups (deduped)
@@ -158,10 +169,12 @@ describe('webSearchConfig helpers', () => {
     expect(mergeWebSearchConfig({ clearSerperApiKeys: true }, existing)).toEqual({
       serperApiKey: 'stored-key',
       serperApiKeys: [],
+      keyStrategy: 'failover',
     });
     expect(mergeWebSearchConfig({ clearSerperApiKey: true }, existing)).toEqual({
       serperApiKey: '',
       serperApiKeys: ['backup-1', 'backup-2'],
+      keyStrategy: 'failover',
     });
 
     // Blank primary keeps stored key
