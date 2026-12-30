@@ -2212,7 +2212,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           )}
 
           {section === 'ai' && (
-            <div className="max-w-3xl space-y-5">
+            <div className="max-w-6xl space-y-5">
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">Global AI Configuration</h1>
                 <p className="text-xs text-ink-500 dark:text-ink-400">
@@ -2244,7 +2244,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                     No saved providers yet. Give your current configuration a name below and click <strong>Save Profile</strong> so you can switch between providers anytime without losing keys or settings.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                     {aiProfiles.map((prof) => {
                       const isActive = savedAi.activeProfileId === prof.id;
                       const isEditing = editingProfileId === prof.id;
@@ -3363,7 +3363,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           )}
 
           {section === 'transcription' && (
-            <div className="max-w-3xl space-y-5 text-xs">
+            <div className="max-w-6xl space-y-5 text-xs">
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">Transcription</h1>
                 <p className="text-xs text-ink-500 dark:text-ink-400">
@@ -3637,7 +3637,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           )}
 
           {section === 'email' && (
-            <div className="max-w-3xl space-y-5 text-xs">
+            <div className="max-w-6xl space-y-5 text-xs">
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">Email</h1>
                 <p className="text-xs text-ink-500 dark:text-ink-400">
@@ -3672,95 +3672,97 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 </div>
               </div>
 
-              <div className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 shadow-sm">
-                <div className="font-semibold">SMTP connection (.env.local)</div>
-                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
-                  {[
-                    ['SMTP_HOST', emailDraft.host || '—'],
-                    ['SMTP_PORT', String(emailDraft.port)],
-                    ['SMTP_SECURE', emailDraft.secure ? 'true (TLS on connect)' : 'false (STARTTLS)'],
-                    ['SMTP_USER', emailDraft.user || '—'],
-                    ['SMTP_PASS', emailDraft.hasPassword ? '•••••••• (set)' : 'Not set'],
-                    ['SMTP_FROM', emailDraft.from || '—'],
-                    ['FOLIO_APP_URL', emailDraft.appUrl || '(uses request origin)'],
-                    ['EMAIL_LOGO_URL', emailDraft.logoUrl || '(embedded attachment)'],
-                    ['EMAIL_LOGO_DARK_URL', emailDraft.logoDarkUrl || '(same as light)'],
-                  ].map(([label, value]) => (
-                    <div key={label} className="flex items-baseline justify-between gap-3 border-b border-paper-200/70 dark:border-ink-800 pb-1.5">
-                      <dt className="font-mono text-[11px] text-ink-500 dark:text-ink-400">{label}</dt>
-                      <dd className="font-mono text-[11px] text-ink-900 dark:text-paper-100 truncate text-right">{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-                <p className="text-[11px] text-ink-500 dark:text-ink-400 leading-relaxed">
-                  Google requires 2-Step Verification for App Passwords: Google Account → Security → App Passwords → create
-                  one for “Folio”. Put your full Gmail address in <code className="font-mono">SMTP_USER</code> and the
-                  16-character App Password in <code className="font-mono">SMTP_PASS</code>. Restart the server after
-                  changing <code className="font-mono">.env.local</code>.
-                </p>
-              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div className="lg:col-span-7 p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 shadow-sm">
+                  <div className="font-semibold">SMTP connection (.env.local)</div>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2">
+                    {[
+                      ['SMTP_HOST', emailDraft.host || '—'],
+                      ['SMTP_PORT', String(emailDraft.port)],
+                      ['SMTP_SECURE', emailDraft.secure ? 'true (TLS on connect)' : 'false (STARTTLS)'],
+                      ['SMTP_USER', emailDraft.user || '—'],
+                      ['SMTP_PASS', emailDraft.hasPassword ? '•••••••• (set)' : 'Not set'],
+                      ['SMTP_FROM', emailDraft.from || '—'],
+                      ['FOLIO_APP_URL', emailDraft.appUrl || '(uses request origin)'],
+                      ['EMAIL_LOGO_URL', emailDraft.logoUrl || '(embedded attachment)'],
+                      ['EMAIL_LOGO_DARK_URL', emailDraft.logoDarkUrl || '(same as light)'],
+                    ].map(([label, value]) => (
+                      <div key={label} className="flex items-baseline justify-between gap-3 border-b border-paper-200/70 dark:border-ink-800 pb-1.5">
+                        <dt className="font-mono text-[11px] text-ink-500 dark:text-ink-400">{label}</dt>
+                        <dd className="font-mono text-[11px] text-ink-900 dark:text-paper-100 truncate text-right">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400 leading-relaxed">
+                    Google requires 2-Step Verification for App Passwords: Google Account → Security → App Passwords → create
+                    one for “Folio”. Put your full Gmail address in <code className="font-mono">SMTP_USER</code> and the
+                    16-character App Password in <code className="font-mono">SMTP_PASS</code>. Restart the server after
+                    changing <code className="font-mono">.env.local</code>.
+                  </p>
+                </div>
 
-              <form
-                onSubmit={handleTestEmail}
-                className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 shadow-sm"
-              >
-                <div className="font-semibold flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
-                  <span>Send test email</span>
-                </div>
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="flex-1 min-w-[220px]">
-                    <label htmlFor="admin-email-test-to" className="block font-semibold mb-1">
-                      Recipient
-                    </label>
-                    <input
-                      id="admin-email-test-to"
-                      type="email"
-                      value={emailTestTo}
-                      onChange={(e) => {
-                        setEmailTestTo(e.target.value);
-                        if (emailTest) setEmailTest(null);
-                      }}
-                      placeholder="you@example.com"
-                      className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
-                    />
+                <form
+                  onSubmit={handleTestEmail}
+                  className="lg:col-span-5 p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3 shadow-sm"
+                >
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>Send test email</span>
                   </div>
-                  <button
-                    type="submit"
-                    disabled={testingEmail || !emailDraft.configured}
-                    aria-busy={testingEmail}
-                    className="h-8 px-3.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
-                  >
-                    {testingEmail ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span>{testingEmail ? 'Sending…' : 'Send test email'}</span>
-                  </button>
-                </div>
-                {emailTest && (
-                  <div
-                    role={emailTest.ok ? 'status' : 'alert'}
-                    className={`p-2.5 r-control border text-[11px] ${
-                      emailTest.ok
-                        ? 'border-accent-600/30 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
-                        : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
-                    }`}
-                  >
-                    {emailTest.msg}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[200px]">
+                      <label htmlFor="admin-email-test-to" className="block font-semibold mb-1">
+                        Recipient
+                      </label>
+                      <input
+                        id="admin-email-test-to"
+                        type="email"
+                        value={emailTestTo}
+                        onChange={(e) => {
+                          setEmailTestTo(e.target.value);
+                          if (emailTest) setEmailTest(null);
+                        }}
+                        placeholder="you@example.com"
+                        className="w-full h-8 px-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={testingEmail || !emailDraft.configured}
+                      aria-busy={testingEmail}
+                      className="h-8 px-3.5 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 font-medium inline-flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+                    >
+                      {testingEmail ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>{testingEmail ? 'Sending…' : 'Send test email'}</span>
+                    </button>
                   </div>
-                )}
-                <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                  Sends a test message with the current SMTP settings so you can verify delivery and the Folio template
-                  styling in your inbox.
-                </p>
-              </form>
+                  {emailTest && (
+                    <div
+                      role={emailTest.ok ? 'status' : 'alert'}
+                      className={`p-2.5 r-control border text-[11px] ${
+                        emailTest.ok
+                          ? 'border-accent-600/30 bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
+                          : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      {emailTest.msg}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                    Sends a test message with the current SMTP settings so you can verify delivery and the Folio template
+                    styling in your inbox.
+                  </p>
+                </form>
+              </div>
             </div>
           )}
 
           {section === 'websearch' && (
-            <div className="max-w-3xl space-y-5 text-xs">
+            <div className="max-w-6xl space-y-5 text-xs">
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">Web Search</h1>
                 <p className="text-xs text-ink-500 dark:text-ink-400">
@@ -4000,7 +4002,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           )}
 
           {section === 'system' && (
-            <div className="max-w-3xl space-y-5 text-xs">
+            <div className="max-w-6xl space-y-5 text-xs">
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">System &amp; Security</h1>
                 <p className="text-xs text-ink-500 dark:text-ink-400">
