@@ -8,12 +8,13 @@ export const metadata: Metadata = {
   description: 'Choose a new password for your Folio account.',
 };
 
-export default function ResetPasswordPage({
+export default async function ResetPasswordPage({
   searchParams,
 }: {
-  searchParams?: { token?: string | string[] };
+  searchParams?: Promise<{ token?: string | string[] }>;
 }) {
-  const raw = searchParams?.token;
+  const resolved = searchParams ? await searchParams : undefined;
+  const raw = resolved?.token;
   const token = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw[0] || '' : '';
   return <ResetPasswordForm token={token} />;
 }

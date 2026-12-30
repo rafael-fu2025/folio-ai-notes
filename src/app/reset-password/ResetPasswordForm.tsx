@@ -19,18 +19,28 @@ interface Props {
 type Status = 'checking' | 'ready' | 'invalid' | 'done';
 
 function passwordIssue(password: string): string | null {
-  if (password.length < 6) return 'Password must be at least 6 characters.';
+  if (password.length < 10) return 'Password must be at least 10 characters.';
   if (password.length > 128) return 'Password is too long.';
   return null;
 }
 
-export function ResetPasswordForm({ token }: Props) {
-  const [status, setStatus] = useState<Status>(token ? 'checking' : 'invalid');
+export function ResetPasswordForm({ token: initialToken }: Props) {
+  const [token, setToken] = useState(() => initialToken.trim());
+  const [status, setStatus] = useState<Status>(initialToken.trim() ? 'checking' : 'invalid');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (token || typeof window === 'undefined') return;
+    const fromUrl = new URLSearchParams(window.location.search).get('token')?.trim() || '';
+    if (fromUrl) {
+      setToken(fromUrl);
+      setStatus('checking');
+    }
+  }, [token]);
 
   const hasToken = useMemo(() => token.trim().length > 0, [token]);
 
@@ -79,8 +89,11 @@ export function ResetPasswordForm({ token }: Props) {
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean };
       if (!res.ok || !data.ok) {
-        setErr(data.error || 'This reset link is invalid or has expired.');
-        if (res.status === 400) setStatus('invalid');
+        const msg = data.error || 'This reset link is invalid or has expired.';
+        setErr(msg);
+        if (res.status === 400 && /reset link|invalid|expired/i.test(msg) && !/password/i.test(msg)) {
+          setStatus('invalid');
+        }
         return;
       }
       setPassword('');
@@ -201,14 +214,14 @@ export function ResetPasswordForm({ token }: Props) {
                       id="folio-reset-password"
                       type={showPassword ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={10}
                       autoComplete="new-password"
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
                         if (err) setErr(null);
                       }}
-                      placeholder="At least 6 characters"
+                      placeholder="At least 10 characters"
                       className="w-full h-10 pl-3 pr-9 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
                     />
                     <button
@@ -237,7 +250,7 @@ export function ResetPasswordForm({ token }: Props) {
                     id="folio-reset-confirm"
                     type={showPassword ? 'text' : 'password'}
                     required
-                    minLength={6}
+                    minLength={10}
                     autoComplete="new-password"
                     value={confirm}
                     onChange={(e) => {
