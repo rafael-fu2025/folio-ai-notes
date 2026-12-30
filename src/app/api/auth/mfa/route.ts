@@ -9,6 +9,7 @@ import {
   buildOtpAuthUri,
   findMatchingRecoveryHashIndex,
   generateRecoveryCodes,
+  generateTotpQrDataUrl,
   generateTotpSecret,
   hashRecoveryCode,
   verifyTotpCode,
@@ -78,10 +79,16 @@ export async function POST(req: Request) {
         `UPDATE users SET mfa_pending_secret_enc = $1 WHERE id = $2`,
         [enc, user.id]
       );
-      return NextResponse.json({
-        secret,
-        otpauthUri: buildOtpAuthUri(user.email, secret, 'Folio'),
-      });
+      const otpauthUri = buildOtpAuthUri(user.email, secret, 'Folio');
+      const qrDataUrl = await generateTotpQrDataUrl(otpauthUri);
+      return NextResponse.json(
+        {
+          secret,
+          otpauthUri,
+          qrDataUrl,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     if (body.action === 'enable') {

@@ -52,7 +52,11 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
   const [mfaRecoveryRemaining, setMfaRecoveryRemaining] = useState(0);
   const [mfaBusy, setMfaBusy] = useState(false);
   const [mfaErr, setMfaErr] = useState<string | null>(null);
-  const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [mfaSetup, setMfaSetup] = useState<{
+    secret: string;
+    otpauthUri: string;
+    qrDataUrl?: string;
+  } | null>(null);
   const [mfaVerifyCode, setMfaVerifyCode] = useState('');
   const [mfaRecoveryCodes, setMfaRecoveryCodes] = useState<string[] | null>(null);
   const [mfaDisableOpen, setMfaDisableOpen] = useState(false);
@@ -208,7 +212,11 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
         setMfaErr(data.error || 'Could not start two-factor setup.');
         return;
       }
-      setMfaSetup({ secret: data.secret, otpauthUri: data.otpauthUri });
+      setMfaSetup({
+        secret: data.secret,
+        otpauthUri: data.otpauthUri,
+        qrDataUrl: typeof data.qrDataUrl === 'string' ? data.qrDataUrl : undefined,
+      });
       setMfaVerifyCode('');
     } catch {
       setMfaErr('Network error while starting two-factor setup.');
@@ -800,37 +808,65 @@ export function SettingsModal({ open, initialTab = 'recipes', onClose, onToast }
                     )}
 
                     {!mfaEnabled && mfaSetup && (
-                      <form onSubmit={handleEnableMfa} className="space-y-2.5 pt-1">
-                        <div className="p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-semibold">1. Add setup key to your authenticator app</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard?.writeText(mfaSetup.secret);
-                                onToast('Secret key copied');
-                              }}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-600 dark:text-emerald-400 hover:underline"
-                            >
-                              <Copy className="w-3 h-3" />
-                              Copy Key
-                            </button>
+                      <form onSubmit={handleEnableMfa} className="space-y-3 pt-1">
+                        <div className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 space-y-3">
+                          <div>
+                            <div className="text-[11px] font-semibold">
+                              1. Scan this QR code with your authenticator app
+                            </div>
+                            <p className="text-[10px] text-ink-500 dark:text-ink-400 mt-0.5">
+                              Works with Google Authenticator, Apple Passwords, 1Password, Authy, Bitwarden, or Microsoft Authenticator.
+                            </p>
                           </div>
-                          <div className="px-2.5 py-1.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] tracking-wider break-all select-all">
-                            {mfaSetup.secret}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] text-ink-500 dark:text-ink-400">
-                            <span>Type: Time-based (TOTP, 6 digits, 30s)</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard?.writeText(mfaSetup.otpauthUri);
-                                onToast('otpauth:// URI copied');
-                              }}
-                              className="text-accent-600 dark:text-emerald-400 hover:underline"
-                            >
-                              Copy otpauth:// URI
-                            </button>
+
+                          <div className="flex flex-col sm:flex-row items-center sm:items-start gap-3">
+                            {mfaSetup.qrDataUrl && (
+                              <div className="shrink-0 p-2.5 rounded-lg bg-white border border-paper-200 dark:border-ink-700 shadow-sm">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={mfaSetup.qrDataUrl}
+                                  alt="Two-factor authentication QR code for your authenticator app"
+                                  width={168}
+                                  height={168}
+                                  className="w-[168px] h-[168px] block"
+                                />
+                              </div>
+                            )}
+
+                            <div className="flex-1 min-w-0 w-full space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-medium text-ink-600 dark:text-paper-300">
+                                  Can&apos;t scan? Enter setup key manually:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(mfaSetup.secret);
+                                    onToast('Secret key copied');
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-600 dark:text-emerald-400 hover:underline shrink-0"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  Copy Key
+                                </button>
+                              </div>
+                              <div className="px-2.5 py-1.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] tracking-wider break-all select-all">
+                                {mfaSetup.secret.replace(/(.{4})/g, '$1 ').trim()}
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-ink-500 dark:text-ink-400">
+                                <span>Time-based (TOTP · 6 digits · 30s)</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard?.writeText(mfaSetup.otpauthUri);
+                                    onToast('otpauth:// URI copied');
+                                  }}
+                                  className="text-accent-600 dark:text-emerald-400 hover:underline"
+                                >
+                                  Copy otpauth:// URI
+                                </button>
+                              </div>
+                            </div>
                           </div>
                         </div>
 
