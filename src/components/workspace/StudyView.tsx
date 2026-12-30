@@ -35,7 +35,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Flashcard, Note } from '@/lib/types';
-import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import {
@@ -59,6 +58,9 @@ import {
 interface Props {
   notes: Note[];
   activeNoteId: string | null;
+  /** Study source note, owned by the workspace header selector. */
+  studyNoteId: string;
+  onStudyNoteChange: (id: string) => void;
   /** Model chosen in the AI chat; study generation uses it when set. */
   model?: string;
   onToast: (msg: string) => void;
@@ -248,7 +250,14 @@ const WAVE_HEIGHTS = Array.from({ length: 37 }, (_, i) => {
   return Math.round(6 + envelope * (14 + 10 * Math.abs(Math.cos(dist * Math.PI * 2.2))));
 });
 
-export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
+export function StudyView({
+  notes,
+  activeNoteId,
+  studyNoteId,
+  onStudyNoteChange,
+  model,
+  onToast,
+}: Props) {
   /** Below the Tailwind `md` breakpoint: compact mobile study layout. */
   const isMobile = useMediaQuery('(max-width: 767px)');
   const [tab, setTabState] = useState<StudyTab>(() =>
@@ -275,9 +284,6 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
-  const [selectedNoteId, setSelectedNoteId] = useState<string>(
-    activeNoteId || notes.find((n) => !n.archived && !n.isPrivate)?.id || ''
-  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [, setLocalStats] = useState<LocalStudyStats>({
@@ -357,8 +363,8 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   );
 
   const selectedNote = useMemo(
-    () => availableNotes.find((n) => n.id === selectedNoteId) || availableNotes[0] || null,
-    [availableNotes, selectedNoteId]
+    () => availableNotes.find((n) => n.id === studyNoteId) || availableNotes[0] || null,
+    [availableNotes, studyNoteId]
   );
   const selectedNoteKey = selectedNote?.id || '';
 
@@ -409,14 +415,14 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   // Keep the selection valid if notes change.
   useEffect(() => {
     if (availableNotes.length === 0) return;
-    if (!availableNotes.some((n) => n.id === selectedNoteId)) {
+    if (!availableNotes.some((n) => n.id === studyNoteId)) {
       const preferred =
         activeNoteId && availableNotes.some((n) => n.id === activeNoteId)
           ? activeNoteId
           : availableNotes[0].id;
-      setSelectedNoteId(preferred);
+      onStudyNoteChange(preferred);
     }
-  }, [availableNotes, activeNoteId, selectedNoteId]);
+  }, [availableNotes, activeNoteId, studyNoteId, onStudyNoteChange]);
 
   const scopedCards = useMemo(() => {
     if (noteOnly && selectedNote) {
@@ -1484,12 +1490,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
           isMobile && tab === 'tutor' ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3 sm:space-y-5'
         }`}
       >
-        <header className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <header className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-accent-700 dark:text-emerald-400">
-              Study Mode
-            </p>
-            <h1 className="mt-0.5 flex items-center gap-1.5 text-xl font-semibold tracking-tight text-ink-950 dark:text-paper-50 sm:mt-1 sm:gap-2 sm:text-2xl">
+            <h1 className="flex items-center gap-1.5 text-xl font-semibold tracking-tight text-ink-950 dark:text-paper-50 sm:gap-2 sm:text-2xl">
               <GraduationCap className="h-5 w-5 text-accent-600 dark:text-emerald-400 sm:h-6 sm:w-6" aria-hidden="true" />
               <span>Study desk</span>
             </h1>
@@ -1499,31 +1502,15 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             </p>
           </div>
 
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              className="hidden h-9 w-9 shrink-0 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 text-ink-500 dark:text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800 sm:inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
-            >
-              <Keyboard className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <div className="min-w-0 flex-1 sm:w-64">
-              <CustomSelect
-                value={selectedNote?.id || ''}
-                onChange={(v) => setSelectedNoteId(v)}
-                size="md"
-                fullWidth
-                placeholder="Choose a note..."
-                ariaLabel="Study source note"
-                options={availableNotes.map((n) => ({
-                  value: n.id,
-                  label: n.title || 'Untitled',
-                }))}
-              />
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="hidden h-9 w-9 shrink-0 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 text-ink-500 dark:text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800 sm:inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
+          >
+            <Keyboard className="h-4 w-4" aria-hidden="true" />
+          </button>
         </header>
 
         {/* Compact visual-only Study Desk overview bar */}

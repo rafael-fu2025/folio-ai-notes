@@ -946,6 +946,8 @@ export function FolioWorkspace() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   /** Note whose public share link is being emailed via the Email Share Link modal. */
   const [emailShareNoteId, setEmailShareNoteId] = useState<string | null>(null);
+  /** Study source note, chosen from the workspace header while in Study Mode. */
+  const [studyNoteId, setStudyNoteId] = useState('');
   const [liveSpeaker, setLiveSpeaker] = useState('You');
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
   const [editingSpeakerVal, setEditingSpeakerVal] = useState('');
@@ -4479,6 +4481,26 @@ export function FolioWorkspace() {
                   />
               </div>
             )}
+            {store.view === 'study' && (
+              <div className="min-w-0 flex-1 md:flex-none md:max-w-[260px] overflow-hidden">
+                <CustomSelect
+                  value={studyNoteId}
+                  onChange={(v) => setStudyNoteId(v)}
+                  variant="ghost"
+                  fullWidth
+                  leadingIcon={<BookOpen className="w-3.5 h-3.5" />}
+                  menuWidthClass="min-w-[220px]"
+                  ariaLabel="Study source note"
+                  placeholder="Choose a note..."
+                  options={store.notes
+                    .filter((n) => !n.archived && !n.isPrivate)
+                    .map((n) => ({
+                      value: n.id,
+                      label: n.title || 'Untitled',
+                    }))}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -5005,6 +5027,8 @@ export function FolioWorkspace() {
             <StudyView
               notes={store.notes}
               activeNoteId={store.activeNoteId}
+              studyNoteId={studyNoteId}
+              onStudyNoteChange={setStudyNoteId}
               model={activeChatModelId || undefined}
               onToast={showToast}
             />
