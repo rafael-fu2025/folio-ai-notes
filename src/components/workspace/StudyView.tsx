@@ -1004,29 +1004,46 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
 
   const synthesizeGeminiVoice = async (noteId: string, script: string, epoch: number) => {
     let nextUrl: string | null = null;
-    let ttsErr = '';
-    try {
-      const ttsRes = await fetch('/api/ai/study/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: script, noteId }),
-      });
+    let lastRealErr = '';
+    let attemptedCount = 0;
+    const providers = ['gemini', 'fish', 'elevenlabs'] as const;
+
+    // Try every provider sequentially with its own fresh request budget so a
+    // slow/rate-limited Gemini call never prevents Fish Audio or ElevenLabs
+    // from running, and never show an error until all three have been tried.
+    for (const provider of providers) {
       if (noteEpochRef.current !== epoch) return;
-      if (ttsRes.ok) {
-        const blob = await ttsRes.blob();
+      try {
+        const ttsRes = await fetch('/api/ai/study/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: script, noteId, provider }),
+        });
         if (noteEpochRef.current !== epoch) return;
-        if (blob.size > 0) {
-          nextUrl = URL.createObjectURL(blob);
-        } else {
-          ttsErr = 'Gemini returned empty audio. Try retrying.';
+        if (ttsRes.ok) {
+          const blob = await ttsRes.blob();
+          if (noteEpochRef.current !== epoch) return;
+          if (blob.size > 0) {
+            nextUrl = URL.createObjectURL(blob);
+            break;
+          }
+          attemptedCount += 1;
+          lastRealErr = 'Voice provider returned empty audio.';
+          continue;
         }
-      } else {
-        const errData = await readJsonSafe<{ error?: string }>(ttsRes);
-        ttsErr = errData.error || 'Gemini voice is unavailable right now.';
+        const errData = await readJsonSafe<{ error?: string; skipped?: boolean }>(ttsRes);
+        if (errData.skipped) {
+          // Provider not configured — silently fall through to the next backup.
+          continue;
+        }
+        attemptedCount += 1;
+        lastRealErr = errData.error || 'Voice provider is unavailable right now.';
+      } catch {
+        attemptedCount += 1;
+        lastRealErr = 'Network error while generating voice audio.';
       }
-    } catch {
-      ttsErr = 'Network error while generating Gemini voice.';
     }
+
     if (noteEpochRef.current !== epoch) {
       if (nextUrl) URL.revokeObjectURL(nextUrl);
       return;
@@ -1041,7 +1058,13 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     } else {
       setAudioObjectUrl(null);
       setAudioSource(null);
-      setAudioError(ttsErr || 'Gemini voice could not be generated.');
+      setAudioError(
+        attemptedCount === 0
+          ? 'No voice provider is configured. Ask an admin to configure Gemini, Fish Audio, or ElevenLabs in Admin Console → Transcription.'
+          : attemptedCount > 1
+          ? 'All configured voice providers failed. Try again shortly.'
+          : lastRealErr || 'Voice audio could not be generated.'
+      );
     }
   };
 
@@ -2698,7 +2721,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     onClick={() => void handleRetryGeminiVoice()}
                     className="rounded-md border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-ink-900 dark:text-red-300 dark:hover:bg-red-950/60"
                   >
-                    Retry Gemini voice
+                    Retry voice
                   </button>
                 )}
               </div>
@@ -2726,7 +2749,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   {loadingSavedAudio && !generatingAudio
                     ? 'Loading saved overview...'
                     : audioStage === 'voice'
-                    ? 'Creating studio voice with Gemini...'
+                    ? 'Creating studio voice...'
                     : 'Reading your note and writing narration...'}
                 </div>
               </div>
@@ -2783,9 +2806,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     aria-busy={audioLoading}
                     aria-label={
                       audioLoading
-                        ? 'Loading Gemini voice audio'
+                        ? 'Loading voice audio'
                         : !audioReady
-                        ? 'Gemini voice unavailable'
+                        ? 'Voice unavailable'
                         : speaking
                         ? paused
                           ? 'Resume playback'
@@ -2794,9 +2817,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     }
                     title={
                       audioLoading
-                        ? 'Preparing Gemini voice...'
+                        ? 'Preparing voice overview...'
                         : !audioReady
-                        ? 'Gemini voice is not ready'
+                        ? 'Voice audio is not ready'
                         : undefined
                     }
                     className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-600 text-paper-50 shadow-sm transition-colors hover:bg-accent-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-emerald-500 dark:text-ink-950 dark:hover:bg-emerald-400"

@@ -30,9 +30,9 @@ import { requireServiceUser } from '@/lib/serviceGuards';
 import { recordAiRequest } from '@/lib/ai/telemetry';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-const TTS_TIMEOUT_MS = 60_000;
-const TTS_RATE_LIMIT = { max: 30, windowMs: 60_000 };
+const TTS_RATE_LIMIT = { max: 60, windowMs: 60_000 };
 
 interface GeminiErrorBody {
   error?: { message?: string; status?: string };
@@ -110,6 +110,26 @@ export async function POST(req: Request) {
     const keys = getGeminiApiKeys(cfg);
     const fishKeys = getFishApiKeys(cfg);
     const elevenlabsKeys = getElevenLabsApiKeys(cfg);
+    const requestedProvider = body.provider || 'auto';
+
+    if (requestedProvider === 'gemini' && keys.length === 0) {
+      return NextResponse.json(
+        { skipped: true, error: 'Gemini TTS is not configured.' },
+        { status: 503 }
+      );
+    }
+    if (requestedProvider === 'fish' && fishKeys.length === 0) {
+      return NextResponse.json(
+        { skipped: true, error: 'Fish Audio TTS is not configured.' },
+        { status: 503 }
+      );
+    }
+    if (requestedProvider === 'elevenlabs' && elevenlabsKeys.length === 0) {
+      return NextResponse.json(
+        { skipped: true, error: 'ElevenLabs TTS is not configured.' },
+        { status: 503 }
+      );
+    }
 
     if (keys.length === 0 && fishKeys.length === 0 && elevenlabsKeys.length === 0) {
       throw new HttpError(
@@ -117,6 +137,22 @@ export async function POST(req: Request) {
         'No voice provider is configured. Ask an admin to add a Gemini, Fish Audio, or ElevenLabs API key in Admin Console → Transcription.'
       );
     }
+
+    const tryGemini = requestedProvider === 'auto' || requestedProvider === 'gemini';
+    const tryFish = requestedProvider === 'auto' || requestedProvider === 'fish';
+    const tryEleven = requestedProvider === 'auto' || requestedProvider === 'elevenlabs';
+
+    const hasBackupAfterGemini = fishKeys.length > 0 || elevenlabsKeys.length > 0;
+    const geminiAttemptTimeoutMs =
+      requestedProvider === 'gemini'
+        ? hasBackupAfterGemini
+          ? 25_000
+          : 50_000
+        : hasBackupAfterGemini
+        ? 18_000
+        : 50_000;
+    const fishAttemptTimeoutMs = requestedProvider === 'fish' ? 52_000 : 25_000;
+    const elevenAttemptTimeoutMs = requestedProvider === 'elevenlabs' ? 52_000 : 25_000;
 
     const voice = body.voice ? normalizeGeminiVoice(body.voice) : normalizeGeminiVoice(cfg.geminiVoice);
     const configuredModel = normalizeGeminiTtsModel(cfg.geminiTtsModel);
@@ -129,7 +165,7 @@ export async function POST(req: Request) {
     let lastProvider: 'gemini' | 'fish' | 'elevenlabs' = 'gemini';
 
     // 1. Primary: Gemini TTS
-    if (keys.length > 0) {
+    if (tryGemini && keys.length > 0) {
       const payload = buildGeminiTtsRequest(text, voice);
       const geminiStartedAt = Date.now();
       let geminiModelTried = configuredModel;
@@ -143,7 +179,7 @@ export async function POST(req: Request) {
           const key = keys[i];
           const hasMoreKeys = i < keys.length - 1;
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+          const timer = setTimeout(() => controller.abort(), geminiAttemptTimeoutMs);
           try {
             const res = await fetch(
               `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent`,
@@ -254,7 +290,7 @@ export async function POST(req: Request) {
     }
 
     // 2. Backup #1: Fish Audio (fish.audio) — rotates across primary + backup keys
-    if (fishKeys.length > 0) {
+    if (tryFish && fishKeys.length > 0) {
       const fishModel = normalizeFishTtsModel(cfg.fishModel);
       const fishRef = normalizeFishReferenceId(cfg.fishReferenceId);
       const fishStartedAt = Date.now();
@@ -266,7 +302,7 @@ export async function POST(req: Request) {
           text,
           model: fishModel,
           referenceId: fishRef,
-          timeoutMs: TTS_TIMEOUT_MS,
+          timeoutMs: fishAttemptTimeoutMs,
         });
 
         if (fishRes.ok) {
@@ -325,7 +361,7 @@ export async function POST(req: Request) {
     }
 
     // 3. Backup #2: ElevenLabs — rotates across primary + backup keys
-    if (elevenlabsKeys.length > 0) {
+    if (tryEleven && elevenlabsKeys.length > 0) {
       const elevenModel = normalizeElevenLabsModel(cfg.elevenlabsModelId);
       const elevenVoice = normalizeElevenLabsVoiceId(cfg.elevenlabsVoiceId);
       const elevenStartedAt = Date.now();
@@ -337,7 +373,7 @@ export async function POST(req: Request) {
           text,
           voiceId: elevenVoice,
           modelId: elevenModel,
-          timeoutMs: TTS_TIMEOUT_MS,
+          timeoutMs: elevenAttemptTimeoutMs,
         });
 
         if (elevenRes.ok) {

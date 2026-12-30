@@ -388,6 +388,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [savingManage, setSavingManage] = useState(false);
   const [userQuery, setUserQuery] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersPageSize, setUsersPageSize] = useState(10);
   const [busyUserAction, setBusyUserAction] = useState<string | null>(null);
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [auditTotal, setAuditTotal] = useState(0);
@@ -2157,6 +2159,12 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       );
     });
   }, [users, userQuery, userStatusFilter]);
+  const usersTotalPages = Math.max(1, Math.ceil(filteredUsers.length / usersPageSize));
+  const safeUsersPage = Math.min(usersPage, usersTotalPages);
+  const pagedUsers = useMemo(() => {
+    const start = (safeUsersPage - 1) * usersPageSize;
+    return filteredUsers.slice(start, start + usersPageSize);
+  }, [filteredUsers, safeUsersPage, usersPageSize]);
   const manageUser = manageUserId ? users.find((u) => u.id === manageUserId) || null : null;
 
   if (loading) {
@@ -3161,7 +3169,10 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   <input
                     type="text"
                     value={userQuery}
-                    onChange={(e) => setUserQuery(e.target.value)}
+                    onChange={(e) => {
+                      setUserQuery(e.target.value);
+                      setUsersPage(1);
+                    }}
                     placeholder="Search name or email..."
                     aria-label="Search users"
                     className="w-full h-8 pl-8 pr-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600"
@@ -3170,7 +3181,10 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 <div className="w-40">
                   <CustomSelect
                     value={userStatusFilter}
-                    onChange={(v) => setUserStatusFilter(v as 'all' | 'active' | 'disabled')}
+                    onChange={(v) => {
+                      setUserStatusFilter(v as 'all' | 'active' | 'disabled');
+                      setUsersPage(1);
+                    }}
                     size="sm"
                     fullWidth
                     ariaLabel="Filter accounts by status"
@@ -3207,7 +3221,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                         </td>
                       </tr>
                     ) : (
-                      filteredUsers.map((u) => {
+                      pagedUsers.map((u) => {
                         const isOwner = u.role === 'owner';
                         const isSelf = u.id === adminUser?.id;
                         const disabled = u.status === 'disabled';
@@ -3410,6 +3424,64 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                     )}
                   </tbody>
                 </table>
+                {filteredUsers.length > 0 && (
+                  <div className="px-4 py-2.5 border-t border-paper-200 dark:border-ink-800 bg-paper-50/60 dark:bg-ink-950/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-600 dark:text-ink-400">
+                    <div>
+                      Showing{' '}
+                      <span className="font-medium text-ink-900 dark:text-paper-100 tabular-nums">
+                        {(safeUsersPage - 1) * usersPageSize + 1}–
+                        {Math.min(filteredUsers.length, safeUsersPage * usersPageSize)}
+                      </span>{' '}
+                      of{' '}
+                      <span className="font-medium text-ink-900 dark:text-paper-100 tabular-nums">
+                        {filteredUsers.length.toLocaleString()}
+                      </span>{' '}
+                      account{filteredUsers.length === 1 ? '' : 's'}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <CustomSelect
+                        ariaLabel="Accounts per page"
+                        size="sm"
+                        align="right"
+                        value={String(usersPageSize)}
+                        onChange={(v) => {
+                          setUsersPageSize(Number(v));
+                          setUsersPage(1);
+                        }}
+                        options={[
+                          { value: '10', label: '10 / page' },
+                          { value: '25', label: '25 / page' },
+                          { value: '50', label: '50 / page' },
+                        ]}
+                      />
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={safeUsersPage <= 1}
+                          onClick={() => setUsersPage((p) => Math.max(1, p - 1))}
+                          aria-label="Previous accounts page"
+                          className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Prev</span>
+                        </button>
+                        <span className="px-2 tabular-nums text-[11px]">
+                          {safeUsersPage} / {usersTotalPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeUsersPage >= usersTotalPages}
+                          onClick={() => setUsersPage((p) => Math.min(usersTotalPages, p + 1))}
+                          aria-label="Next accounts page"
+                          className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

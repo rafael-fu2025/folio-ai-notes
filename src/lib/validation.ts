@@ -417,6 +417,7 @@ export const aiStudyTtsSchema = z.object({
   text: z.string().trim().min(1).max(8000),
   voice: z.string().trim().max(40).optional(),
   noteId: uuidSchema.optional(),
+  provider: z.enum(['auto', 'gemini', 'fish', 'elevenlabs']).optional(),
 });
 
 export const aiRecipeRunSchema = z.object({
