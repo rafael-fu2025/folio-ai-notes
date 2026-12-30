@@ -10,6 +10,7 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface Props {
@@ -29,6 +30,8 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
   const [status, setStatus] = useState<Status>(initialToken.trim() ? 'checking' : 'invalid');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -55,8 +58,12 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
         const res = await fetch(`/api/auth/reset-password?token=${encodeURIComponent(token)}`, {
           cache: 'no-store',
         });
-        const data = (await res.json().catch(() => ({}))) as { valid?: boolean };
+        const data = (await res.json().catch(() => ({}))) as {
+          valid?: boolean;
+          mfaRequired?: boolean;
+        };
         if (cancelled) return;
+        setMfaRequired(Boolean(data.mfaRequired));
         setStatus(res.ok && data.valid ? 'ready' : 'invalid');
       } catch {
         if (!cancelled) setStatus('invalid');
@@ -79,16 +86,30 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
       setErr('Passwords do not match.');
       return;
     }
+    if (mfaRequired && !totpCode.trim()) {
+      setErr('Enter your 6-digit authenticator code or a recovery code.');
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
+      const payload: { token: string; password: string; totpCode?: string } = {
+        token,
+        password,
+      };
+      if (totpCode.trim()) payload.totpCode = totpCode.trim();
       const res = await fetch('/api/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, password }),
+        body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; ok?: boolean };
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        ok?: boolean;
+        mfaRequired?: boolean;
+      };
       if (!res.ok || !data.ok) {
+        if (data.mfaRequired) setMfaRequired(true);
         const msg = data.error || 'This reset link is invalid or has expired.';
         setErr(msg);
         if (res.status === 400 && /reset link|invalid|expired/i.test(msg) && !/password/i.test(msg)) {
@@ -98,6 +119,7 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
       }
       setPassword('');
       setConfirm('');
+      setTotpCode('');
       setStatus('done');
     } catch {
       setErr('Network error while resetting your password.');
@@ -170,7 +192,7 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
                   Password updated
                 </h1>
                 <p className="text-xs text-ink-600 dark:text-ink-400">
-                  Your password has been changed and you are signed in. Other sessions were signed out.
+                  Your password has been changed and all existing sessions were signed out for your security.
                 </p>
               </div>
               <div
@@ -178,13 +200,17 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
                 className="p-2.5 r-control text-xs text-accent-700 dark:text-emerald-300 bg-accent-50 dark:bg-accent-900/40 border border-accent-600/25 flex items-start gap-2"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>You can continue to your workspace now.</span>
+                <span>
+                  {mfaRequired
+                    ? 'Sign in with your new password and authenticator code to continue.'
+                    : 'Sign in with your new password to continue.'}
+                </span>
               </div>
               <Link
                 href="/"
                 className="w-full h-10 px-4 r-control text-xs font-medium text-white inline-flex items-center justify-center gap-2 border border-white/25 dark:border-emerald-300/20 bg-gradient-to-b from-[#3a7363] via-accent-600 to-accent-700 hover:from-[#407e6d] hover:via-[#2a5448] hover:to-[#1e3f35] shadow-[0_8px_20px_-6px_rgba(47,93,80,0.55),0_1px_0_rgba(255,255,255,0.38)_inset,0_-1px_0_rgba(0,0,0,0.22)_inset] transition-all"
               >
-                <span>Continue to Folio</span>
+                <span>Sign in with new password</span>
               </Link>
             </div>
           )}
@@ -197,7 +223,7 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
                   Choose a new password
                 </h1>
                 <p className="text-xs text-ink-600 dark:text-ink-400">
-                  Enter a new password for your Folio account. You will be signed in after saving.
+                  Enter a new password for your Folio account. Existing sessions will be signed out and you&apos;ll sign in fresh afterward.
                 </p>
               </div>
 
@@ -261,6 +287,35 @@ export function ResetPasswordForm({ token: initialToken }: Props) {
                     className="w-full h-10 px-3 r-control text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
                   />
                 </div>
+
+                {mfaRequired && (
+                  <div className="space-y-1.5 pt-1">
+                    <label
+                      htmlFor="folio-reset-totp"
+                      className="flex items-center gap-1.5 text-[11px] font-medium text-ink-700 dark:text-paper-200"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
+                      <span>Two-factor authentication code</span>
+                    </label>
+                    <input
+                      id="folio-reset-totp"
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={totpCode}
+                      onChange={(e) => {
+                        setTotpCode(e.target.value);
+                        if (err) setErr(null);
+                      }}
+                      placeholder="6-digit code or XXXX-XXXX recovery code"
+                      className="w-full h-10 px-3 r-control font-mono tracking-wider placeholder:font-sans placeholder:tracking-normal text-xs text-ink-900 dark:text-paper-50 placeholder:text-ink-500 dark:placeholder:text-ink-400 bg-paper-50/70 dark:bg-ink-950 border border-accent-600/60 focus:outline-none focus:border-accent-600 focus:ring-2 focus:ring-accent-600/15 transition-shadow"
+                    />
+                    <p className="text-[10px] text-ink-500 dark:text-ink-400">
+                      Two-factor authentication is enabled on this account. Confirm with your authenticator app or a recovery code.
+                    </p>
+                  </div>
+                )}
 
                 {err && (
                   <div
