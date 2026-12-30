@@ -37,6 +37,7 @@ export function Tooltip({
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const tipRef = useRef<HTMLSpanElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTouchAtRef = useRef(0);
   const tooltipId = useId();
 
   const clearTimer = useCallback(() => {
@@ -47,6 +48,13 @@ export function Tooltip({
   }, []);
 
   const show = useCallback(() => {
+    // Touch devices: tapping an icon focuses it, which would otherwise pop the
+    // tooltip after the tap. Skip tooltips on touch-only pointers and right
+    // after a touch so hybrid devices still show them on mouse hover/focus.
+    if (typeof window !== 'undefined') {
+      if (window.matchMedia?.('(hover: none)').matches) return;
+      if (Date.now() - lastTouchAtRef.current < 800) return;
+    }
     clearTimer();
     timerRef.current = setTimeout(() => setVisible(true), 220);
   }, [clearTimer]);
@@ -155,7 +163,10 @@ export function Tooltip({
       onFocusCapture={show}
       onBlurCapture={hide}
       onMouseDown={hide}
-      onTouchStart={hide}
+      onTouchStart={() => {
+        lastTouchAtRef.current = Date.now();
+        hide();
+      }}
     >
       {child}
       <span id={tooltipId} className="sr-only">

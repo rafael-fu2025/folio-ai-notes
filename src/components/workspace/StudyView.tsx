@@ -2912,6 +2912,30 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     <SkipBack className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   </button>
                   </div>
+                  {/* Mobile: inline waveform fills the space beside play/restart */}
+                  {isMobile && (
+                    <div
+                      className="flex h-10 min-w-0 flex-1 items-center justify-center gap-[2px] overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      {WAVE_HEIGHTS.map((h, i) => (
+                        <span
+                          key={`m-${i}`}
+                          ref={(el) => {
+                            waveBarsRef.current[i] = el;
+                          }}
+                          className={`max-w-[4px] min-w-0 flex-1 rounded-full ${
+                            speaking && !paused
+                              ? 'bg-accent-600/80 dark:bg-emerald-400/80'
+                              : 'bg-paper-300 dark:bg-ink-700'
+                          }`}
+                          style={{
+                            height: `${Math.max(4, Math.round(h * 0.75))}px`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
                   <div className="min-w-0 flex-1 basis-full sm:basis-auto">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-ink-500 dark:text-ink-400">
                       <span className="inline-flex items-center gap-1.5">
@@ -2954,24 +2978,26 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   </div>
                 </div>
 
-                <div className="hidden h-10 items-center justify-center gap-[3px] overflow-hidden sm:flex" aria-hidden="true">
-                  {WAVE_HEIGHTS.map((h, i) => (
-                    <span
-                      key={i}
-                      ref={(el) => {
-                        waveBarsRef.current[i] = el;
-                      }}
-                      className={`w-1 rounded-full ${
-                        speaking && !paused
-                          ? 'bg-accent-600/80 dark:bg-emerald-400/80'
-                          : 'bg-paper-300 dark:bg-ink-700'
-                      }`}
-                      style={{
-                        height: `${Math.max(4, Math.round(h * 0.75))}px`,
-                      }}
-                    />
-                  ))}
-                </div>
+                {!isMobile && (
+                  <div className="flex h-10 items-center justify-center gap-[3px] overflow-hidden" aria-hidden="true">
+                    {WAVE_HEIGHTS.map((h, i) => (
+                      <span
+                        key={i}
+                        ref={(el) => {
+                          waveBarsRef.current[i] = el;
+                        }}
+                        className={`w-1 rounded-full ${
+                          speaking && !paused
+                            ? 'bg-accent-600/80 dark:bg-emerald-400/80'
+                            : 'bg-paper-300 dark:bg-ink-700'
+                        }`}
+                        style={{
+                          height: `${Math.max(4, Math.round(h * 0.75))}px`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 <div
                   ref={transcriptRef}
