@@ -139,6 +139,8 @@ describe('Disabled model hiding and enforcement', () => {
 
 describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
   it('normalizes and builds Fish Audio and ElevenLabs requests safely', () => {
+    expect(normalizeFishTtsModel('s3-pro-free')).toBe('s3-pro-free');
+    expect(normalizeFishTtsModel('s2.1-pro')).toBe('s2.1-pro');
     expect(normalizeFishTtsModel('s3-pro')).toBe('s3-pro');
     expect(normalizeFishTtsModel('bad model!!')).toBe(DEFAULT_FISH_TTS_MODEL);
     expect(normalizeFishReferenceId('933563129e564b19a115bedd57b7406a')).toBe(

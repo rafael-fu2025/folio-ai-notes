@@ -10,11 +10,30 @@
 export const FISH_TTS_URL = 'https://api.fish.audio/v1/tts';
 export const DEFAULT_FISH_TTS_MODEL = 's1';
 export const FISH_TTS_MODELS = [
-  's1',
+  's3-pro-free',
   's3-pro',
+  's2.1-pro',
+  's2-pro',
+  'drama-3',
+  's1',
   'speech-1.6',
   'speech-1.5',
 ] as const;
+
+export const FISH_TTS_MODEL_OPTIONS: Array<{
+  value: string;
+  label: string;
+  description: string;
+}> = [
+  { value: 's3-pro-free', label: 's3-pro-free', description: 'Free tier ($0.00 / 1M bytes)' },
+  { value: 's3-pro', label: 's3-pro', description: 'Latest flagship ($15 / 1M bytes)' },
+  { value: 's2.1-pro', label: 's2.1-pro', description: 'S2.1 Pro ($15 / 1M bytes)' },
+  { value: 's2-pro', label: 's2-pro', description: 'S2 Pro ($15 / 1M bytes)' },
+  { value: 'drama-3', label: 'drama-3', description: 'Expressive drama ($50 / 1M bytes)' },
+  { value: 's1', label: 's1', description: 'Standard S1 ($15 / 1M bytes)' },
+  { value: 'speech-1.6', label: 'speech-1.6', description: 'Legacy Speech 1.6' },
+  { value: 'speech-1.5', label: 'speech-1.5', description: 'Legacy Speech 1.5' },
+];
 
 export const ELEVENLABS_TTS_BASE_URL = 'https://api.elevenlabs.io/v1/text-to-speech';
 export const DEFAULT_ELEVENLABS_MODEL = 'eleven_multilingual_v2';

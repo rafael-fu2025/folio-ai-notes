@@ -52,7 +52,7 @@ import {
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_FISH_TTS_MODEL,
   ELEVENLABS_TTS_MODELS,
-  FISH_TTS_MODELS,
+  FISH_TTS_MODEL_OPTIONS,
 } from '@/lib/backupTts';
 import {
   AiConfig,
@@ -3821,6 +3821,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                           onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiModel: v }))}
                           size="sm"
                           fullWidth
+                          searchable
+                          allowCustomValue
+                          searchPlaceholder="Search or type Gemini Live model..."
                           ariaLabel="Gemini Live model"
                           options={
                             geminiLiveOptions.some((o) => o.value === trDraft.geminiModel)
@@ -3884,6 +3887,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                           onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiTtsModel: v }))}
                           size="sm"
                           fullWidth
+                          searchable
+                          allowCustomValue
+                          searchPlaceholder="Search or type Gemini TTS model..."
                           ariaLabel="Gemini TTS model"
                           options={
                             geminiTtsOptions.some((o) => o.value === trDraft.geminiTtsModel)
@@ -3921,6 +3927,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                         onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiVoice: v }))}
                         size="sm"
                         fullWidth
+                        searchable
+                        searchPlaceholder="Search Gemini voices..."
                         ariaLabel="Gemini TTS voice"
                         options={GEMINI_TTS_VOICES.map((v) => ({ value: v, label: v }))}
                       />
@@ -4128,13 +4136,30 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             onChange={(v) => setTrDraft((prev) => ({ ...prev, fishModel: v }))}
                             size="sm"
                             fullWidth
+                            searchable
+                            allowCustomValue
+                            searchPlaceholder="Search or type Fish model (e.g. s3-pro-free)..."
                             ariaLabel="Fish Audio TTS model"
-                            options={
-                              fishModelOptions.length > 0
-                                ? fishModelOptions
-                                : FISH_TTS_MODELS.map((m) => ({ value: m, label: m }))
-                            }
+                            options={(() => {
+                              const base =
+                                fishModelOptions.length > 0
+                                  ? fishModelOptions
+                                  : FISH_TTS_MODEL_OPTIONS;
+                              return base.some((o) => o.value === trDraft.fishModel)
+                                ? base
+                                : [
+                                    {
+                                      value: trDraft.fishModel,
+                                      label: trDraft.fishModel,
+                                      description: 'Custom model',
+                                    },
+                                    ...base,
+                                  ];
+                            })()}
                           />
+                          <p className="mt-1 text-[10px] text-ink-500 dark:text-ink-400">
+                            Search or type any custom model ID (e.g. <code className="font-mono">s3-pro-free</code>).
+                          </p>
                         </div>
                         <div>
                           <label htmlFor="admin-fish-ref" className="block font-semibold mb-1">
@@ -4148,6 +4173,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                               }
                               size="sm"
                               fullWidth
+                              searchable
+                              allowCustomValue
+                              searchPlaceholder="Search voices or paste reference ID..."
                               ariaLabel="Fish Audio voice reference"
                               options={
                                 fishVoiceOptions.some((o) => o.value === trDraft.fishReferenceId)
@@ -4366,6 +4394,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             }
                             size="sm"
                             fullWidth
+                            searchable
+                            allowCustomValue
+                            searchPlaceholder="Search or type ElevenLabs model..."
                             ariaLabel="ElevenLabs TTS model"
                             options={
                               elevenModelOptions.length > 0
@@ -4381,7 +4412,22 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                       },
                                       ...elevenModelOptions,
                                     ]
-                                : ELEVENLABS_TTS_MODELS.map((m) => ({ value: m, label: m }))
+                                : (() => {
+                                    const base = ELEVENLABS_TTS_MODELS.map((m) => ({
+                                      value: m,
+                                      label: m,
+                                    }));
+                                    return base.some((o) => o.value === trDraft.elevenlabsModelId)
+                                      ? base
+                                      : [
+                                          {
+                                            value: trDraft.elevenlabsModelId,
+                                            label: trDraft.elevenlabsModelId,
+                                            description: 'Custom model',
+                                          },
+                                          ...base,
+                                        ];
+                                  })()
                             }
                           />
                         </div>
@@ -4397,6 +4443,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                               }
                               size="sm"
                               fullWidth
+                              searchable
+                              allowCustomValue
+                              searchPlaceholder="Search voices or paste voice ID..."
                               ariaLabel="ElevenLabs voice"
                               options={
                                 elevenVoiceOptions.some(

@@ -10,7 +10,7 @@ import {
   getTranscriptionConfig,
 } from '@/lib/transcriptionConfig';
 import { DEFAULT_GEMINI_TTS_MODEL } from '@/lib/geminiTts';
-import { FISH_TTS_MODELS } from '@/lib/backupTts';
+import { FISH_TTS_MODEL_OPTIONS } from '@/lib/backupTts';
 
 export const dynamic = 'force-dynamic';
 
@@ -239,9 +239,10 @@ async function fetchFishCatalog(keys: string[]) {
     if (selfRes.ok) addItems(extractItems(selfRes.data), 'Your voice');
     if (publicRes.ok) addItems(extractItems(publicRes.data), 'Public');
 
-    const models: ProviderOptionItem[] = FISH_TTS_MODELS.map((m) => ({
-      value: m,
-      label: m,
+    const models: ProviderOptionItem[] = FISH_TTS_MODEL_OPTIONS.map((m) => ({
+      value: m.value,
+      label: m.label,
+      description: m.description,
     }));
 
     return {

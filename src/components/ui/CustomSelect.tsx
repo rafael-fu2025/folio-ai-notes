@@ -12,7 +12,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Search } from 'lucide-react';
+import { Check, ChevronDown, Plus, Search } from 'lucide-react';
 
 export interface SelectOption {
   value: string;
@@ -35,6 +35,8 @@ interface Props {
   menuWidthClass?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
+  /** When searchable is true, let users commit any custom typed value not in options. */
+  allowCustomValue?: boolean;
   footerAction?: {
     label: string;
     icon?: ReactNode;
@@ -60,6 +62,7 @@ export function CustomSelect({
   menuWidthClass = 'min-w-[176px]',
   searchable = false,
   searchPlaceholder = 'Filter options...',
+  allowCustomValue = false,
   footerAction,
   ariaLabel,
   id,
@@ -78,6 +81,12 @@ export function CustomSelect({
   const optionId = (idx: number) => `${baseId}-option-${idx}`;
 
   const selected = options.find((o) => o.value === value) ?? null;
+  const trimmedQuery = query.trim();
+  const canUseCustomValue =
+    searchable &&
+    allowCustomValue &&
+    trimmedQuery.length > 0 &&
+    !options.some((o) => o.value.toLowerCase() === trimmedQuery.toLowerCase());
 
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -272,7 +281,12 @@ export function CustomSelect({
       if (len > 0) setHighlighted(len - 1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      pickOption(filteredOptions[highlighted] ?? filteredOptions[0]);
+      if (filteredOptions.length > 0) {
+        pickOption(filteredOptions[highlighted] ?? filteredOptions[0]);
+      } else if (canUseCustomValue) {
+        onChange(trimmedQuery);
+        closeMenu(true);
+      }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -347,7 +361,7 @@ export function CustomSelect({
               </div>
             )}
 
-            {filteredOptions.length === 0 ? (
+            {filteredOptions.length === 0 && !canUseCustomValue ? (
               <div className="px-2.5 py-2 text-[11px] text-ink-500 dark:text-ink-400 text-center">
                 No matching options
               </div>
@@ -405,6 +419,26 @@ export function CustomSelect({
                   </button>
                 );
               })
+            )}
+
+            {canUseCustomValue && (
+              <div className="mt-1 pt-1 border-t border-paper-200 dark:border-ink-800 px-1">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    onChange(trimmedQuery);
+                    closeMenu(true);
+                  }}
+                  className="w-full px-2 py-1.5 r-control text-left text-xs font-medium text-accent-700 dark:text-emerald-300 hover:bg-accent-50 dark:hover:bg-accent-900/40 flex items-center gap-1.5 outline-none"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    Use custom: <span className="font-mono">{trimmedQuery}</span>
+                  </span>
+                </button>
+              </div>
             )}
 
             {footerAction && (
@@ -465,7 +499,9 @@ export function CustomSelect({
               {selected.icon}
             </span>
           )}
-          <span className="truncate">{selected ? selected.label : placeholder}</span>
+          <span className="truncate">
+            {selected ? selected.label : allowCustomValue && value ? value : placeholder}
+          </span>
         </span>
         <ChevronDown
           className={`w-3.5 h-3.5 text-ink-500 dark:text-ink-400 shrink-0 transition-transform duration-150 ${
