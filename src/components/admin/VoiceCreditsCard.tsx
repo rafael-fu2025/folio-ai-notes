@@ -304,8 +304,8 @@ export function VoiceCreditsCard({ onConfigure, refreshSignal = 0 }: Props) {
                     ? `Used: ${Math.max(0, fish.totalPackageLimit - fish.totalPackageBalance).toLocaleString()} (${fishPctRemaining ?? 0}% left)${
                         fish.earliestResetAt ? ` · Resets ${formatResetDate(fish.earliestResetAt)}` : ''
                       }`
-                    : `Model: ${fish.activeModel}`}
-                  {fish.totalRemaining > 0
+                    : `API wallet only (Web Studio credits aren't usable via API) · Model: ${fish.activeModel}`}
+                  {fishHasPackage && fish.totalRemaining > 0
                     ? ` · API wallet: $${formatCreditNum(fish.totalRemaining)}`
                     : ''}
                 </div>

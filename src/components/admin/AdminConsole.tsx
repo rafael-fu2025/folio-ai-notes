@@ -38,6 +38,7 @@ import {
   UserCog,
   UserPlus,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import { getAvailableModelOptions, sanitizeModelOptions } from '@/lib/modelOptions';
@@ -482,6 +483,12 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [elevenModelOptions, setElevenModelOptions] = useState<ProviderOption[]>([]);
   const [elevenVoiceOptions, setElevenVoiceOptions] = useState<ProviderOption[]>([]);
   const [elevenFetchNotice, setElevenFetchNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  type TtsTestResult = { ok: boolean; msg: string; audioUrl?: string };
+  const [testingTtsProvider, setTestingTtsProvider] = useState<'gemini' | 'fish' | 'elevenlabs' | null>(null);
+  const [ttsTestResults, setTtsTestResults] = useState<
+    Partial<Record<'gemini' | 'fish' | 'elevenlabs', TtsTestResult>>
+  >({});
 
   // Web search settings (Serper) for the assistant's web tools
   const [wsDraft, setWsDraft] = useState<{
@@ -1139,6 +1146,86 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       showToast(msg, false);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleTestVoiceProvider = async (provider: 'gemini' | 'fish' | 'elevenlabs') => {
+    if (testingTtsProvider) return;
+    setTestingTtsProvider(provider);
+    setTtsTestResults((prev) => {
+      const oldUrl = prev[provider]?.audioUrl;
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
+      const next = { ...prev };
+      delete next[provider];
+      return next;
+    });
+    try {
+      const apiKey =
+        provider === 'gemini'
+          ? trDraft.geminiApiKey.trim()
+          : provider === 'fish'
+          ? trDraft.fishApiKey.trim()
+          : trDraft.elevenlabsApiKey.trim();
+      const apiKeys = (
+        provider === 'gemini'
+          ? trDraft.geminiApiKeys
+          : provider === 'fish'
+          ? trDraft.fishApiKeys
+          : trDraft.elevenlabsApiKeys
+      )
+        .map((k) => k.trim())
+        .filter(Boolean);
+
+      const payload: Record<string, unknown> = {
+        provider,
+        ...(apiKey ? { apiKey } : {}),
+        ...(apiKeys.length > 0 ? { apiKeys } : {}),
+      };
+      if (provider === 'gemini') {
+        payload.model = trDraft.geminiTtsModel.trim() || DEFAULT_GEMINI_TTS_MODEL;
+        payload.voice = trDraft.geminiVoice || DEFAULT_GEMINI_VOICE;
+      } else if (provider === 'fish') {
+        payload.model = trDraft.fishModel.trim() || DEFAULT_FISH_TTS_MODEL;
+        payload.referenceId = trDraft.fishReferenceId.trim();
+      } else {
+        payload.model = trDraft.elevenlabsModelId.trim() || DEFAULT_ELEVENLABS_MODEL;
+        payload.voice = trDraft.elevenlabsVoiceId.trim() || DEFAULT_ELEVENLABS_VOICE_ID;
+      }
+
+      const res = await fetch('/api/admin/transcription/test-tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+      if (checkAuthFailure(res)) return;
+      if (res.ok) {
+        const blob = await res.blob();
+        const audioUrl = blob.size > 0 ? URL.createObjectURL(blob) : undefined;
+        const usedModel = res.headers.get('x-folio-tts-model') || String(payload.model || '');
+        const latencyMs = Number(res.headers.get('x-folio-tts-latency-ms') || 0);
+        const keyIndex = res.headers.get('x-folio-tts-key-index') || '';
+        const latencyLabel =
+          latencyMs >= 1000 ? `${(latencyMs / 1000).toFixed(1)}s` : `${latencyMs}ms`;
+        const providerLabel =
+          provider === 'gemini' ? 'Gemini TTS' : provider === 'fish' ? 'Fish Audio' : 'ElevenLabs';
+        const msg = `${providerLabel} (${usedModel}) succeeded in ${latencyLabel}${
+          keyIndex ? ` · key ${keyIndex}` : ''
+        }.`;
+        setTtsTestResults((prev) => ({ ...prev, [provider]: { ok: true, msg, audioUrl } }));
+        showToast(msg);
+      } else {
+        const errData = await readJsonSafe<{ error?: string }>(res);
+        const msg = extractError(errData, `Test failed for ${provider}.`);
+        setTtsTestResults((prev) => ({ ...prev, [provider]: { ok: false, msg } }));
+        showToast(msg, false);
+      }
+    } catch {
+      const msg = `Network error while testing ${provider} voice.`;
+      setTtsTestResults((prev) => ({ ...prev, [provider]: { ok: false, msg } }));
+      showToast(msg, false);
+    } finally {
+      setTestingTtsProvider(null);
     }
   };
 
@@ -3856,25 +3943,64 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 <div className="pt-2 border-t border-paper-200 dark:border-ink-800 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-semibold">Gemini Live &amp; Study Mode TTS Models</div>
-                    <button
-                      type="button"
-                      disabled={
-                        fetchingGeminiModels ||
-                        (!trDraft.geminiApiKey.trim() &&
-                          trDraft.geminiApiKeys.every((k) => !k.trim()) &&
-                          !trDraft.hasGeminiApiKey)
-                      }
-                      onClick={() => void handleFetchVoiceProviderModels('gemini')}
-                      className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      {fetchingGeminiModels ? (
-                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                      )}
-                      <span>{fetchingGeminiModels ? 'Fetching…' : 'Fetch Gemini Models'}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          testingTtsProvider !== null ||
+                          (!trDraft.geminiApiKey.trim() &&
+                            trDraft.geminiApiKeys.every((k) => !k.trim()) &&
+                            !trDraft.hasGeminiApiKey)
+                        }
+                        onClick={() => void handleTestVoiceProvider('gemini')}
+                        className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {testingTtsProvider === 'gemini' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{testingTtsProvider === 'gemini' ? 'Testing…' : 'Test Voice'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          fetchingGeminiModels ||
+                          (!trDraft.geminiApiKey.trim() &&
+                            trDraft.geminiApiKeys.every((k) => !k.trim()) &&
+                            !trDraft.hasGeminiApiKey)
+                        }
+                        onClick={() => void handleFetchVoiceProviderModels('gemini')}
+                        className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {fetchingGeminiModels ? (
+                          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{fetchingGeminiModels ? 'Fetching…' : 'Fetch Gemini Models'}</span>
+                      </button>
+                    </div>
                   </div>
+                  {ttsTestResults.gemini && (
+                    <div
+                      role={ttsTestResults.gemini.ok ? 'status' : 'alert'}
+                      className={`p-2.5 r-control border text-[11px] space-y-2 ${
+                        ttsTestResults.gemini.ok
+                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                          : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      <div>{ttsTestResults.gemini.msg}</div>
+                      {ttsTestResults.gemini.audioUrl && (
+                        <audio
+                          controls
+                          src={ttsTestResults.gemini.audioUrl}
+                          className="h-8 w-full max-w-sm"
+                        />
+                      )}
+                    </div>
+                  )}
                   {geminiFetchNotice && (
                     <div
                       role={geminiFetchNotice.ok ? 'status' : 'alert'}
@@ -4054,6 +4180,24 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                           <button
                             type="button"
                             disabled={
+                              testingTtsProvider !== null ||
+                              (!trDraft.fishApiKey.trim() &&
+                                trDraft.fishApiKeys.every((k) => !k.trim()) &&
+                                !trDraft.hasFishApiKey)
+                            }
+                            onClick={() => void handleTestVoiceProvider('fish')}
+                            className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {testingTtsProvider === 'fish' ? (
+                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Volume2 className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>{testingTtsProvider === 'fish' ? 'Testing…' : 'Test Voice'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
                               fetchingFishModels ||
                               (!trDraft.fishApiKey.trim() &&
                                 trDraft.fishApiKeys.every((k) => !k.trim()) &&
@@ -4071,6 +4215,26 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                           </button>
                         </div>
                       </div>
+
+                      {ttsTestResults.fish && (
+                        <div
+                          role={ttsTestResults.fish.ok ? 'status' : 'alert'}
+                          className={`p-2.5 r-control border text-[11px] space-y-2 ${
+                            ttsTestResults.fish.ok
+                              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                              : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                          }`}
+                        >
+                          <div>{ttsTestResults.fish.msg}</div>
+                          {ttsTestResults.fish.audioUrl && (
+                            <audio
+                              controls
+                              src={ttsTestResults.fish.audioUrl}
+                              className="h-8 w-full"
+                            />
+                          )}
+                        </div>
+                      )}
 
                       {fishFetchNotice && (
                         <div
@@ -4304,6 +4468,26 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                           <button
                             type="button"
                             disabled={
+                              testingTtsProvider !== null ||
+                              (!trDraft.elevenlabsApiKey.trim() &&
+                                trDraft.elevenlabsApiKeys.every((k) => !k.trim()) &&
+                                !trDraft.hasElevenlabsApiKey)
+                            }
+                            onClick={() => void handleTestVoiceProvider('elevenlabs')}
+                            className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {testingTtsProvider === 'elevenlabs' ? (
+                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Volume2 className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>
+                              {testingTtsProvider === 'elevenlabs' ? 'Testing…' : 'Test Voice'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
                               fetchingElevenModels ||
                               (!trDraft.elevenlabsApiKey.trim() &&
                                 trDraft.elevenlabsApiKeys.every((k) => !k.trim()) &&
@@ -4321,6 +4505,26 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                           </button>
                         </div>
                       </div>
+
+                      {ttsTestResults.elevenlabs && (
+                        <div
+                          role={ttsTestResults.elevenlabs.ok ? 'status' : 'alert'}
+                          className={`p-2.5 r-control border text-[11px] space-y-2 ${
+                            ttsTestResults.elevenlabs.ok
+                              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                              : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                          }`}
+                        >
+                          <div>{ttsTestResults.elevenlabs.msg}</div>
+                          {ttsTestResults.elevenlabs.audioUrl && (
+                            <audio
+                              controls
+                              src={ttsTestResults.elevenlabs.audioUrl}
+                              className="h-8 w-full"
+                            />
+                          )}
+                        </div>
+                      )}
 
                       {elevenFetchNotice && (
                         <div
