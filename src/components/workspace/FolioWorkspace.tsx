@@ -1347,23 +1347,26 @@ export function FolioWorkspace() {
     };
   }, []);
 
-  // Live multi-device sync via Server-Sent Events (SSE)
+  // Live multi-device sync:
+  // - On self-hosted Node (store.realtimeEnabled === true), open an SSE stream
+  //   for instant push updates across devices.
+  // - On serverless hosts (Vercel), skip SSE entirely (in-memory pub/sub isn't
+  //   shared across instances anyway) and sync via conditional 304 ETag checks
+  //   on tab visibility / reconnect so zero bandwidth is wasted when idle.
   useEffect(() => {
-    if (
-      !store.dbConnected ||
-      store.authRequired ||
-      typeof window === 'undefined' ||
-      typeof EventSource === 'undefined'
-    ) {
+    if (!store.dbConnected || store.authRequired || typeof window === 'undefined') {
       return;
     }
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastVisibilitySyncAt = Date.now();
+    const MIN_VISIBILITY_SYNC_MS = 30_000;
     const noteFetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const resourceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     const scheduleSync = () => {
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
+        lastVisibilitySyncAt = Date.now();
         void useWorkspaceStore.getState().syncFromServer();
       }, 150);
     };
@@ -1419,48 +1422,59 @@ export function FolioWorkspace() {
       );
     };
 
-    const es = new EventSource('/api/workspace/events');
-    let sseNeedsResync = false;
-    const resyncAfterReconnect = () => {
-      if (!sseNeedsResync) return;
-      sseNeedsResync = false;
-      scheduleSync();
-    };
-    es.addEventListener('connected', () => {
-      resyncAfterReconnect();
-      scheduleSync();
-    });
-    es.onopen = () => {
-      resyncAfterReconnect();
-    };
-    es.onerror = () => {
-      sseNeedsResync = true;
-    };
-    es.addEventListener('sync', (ev) => {
-      let payload: { resource?: string; id?: string; clientId?: string | null } = {};
-      try {
-        payload = JSON.parse((ev as MessageEvent).data) as typeof payload;
-      } catch {
+    let es: EventSource | null = null;
+    if (store.realtimeEnabled && typeof EventSource !== 'undefined') {
+      es = new EventSource('/api/workspace/events');
+      let sseNeedsResync = false;
+      const resyncAfterReconnect = () => {
+        if (!sseNeedsResync) return;
+        sseNeedsResync = false;
         scheduleSync();
-        return;
-      }
-      const reaction = planSyncReaction(payload, FOLIO_CLIENT_ID);
-      if (reaction.kind === 'ignore') return;
-      if (reaction.kind === 'note') {
-        scheduleNoteFetch(reaction.noteId);
-      } else if (reaction.kind === 'resource') {
-        scheduleResourceRefresh(reaction.resource);
-      } else {
-        scheduleSync();
-      }
-    });
+      };
+      es.addEventListener('connected', () => {
+        // Only resync after a real disconnect/reconnect, not on initial connect
+        // immediately following hydrate().
+        resyncAfterReconnect();
+      });
+      es.onopen = () => {
+        resyncAfterReconnect();
+      };
+      es.onerror = () => {
+        sseNeedsResync = true;
+      };
+      es.addEventListener('sync', (ev) => {
+        let payload: { resource?: string; id?: string; clientId?: string | null } = {};
+        try {
+          payload = JSON.parse((ev as MessageEvent).data) as typeof payload;
+        } catch {
+          scheduleSync();
+          return;
+        }
+        const reaction = planSyncReaction(payload, FOLIO_CLIENT_ID);
+        if (reaction.kind === 'ignore') return;
+        if (reaction.kind === 'note') {
+          scheduleNoteFetch(reaction.noteId);
+        } else if (reaction.kind === 'resource') {
+          scheduleResourceRefresh(reaction.resource);
+        } else {
+          scheduleSync();
+        }
+      });
+    }
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastVisibilitySyncAt >= MIN_VISIBILITY_SYNC_MS
+      ) {
         scheduleSync();
       }
     };
+    const onOnline = () => {
+      scheduleSync();
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     return () => {
       if (syncTimer) clearTimeout(syncTimer);
@@ -1468,11 +1482,12 @@ export function FolioWorkspace() {
       noteFetchTimers.clear();
       for (const timer of Array.from(resourceTimers.values())) clearTimeout(timer);
       resourceTimers.clear();
-      es.close();
+      es?.close();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store.dbConnected, store.authRequired, store.user?.id]);
+  }, [store.dbConnected, store.authRequired, store.realtimeEnabled, store.user?.id]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', store.darkMode);

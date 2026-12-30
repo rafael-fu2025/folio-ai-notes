@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { NextResponse } from 'next/server';
 import { clearWorkspaceData, loadWorkspace } from '@/lib/workspaceRepo';
 import { requireUser } from '@/lib/auth';
@@ -58,10 +59,31 @@ function isDbConnectionError(err: unknown): boolean {
   return false;
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     const data = await loadWorkspace();
-    return NextResponse.json({ dbConnected: true, ...data });
+    const realtimeEnabled = process.env.VERCEL !== '1';
+    const json = JSON.stringify({ dbConnected: true, realtimeEnabled, ...data });
+    const etag = `"ws-${createHash('sha256').update(json).digest('base64url').slice(0, 24)}"`;
+
+    if (req.headers.get('if-none-match') === etag) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'private, no-cache',
+        },
+      });
+    }
+
+    return new NextResponse(json, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        ETag: etag,
+        'Cache-Control': 'private, no-cache',
+      },
+    });
   } catch (err) {
     if (err instanceof AuthError || (err instanceof HttpError && err.status < 500)) {
       return apiError(err);

@@ -1168,9 +1168,11 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
         }
         setAudioScript(overview.script);
         if (overview.hasAudio) {
-          const audioRes = await fetch(`/api/notes/${noteId}/audio-overview?audio=1`, {
-            cache: 'no-store',
-          });
+          const versionParam = overview.generatedAt ? `&v=${overview.generatedAt}` : '';
+          const audioRes = await fetch(
+            `/api/notes/${noteId}/audio-overview?audio=1${versionParam}`,
+            { credentials: 'same-origin' }
+          );
           if (noteEpochRef.current !== epoch) return;
           if (audioRes.ok) {
             const blob = await audioRes.blob();
