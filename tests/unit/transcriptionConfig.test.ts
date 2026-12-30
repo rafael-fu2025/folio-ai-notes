@@ -98,6 +98,7 @@ describe('transcriptionConfig helpers', () => {
       elevenlabsApiKeys: [],
       elevenlabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
       elevenlabsModelId: 'eleven_multilingual_v2',
+      ttsProviderOrder: ['gemini', 'fish', 'elevenlabs'],
       vocabulary: 'Folio',
     };
 

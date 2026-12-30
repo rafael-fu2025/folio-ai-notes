@@ -259,6 +259,7 @@ export const transcriptionConfigSchema = z.object({
   clearElevenlabsApiKeys: z.boolean().optional(),
   elevenlabsVoiceId: z.string().trim().max(100).optional(),
   elevenlabsModelId: z.string().trim().max(100).optional(),
+  ttsProviderOrder: z.array(z.enum(['gemini', 'fish', 'elevenlabs'])).max(6).optional(),
   vocabulary: z.string().max(20_000).optional(),
 });
 

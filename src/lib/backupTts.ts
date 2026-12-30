@@ -7,6 +7,45 @@
  * or not configured. Keys stay encrypted on the server and are never exposed to browsers.
  */
 
+export type TtsProviderId = 'gemini' | 'fish' | 'elevenlabs';
+
+export const DEFAULT_TTS_PROVIDER_ORDER: readonly TtsProviderId[] = [
+  'gemini',
+  'fish',
+  'elevenlabs',
+];
+
+export function isTtsProviderId(value: unknown): value is TtsProviderId {
+  return value === 'gemini' || value === 'fish' || value === 'elevenlabs';
+}
+
+/**
+ * Normalize an admin-configured TTS failover order into a deduplicated 3-item
+ * array containing all supported providers (`gemini`, `fish`, `elevenlabs`).
+ */
+export function normalizeTtsProviderOrder(input: unknown): TtsProviderId[] {
+  let raw = input;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = null;
+    }
+  }
+  const out: TtsProviderId[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (isTtsProviderId(item) && !out.includes(item)) {
+        out.push(item);
+      }
+    }
+  }
+  for (const fallback of DEFAULT_TTS_PROVIDER_ORDER) {
+    if (!out.includes(fallback)) out.push(fallback);
+  }
+  return out;
+}
+
 export const FISH_TTS_URL = 'https://api.fish.audio/v1/tts';
 export const DEFAULT_FISH_TTS_MODEL = 's1';
 export const FISH_TTS_MODELS = [

@@ -12,10 +12,13 @@ import {
   DEFAULT_ELEVENLABS_MODEL,
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_FISH_TTS_MODEL,
+  DEFAULT_TTS_PROVIDER_ORDER,
   normalizeElevenLabsModel,
   normalizeElevenLabsVoiceId,
   normalizeFishReferenceId,
   normalizeFishTtsModel,
+  normalizeTtsProviderOrder,
+  type TtsProviderId,
 } from './backupTts';
 
 export { parseVocabulary };
@@ -46,6 +49,8 @@ export interface TranscriptionConfig {
   elevenlabsApiKeys?: string[];
   elevenlabsVoiceId?: string;
   elevenlabsModelId?: string;
+  /** Ordered TTS failover priority (slot 0 = primary default provider). */
+  ttsProviderOrder?: TtsProviderId[];
   vocabulary: string;
 }
 
@@ -69,6 +74,7 @@ export interface TranscriptionConfigInput {
   clearElevenlabsApiKeys?: boolean;
   elevenlabsVoiceId?: string;
   elevenlabsModelId?: string;
+  ttsProviderOrder?: TtsProviderId[];
   vocabulary?: string;
 }
 
@@ -93,6 +99,7 @@ export interface MaskedTranscriptionConfig {
   elevenlabsKeyCount: number;
   elevenlabsVoiceId: string;
   elevenlabsModelId: string;
+  ttsProviderOrder: TtsProviderId[];
   vocabulary: string;
 }
 
@@ -185,6 +192,7 @@ export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTran
     elevenlabsKeyCount: elevenKeys.length,
     elevenlabsVoiceId: normalizeElevenLabsVoiceId(config.elevenlabsVoiceId),
     elevenlabsModelId: normalizeElevenLabsModel(config.elevenlabsModelId),
+    ttsProviderOrder: normalizeTtsProviderOrder(config.ttsProviderOrder),
     vocabulary: config.vocabulary || '',
   };
 }
@@ -279,6 +287,11 @@ export function mergeTranscriptionConfig(
       ? normalizeElevenLabsModel(input.elevenlabsModelId)
       : normalizeElevenLabsModel(existing.elevenlabsModelId);
 
+  const ttsProviderOrder =
+    Array.isArray(input.ttsProviderOrder) && input.ttsProviderOrder.length > 0
+      ? normalizeTtsProviderOrder(input.ttsProviderOrder)
+      : normalizeTtsProviderOrder(existing.ttsProviderOrder);
+
   const vocabulary =
     typeof input.vocabulary === 'string' ? input.vocabulary.slice(0, MAX_VOCABULARY_CHARS) : existing.vocabulary;
 
@@ -296,6 +309,7 @@ export function mergeTranscriptionConfig(
     elevenlabsApiKeys,
     elevenlabsVoiceId,
     elevenlabsModelId,
+    ttsProviderOrder,
     vocabulary,
   };
 }
@@ -333,12 +347,13 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
     elevenlabs_api_keys_enc: string | null;
     elevenlabs_voice_id: string | null;
     elevenlabs_model_id: string | null;
+    tts_provider_order: unknown;
     vocabulary: string | null;
   }>(
     `SELECT gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice,
             fish_api_key_enc, fish_api_keys_enc, fish_model, fish_reference_id,
             elevenlabs_api_key_enc, elevenlabs_api_keys_enc, elevenlabs_voice_id, elevenlabs_model_id,
-            vocabulary
+            tts_provider_order, vocabulary
      FROM system_transcription_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -357,6 +372,7 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
       elevenlabsApiKeys: [],
       elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
       elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
+      ttsProviderOrder: [...DEFAULT_TTS_PROVIDER_ORDER],
       vocabulary: '',
     };
   }
@@ -377,6 +393,7 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
     elevenlabsApiKeys: decryptBackupKeyArray(row.elevenlabs_api_keys_enc, elevenPrimary),
     elevenlabsVoiceId: normalizeElevenLabsVoiceId(row.elevenlabs_voice_id),
     elevenlabsModelId: normalizeElevenLabsModel(row.elevenlabs_model_id),
+    ttsProviderOrder: normalizeTtsProviderOrder(row.tts_provider_order),
     vocabulary: row.vocabulary || '',
   };
 }
@@ -396,14 +413,15 @@ export async function saveTranscriptionConfig(input: TranscriptionConfigInput): 
     (merged.elevenlabsApiKeys?.length ?? 0) > 0
       ? encryptSecret(JSON.stringify(merged.elevenlabsApiKeys))
       : null;
+  const providerOrder = normalizeTtsProviderOrder(merged.ttsProviderOrder);
 
   await getPool().query(
     `INSERT INTO system_transcription_settings
        (id, gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice,
         fish_api_key_enc, fish_api_keys_enc, fish_model, fish_reference_id,
         elevenlabs_api_key_enc, elevenlabs_api_keys_enc, elevenlabs_voice_id, elevenlabs_model_id,
-        vocabulary, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
+        tts_provider_order, vocabulary, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, now())
      ON CONFLICT (id) DO UPDATE SET
        gemini_api_key_enc = EXCLUDED.gemini_api_key_enc,
        gemini_api_keys_enc = EXCLUDED.gemini_api_keys_enc,
@@ -418,6 +436,7 @@ export async function saveTranscriptionConfig(input: TranscriptionConfigInput): 
        elevenlabs_api_keys_enc = EXCLUDED.elevenlabs_api_keys_enc,
        elevenlabs_voice_id = EXCLUDED.elevenlabs_voice_id,
        elevenlabs_model_id = EXCLUDED.elevenlabs_model_id,
+       tts_provider_order = EXCLUDED.tts_provider_order,
        vocabulary = EXCLUDED.vocabulary,
        updated_at = now()`,
     [
@@ -434,8 +453,9 @@ export async function saveTranscriptionConfig(input: TranscriptionConfigInput): 
       elevenlabsBackupKeysEncrypted,
       merged.elevenlabsVoiceId || DEFAULT_ELEVENLABS_VOICE_ID,
       merged.elevenlabsModelId || DEFAULT_ELEVENLABS_MODEL,
+      JSON.stringify(providerOrder),
       merged.vocabulary,
     ]
   );
-  return merged;
+  return { ...merged, ttsProviderOrder: providerOrder };
 }

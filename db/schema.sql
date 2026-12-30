@@ -334,7 +334,8 @@ CREATE TABLE IF NOT EXISTS system_transcription_settings (
   elevenlabs_api_keys_enc TEXT,
   elevenlabs_voice_id     TEXT NOT NULL DEFAULT '21m00Tcm4TlvDq8ikWAM',
   elevenlabs_model_id     TEXT NOT NULL DEFAULT 'eleven_multilingual_v2',
-  vocabulary             TEXT NOT NULL DEFAULT '',
+  tts_provider_order      JSONB NOT NULL DEFAULT '["gemini","fish","elevenlabs"]'::jsonb,
+  vocabulary              TEXT NOT NULL DEFAULT '',
   updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

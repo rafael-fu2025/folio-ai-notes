@@ -1006,11 +1006,38 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     let nextUrl: string | null = null;
     let lastRealErr = '';
     let attemptedCount = 0;
-    const providers = ['gemini', 'fish', 'elevenlabs'] as const;
+    let providers: ('gemini' | 'fish' | 'elevenlabs')[] = ['gemini', 'fish', 'elevenlabs'];
 
-    // Try every provider sequentially with its own fresh request budget so a
-    // slow/rate-limited Gemini call never prevents Fish Audio or ElevenLabs
-    // from running, and never show an error until all three have been tried.
+    // Fetch the admin's configured TTS provider priority order (no secrets returned).
+    try {
+      const orderRes = await fetch('/api/ai/study/tts', {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (noteEpochRef.current !== epoch) return;
+      if (orderRes.ok) {
+        const orderData = await readJsonSafe<{ order?: unknown }>(orderRes);
+        if (Array.isArray(orderData.order)) {
+          const valid = orderData.order.filter(
+            (p): p is 'gemini' | 'fish' | 'elevenlabs' =>
+              p === 'gemini' || p === 'fish' || p === 'elevenlabs'
+          );
+          if (valid.length === 0) {
+            providers = [];
+          } else {
+            providers = valid;
+          }
+        }
+      }
+    } catch {
+      // Fall back to default provider order on transient error
+    }
+
+    // Try every configured provider sequentially in the admin's chosen order,
+    // each with its own fresh request budget so a slow/rate-limited primary
+    // never prevents fallbacks from running, and never show an error until all
+    // providers in the order have been tried.
     for (const provider of providers) {
       if (noteEpochRef.current !== epoch) return;
       try {

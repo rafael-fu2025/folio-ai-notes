@@ -52,8 +52,11 @@ import {
   DEFAULT_ELEVENLABS_MODEL,
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_FISH_TTS_MODEL,
+  DEFAULT_TTS_PROVIDER_ORDER,
   ELEVENLABS_TTS_MODELS,
   FISH_TTS_MODEL_OPTIONS,
+  normalizeTtsProviderOrder,
+  type TtsProviderId,
 } from '@/lib/backupTts';
 import {
   AiConfig,
@@ -424,6 +427,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     elevenlabsApiKeyHint: string | null;
     elevenlabsBackupKeyCount: number;
     elevenlabsKeyCount: number;
+    ttsProviderOrder: TtsProviderId[];
     vocabulary: string;
     hasGeminiApiKey: boolean;
     geminiApiKeyHint: string | null;
@@ -452,6 +456,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     elevenlabsApiKeyHint: null,
     elevenlabsBackupKeyCount: 0,
     elevenlabsKeyCount: 0,
+    ttsProviderOrder: [...DEFAULT_TTS_PROVIDER_ORDER],
     vocabulary: '',
     hasGeminiApiKey: false,
     geminiApiKeyHint: null,
@@ -664,6 +669,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           elevenlabsKeyCount?: number;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
+          ttsProviderOrder?: TtsProviderId[];
           vocabulary?: string;
         };
         webSearch?: {
@@ -761,6 +767,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         elevenlabsBackupKeyCount:
           typeof tr?.elevenlabsBackupKeyCount === 'number' ? tr.elevenlabsBackupKeyCount : 0,
         elevenlabsKeyCount: typeof tr?.elevenlabsKeyCount === 'number' ? tr.elevenlabsKeyCount : 0,
+        ttsProviderOrder: normalizeTtsProviderOrder(tr?.ttsProviderOrder),
         vocabulary: tr?.vocabulary || '',
         hasGeminiApiKey: Boolean(tr?.hasGeminiApiKey),
         geminiApiKeyHint: tr?.geminiApiKeyHint ?? null,
@@ -945,6 +952,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         fishReferenceId: trDraft.fishReferenceId.trim(),
         elevenlabsVoiceId: trDraft.elevenlabsVoiceId.trim() || DEFAULT_ELEVENLABS_VOICE_ID,
         elevenlabsModelId: trDraft.elevenlabsModelId.trim() || DEFAULT_ELEVENLABS_MODEL,
+        ttsProviderOrder: normalizeTtsProviderOrder(trDraft.ttsProviderOrder),
         vocabulary: trDraft.vocabulary,
       };
       const typedKey = trDraft.geminiApiKey.trim();
@@ -1013,6 +1021,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           elevenlabsKeyCount?: number;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
+          ttsProviderOrder?: TtsProviderId[];
           vocabulary?: string;
         };
         error?: string;
@@ -1043,6 +1052,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           elevenlabsBackupKeyCount:
             typeof tr.elevenlabsBackupKeyCount === 'number' ? tr.elevenlabsBackupKeyCount : 0,
           elevenlabsKeyCount: typeof tr.elevenlabsKeyCount === 'number' ? tr.elevenlabsKeyCount : 0,
+          ttsProviderOrder: normalizeTtsProviderOrder(tr.ttsProviderOrder),
           vocabulary: tr.vocabulary || '',
           hasGeminiApiKey: Boolean(tr.hasGeminiApiKey),
           geminiApiKeyHint: tr.geminiApiKeyHint ?? null,
@@ -1147,6 +1157,29 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     } finally {
       setBusy(false);
     }
+  };
+
+  const moveTtsProvider = (provider: TtsProviderId, delta: -1 | 1) => {
+    setTrDraft((prev) => {
+      const order = normalizeTtsProviderOrder(prev.ttsProviderOrder);
+      const idx = order.indexOf(provider);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= order.length) return prev;
+      const next = [...order];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return { ...prev, ttsProviderOrder: next };
+    });
+  };
+
+  const setPrimaryTtsProvider = (provider: TtsProviderId) => {
+    setTrDraft((prev) => {
+      const order = normalizeTtsProviderOrder(prev.ttsProviderOrder);
+      if (order[0] === provider) return prev;
+      return {
+        ...prev,
+        ttsProviderOrder: [provider, ...order.filter((p) => p !== provider)],
+      };
+    });
   };
 
   const handleTestVoiceProvider = async (provider: 'gemini' | 'fish' | 'elevenlabs') => {
@@ -4077,7 +4110,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
                   <div className="font-semibold mb-1">Study Mode Audio Voice (Gemini TTS)</div>
                   <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-3">
-                    Audio Overviews in Study Mode try Gemini TTS first, then automatically fail over to Fish Audio and ElevenLabs if configured below.
+                    Configure Gemini TTS model and voice here. Use the <strong>TTS Provider Priority &amp; Failover Order</strong> control below to choose which provider runs first and the fallback sequence.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -4142,20 +4175,157 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   </div>
                 </div>
 
+                {/* TTS Provider Priority & Failover Order */}
+                <div className="pt-3 border-t border-paper-200 dark:border-ink-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold">
+                        TTS Provider Priority &amp; Failover Order
+                      </div>
+                      <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                        Choose which provider Study Mode uses by default (#1) and reposition who takes over if it fails or hits quota. Click <strong>Save Transcription Settings</strong> below to apply changes.
+                      </p>
+                    </div>
+                    <span className="r-tag px-2 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300">
+                      {normalizeTtsProviderOrder(trDraft.ttsProviderOrder)
+                        .map((p, idx) =>
+                          `${idx + 1}. ${p === 'gemini' ? 'Gemini' : p === 'fish' ? 'Fish Audio' : 'ElevenLabs'}`
+                        )
+                        .join(' → ')}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {normalizeTtsProviderOrder(trDraft.ttsProviderOrder).map((provider, idx, list) => {
+                      const isPrimary = idx === 0;
+                      const label =
+                        provider === 'gemini'
+                          ? 'Google Gemini'
+                          : provider === 'fish'
+                          ? 'Fish Audio'
+                          : 'ElevenLabs';
+                      const keyCount =
+                        provider === 'gemini'
+                          ? trDraft.keyCount
+                          : provider === 'fish'
+                          ? trDraft.fishKeyCount
+                          : trDraft.elevenlabsKeyCount;
+                      const hasTypedKey =
+                        provider === 'gemini'
+                          ? Boolean(trDraft.geminiApiKey.trim() || trDraft.geminiApiKeys.some((k) => k.trim()))
+                          : provider === 'fish'
+                          ? Boolean(trDraft.fishApiKey.trim() || trDraft.fishApiKeys.some((k) => k.trim()))
+                          : Boolean(trDraft.elevenlabsApiKey.trim() || trDraft.elevenlabsApiKeys.some((k) => k.trim()));
+                      const ready = keyCount > 0 || hasTypedKey;
+
+                      return (
+                        <div
+                          key={provider}
+                          className={`p-3 r-control border flex flex-col justify-between gap-2.5 transition-colors ${
+                            isPrimary
+                              ? 'bg-accent-50/50 dark:bg-accent-900/20 border-accent-600/40 dark:border-emerald-500/40'
+                              : 'bg-paper-50/70 dark:bg-ink-950/60 border-paper-200 dark:border-ink-800'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-semibold tabular-nums ${
+                                    isPrimary
+                                      ? 'bg-accent-600 text-white dark:bg-emerald-500 dark:text-ink-950'
+                                      : 'bg-paper-200 dark:bg-ink-800 text-ink-700 dark:text-paper-200'
+                                  }`}
+                                >
+                                  {idx + 1}
+                                </span>
+                                <span className="font-semibold text-ink-900 dark:text-paper-100 truncate">
+                                  {label}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex items-center gap-1.5 text-[10px]">
+                                <span
+                                  className={`r-tag px-1.5 py-0.5 font-medium ${
+                                    isPrimary
+                                      ? 'bg-accent-600/15 text-accent-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                      : 'bg-paper-200/70 dark:bg-ink-800 text-ink-600 dark:text-paper-300'
+                                  }`}
+                                >
+                                  {isPrimary ? 'Default / Primary' : `Fallback #${idx}`}
+                                </span>
+                                <span
+                                  className={
+                                    ready
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-ink-400 dark:text-ink-500'
+                                  }
+                                >
+                                  {ready
+                                    ? keyCount > 0
+                                      ? `${keyCount} key${keyCount === 1 ? '' : 's'}`
+                                      : 'Key entered'
+                                    : 'No key'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-paper-200/70 dark:border-ink-800/70">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => moveTtsProvider(provider, -1)}
+                                aria-label={`Move ${label} earlier in priority`}
+                                title="Move earlier"
+                                className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-0.5 text-[10px] font-medium disabled:opacity-35 disabled:cursor-not-allowed"
+                              >
+                                <ChevronLeft className="w-3 h-3" aria-hidden="true" />
+                                <span>Earlier</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === list.length - 1}
+                                onClick={() => moveTtsProvider(provider, 1)}
+                                aria-label={`Move ${label} later in priority`}
+                                title="Move later"
+                                className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-0.5 text-[10px] font-medium disabled:opacity-35 disabled:cursor-not-allowed"
+                              >
+                                <span>Later</span>
+                                <ChevronRight className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            </div>
+                            {!isPrimary ? (
+                              <button
+                                type="button"
+                                onClick={() => setPrimaryTtsProvider(provider)}
+                                className="h-7 px-2 r-control border border-accent-600/40 dark:border-emerald-500/40 text-accent-700 dark:text-emerald-300 hover:bg-accent-50 dark:hover:bg-emerald-950/40 text-[10px] font-medium"
+                              >
+                                Set Default
+                              </button>
+                            ) : (
+                              <span className="text-[10px] font-medium text-accent-700 dark:text-emerald-400">
+                                Active Default
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Backup TTS Providers (Fish Audio & ElevenLabs) */}
                 <div className="pt-3 border-t border-paper-200 dark:border-ink-800 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="font-semibold">
-                        Backup TTS Providers <span className="font-normal text-ink-500">(Auto-Failover)</span>
+                        Fish Audio &amp; ElevenLabs Credentials
                       </div>
                       <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                        Automatically used for Study Mode audio overviews when Gemini TTS hits quota, rate limits, or errors. Keys stay encrypted at rest.
+                        Configure keys, models, and voices for Fish Audio and ElevenLabs. Keys stay encrypted at rest.
                       </p>
                     </div>
-                    <span className="r-tag px-2 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300">
-                      1. Gemini → 2. Fish Audio → 3. ElevenLabs
-                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

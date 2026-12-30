@@ -1153,6 +1153,21 @@ const backupTtsMultiKeysMigration: Migration = {
   },
 };
 
+/**
+ * Version 32: admin-configurable TTS provider priority/failover order
+ * (e.g. ["fish","elevenlabs","gemini"] to make Fish Audio primary).
+ */
+const ttsProviderOrderMigration: Migration = {
+  version: 32,
+  name: 'tts-provider-order',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS tts_provider_order JSONB NOT NULL DEFAULT '["gemini","fish","elevenlabs"]'::jsonb;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1185,6 +1200,7 @@ export const MIGRATIONS: Migration[] = [
   userFeedbackMigration,
   backupTtsProvidersMigration,
   backupTtsMultiKeysMigration,
+  ttsProviderOrderMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

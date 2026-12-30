@@ -24,10 +24,12 @@ import {
   DEFAULT_ELEVENLABS_MODEL,
   DEFAULT_ELEVENLABS_VOICE_ID,
   DEFAULT_FISH_TTS_MODEL,
+  DEFAULT_TTS_PROVIDER_ORDER,
   normalizeElevenLabsModel,
   normalizeElevenLabsVoiceId,
   normalizeFishReferenceId,
   normalizeFishTtsModel,
+  normalizeTtsProviderOrder,
 } from '@/lib/backupTts';
 import {
   getElevenLabsApiKeys,
@@ -187,6 +189,7 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
       elevenlabsApiKeys: ['el-backup-5555'],
       elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
       elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
+      ttsProviderOrder: [...DEFAULT_TTS_PROVIDER_ORDER],
       vocabulary: '',
     };
 
@@ -232,6 +235,53 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
     expect(cleared.fishApiKeys).toEqual([]);
     expect(cleared.elevenlabsApiKey).toBe('');
     expect(cleared.elevenlabsApiKeys).toEqual([]);
+  });
+
+  it('normalizes and merges custom TTS provider failover order', () => {
+    expect(normalizeTtsProviderOrder(undefined)).toEqual(['gemini', 'fish', 'elevenlabs']);
+    expect(normalizeTtsProviderOrder(['fish'])).toEqual(['fish', 'gemini', 'elevenlabs']);
+    expect(normalizeTtsProviderOrder(['elevenlabs', 'fish', 'elevenlabs', 'bogus'])).toEqual([
+      'elevenlabs',
+      'fish',
+      'gemini',
+    ]);
+
+    const existing = {
+      geminiApiKey: 'AIza-test',
+      geminiApiKeys: [],
+      geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
+      fishApiKey: 'fish-key',
+      fishApiKeys: [],
+      fishModel: 's3-pro-free',
+      fishReferenceId: '',
+      elevenlabsApiKey: 'el-key',
+      elevenlabsApiKeys: [],
+      elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
+      elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
+      ttsProviderOrder: ['fish', 'elevenlabs', 'gemini'] as ('gemini' | 'fish' | 'elevenlabs')[],
+      vocabulary: '',
+    };
+
+    // Omitting ttsProviderOrder preserves the stored custom order
+    expect(mergeTranscriptionConfig({ fishModel: 's3-pro' }, existing).ttsProviderOrder).toEqual([
+      'fish',
+      'elevenlabs',
+      'gemini',
+    ]);
+
+    // Providing a new order normalizes and saves it
+    const updated = mergeTranscriptionConfig(
+      { ttsProviderOrder: ['elevenlabs', 'gemini', 'fish'] },
+      existing
+    );
+    expect(updated.ttsProviderOrder).toEqual(['elevenlabs', 'gemini', 'fish']);
+    expect(maskTranscriptionConfig(updated).ttsProviderOrder).toEqual([
+      'elevenlabs',
+      'gemini',
+      'fish',
+    ]);
   });
 
   it('aggregates total limits and remaining credits across multiple Fish Audio and ElevenLabs keys', () => {

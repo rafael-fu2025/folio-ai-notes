@@ -90,8 +90,11 @@ export interface GeminiCreditsSummary {
   keys: GeminiKeyHealth[];
 }
 
+import type { TtsProviderId } from '@/lib/backupTts';
+
 export interface VoiceCreditsPayload {
   fetchedAt: number;
+  providerOrder: TtsProviderId[];
   gemini: GeminiCreditsSummary;
   fish: FishCreditsSummary;
   elevenlabs: ElevenLabsCreditsSummary;

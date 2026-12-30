@@ -9,7 +9,11 @@ import {
   getGeminiApiKeys,
   getTranscriptionConfig,
 } from '@/lib/transcriptionConfig';
-import { DEFAULT_FISH_TTS_MODEL, normalizeFishTtsModel } from '@/lib/backupTts';
+import {
+  DEFAULT_FISH_TTS_MODEL,
+  normalizeFishTtsModel,
+  normalizeTtsProviderOrder,
+} from '@/lib/backupTts';
 import {
   aggregateElevenLabsCredits,
   aggregateFishCredits,
@@ -262,6 +266,7 @@ export async function GET() {
 
     const payload: VoiceCreditsPayload = {
       fetchedAt: Date.now(),
+      providerOrder: normalizeTtsProviderOrder(cfg.ttsProviderOrder),
       gemini: {
         configured: geminiKeys.length > 0,
         totalKeys: geminiKeys.length,
