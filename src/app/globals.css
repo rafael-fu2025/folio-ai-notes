@@ -17,6 +17,10 @@
 ::-webkit-scrollbar-thumb { background: rgba(111, 109, 102, 0.22); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(111, 109, 102, 0.38); }
 
+/* Hide the scrollbar on horizontally scrolling mobile toolbars. */
+.no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
 .tabular-nums { font-variant-numeric: tabular-nums; }
 
 @keyframes folio-backdrop-in {

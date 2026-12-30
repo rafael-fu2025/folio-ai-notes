@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
@@ -100,6 +101,12 @@ interface NoteEditorProps {
   onRequestReplaceImage?: (pos: number) => void;
   /** The workspace owns the settings modal (so it can live at the app root). */
   onRequestImageSettings?: (mode: 'full' | 'link', focus?: ImageSettingsFocus, pos?: number) => void;
+  /**
+   * Mobile-only content rendered at the top of the editor's own scroll area so
+   * the note title/meta/tags scroll away with the note instead of staying
+   * pinned above it. `null` on desktop, where the workspace renders them above.
+   */
+  scrollHeader?: ReactNode;
 }
 
 type SlashCommandId =
@@ -824,7 +831,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
 
   const handleContainerMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('.ProseMirror')) return;
+    // The mobile title/meta/tag block lives inside the scroll area; let its
+    // inputs, buttons and menus handle their own clicks.
+    if (target?.closest('.ProseMirror, [data-editor-scroll-header]')) return;
     e.preventDefault();
     editorRef.current?.commands.focus('end');
   };
@@ -924,6 +933,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
         onMouseDown={handleContainerMouseDown}
         onDragOver={handleDragOver}
       >
+        {props.scrollHeader ? (
+          <div data-editor-scroll-header>{props.scrollHeader}</div>
+        ) : null}
         <div className="min-h-full flex flex-col" onContextMenu={handleContextMenu}>
           <EditorContent
             editor={editor}
