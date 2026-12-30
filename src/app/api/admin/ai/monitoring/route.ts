@@ -359,6 +359,25 @@ export async function GET(req: Request) {
     const geminiKeyCount = maskedTranscription?.keyCount ?? 0;
     const serperKeyCount = maskedWebSearch?.keyCount ?? 0;
 
+    const ttsBackupLabels = [
+      maskedTranscription?.hasFishApiKey ? 'Fish Audio' : null,
+      maskedTranscription?.hasElevenlabsApiKey ? 'ElevenLabs' : null,
+    ].filter(Boolean) as string[];
+    const ttsAnyConfigured = Boolean(
+      maskedTranscription?.configured ||
+        maskedTranscription?.hasFishApiKey ||
+        maskedTranscription?.hasElevenlabsApiKey
+    );
+    const ttsSummaryParts: string[] = [];
+    if (maskedTranscription?.configured) {
+      ttsSummaryParts.push(
+        `Gemini (${maskedTranscription.geminiVoice}, ${geminiKeyCount} key${geminiKeyCount === 1 ? '' : 's'})`
+      );
+    }
+    if (ttsBackupLabels.length > 0) {
+      ttsSummaryParts.push(`Backup: ${ttsBackupLabels.join(' + ')}`);
+    }
+
     const serviceDefinitions: Array<{
       serviceKey: ServiceApiFeature;
       label: string;
@@ -369,12 +388,13 @@ export async function GET(req: Request) {
     }> = [
       {
         serviceKey: 'tts',
-        label: 'Gemini TTS (Audio Overview)',
-        provider: 'gemini-tts',
-        configured: Boolean(maskedTranscription?.configured),
-        configSummary: maskedTranscription?.configured
-          ? `${maskedTranscription.geminiTtsModel} · ${maskedTranscription.geminiVoice} · ${geminiKeyCount} key${geminiKeyCount === 1 ? '' : 's'}`
-          : 'No Gemini API key configured',
+        label: 'Voice / TTS (Audio Overview)',
+        provider: 'tts',
+        configured: ttsAnyConfigured,
+        configSummary:
+          ttsSummaryParts.length > 0
+            ? ttsSummaryParts.join(' · ')
+            : 'No TTS provider configured',
         configSection: 'transcription',
       },
       {

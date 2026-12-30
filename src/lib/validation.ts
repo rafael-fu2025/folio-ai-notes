@@ -247,6 +247,14 @@ export const transcriptionConfigSchema = z.object({
   geminiModel: z.string().trim().max(100).optional(),
   geminiTtsModel: z.string().trim().max(100).optional(),
   geminiVoice: z.string().trim().max(40).optional(),
+  fishApiKey: z.string().max(4000).optional(),
+  clearFishApiKey: z.boolean().optional(),
+  fishModel: z.string().trim().max(64).optional(),
+  fishReferenceId: z.string().trim().max(128).optional(),
+  elevenlabsApiKey: z.string().max(4000).optional(),
+  clearElevenlabsApiKey: z.boolean().optional(),
+  elevenlabsVoiceId: z.string().trim().max(100).optional(),
+  elevenlabsModelId: z.string().trim().max(100).optional(),
   vocabulary: z.string().max(20_000).optional(),
 });
 

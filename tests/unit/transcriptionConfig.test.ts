@@ -90,6 +90,12 @@ describe('transcriptionConfig helpers', () => {
       geminiModel: 'gemini-transcribe-live-1',
       geminiTtsModel: 'gemini-2.5-flash-preview-tts',
       geminiVoice: 'Kore',
+      fishApiKey: '',
+      fishModel: 's1',
+      fishReferenceId: '',
+      elevenlabsApiKey: '',
+      elevenlabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
+      elevenlabsModelId: 'eleven_multilingual_v2',
       vocabulary: 'Folio',
     };
 
@@ -100,12 +106,9 @@ describe('transcriptionConfig helpers', () => {
 
     // Replacing the primary dedupes it out of the stored backups
     expect(mergeTranscriptionConfig({ geminiApiKey: 'backup-1' }, existing)).toEqual({
+      ...existing,
       geminiApiKey: 'backup-1',
       geminiApiKeys: ['backup-2'],
-      geminiModel: 'gemini-transcribe-live-1',
-      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
-      geminiVoice: 'Kore',
-      vocabulary: 'Folio',
     });
 
     // Non-empty backup list replaces stored backups
@@ -122,20 +125,14 @@ describe('transcriptionConfig helpers', () => {
 
     // Explicit clear flags
     expect(mergeTranscriptionConfig({ clearGeminiApiKeys: true }, existing)).toEqual({
+      ...existing,
       geminiApiKey: 'stored-key',
       geminiApiKeys: [],
-      geminiModel: 'gemini-transcribe-live-1',
-      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
-      geminiVoice: 'Kore',
-      vocabulary: 'Folio',
     });
     expect(mergeTranscriptionConfig({ clearGeminiApiKey: true }, existing)).toEqual({
+      ...existing,
       geminiApiKey: '',
       geminiApiKeys: ['backup-1', 'backup-2'],
-      geminiModel: 'gemini-transcribe-live-1',
-      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
-      geminiVoice: 'Kore',
-      vocabulary: 'Folio',
     });
 
     // Blank primary keeps stored key

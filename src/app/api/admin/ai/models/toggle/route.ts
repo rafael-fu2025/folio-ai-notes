@@ -5,6 +5,8 @@ import { maskAiConfig } from '@/lib/aiConfigMask';
 import { writeAuditLog } from '@/lib/auditLog';
 import { requireAdminUser } from '@/lib/auth';
 import { getAvailableModelOptions } from '@/lib/modelOptions';
+import { normalizeModelOptionsForStorage } from '@/lib/logoLibrary';
+import { getPool } from '@/lib/db';
 import { getAiConfigFromDb, saveGlobalAiConfig } from '@/lib/workspaceRepo';
 
 export const dynamic = 'force-dynamic';
@@ -56,6 +58,30 @@ export async function PATCH(req: Request) {
       modelDisplayName: nextDefault.displayName || '',
       modelLogo: nextDefault.logo || '',
     });
+
+    // Keep the active saved provider profile in sync so switching/reloading
+    // never reverts the disabled/hidden model state.
+    if (saved.activeProfileId) {
+      try {
+        const normalized = normalizeModelOptionsForStorage(saved.models || [], saved.logoLibrary || []);
+        await getPool().query(
+          `UPDATE system_ai_profiles
+           SET models = $1::jsonb,
+               model = $2,
+               model_display_name = $3,
+               updated_at = now()
+           WHERE id = $4`,
+          [
+            JSON.stringify(normalized.models),
+            saved.model,
+            saved.modelDisplayName || '',
+            saved.activeProfileId,
+          ]
+        );
+      } catch {
+        // Non-fatal; global settings are already persisted.
+      }
+    }
 
     await writeAuditLog(
       admin.id,

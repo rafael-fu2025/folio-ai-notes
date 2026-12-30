@@ -101,6 +101,8 @@ interface Props {
     geminiModel: string;
     geminiTtsModel: string;
     geminiVoice: string;
+    hasFishApiKey?: boolean;
+    hasElevenlabsApiKey?: boolean;
   };
   webSearch: {
     configured: boolean;
@@ -209,13 +211,23 @@ export function AdminOverviewPanel({
       section: 'ai' as AdminSection,
     },
     {
-      label: 'Gemini TTS & Live Voice',
+      label: 'Voice, TTS & Live Transcribe',
       icon: Mic,
-      ok: transcription.configured,
+      ok: Boolean(
+        transcription.configured ||
+          transcription.hasFishApiKey ||
+          transcription.hasElevenlabsApiKey
+      ),
       warn: false,
-      detail: transcription.configured
-        ? `${transcription.geminiVoice} · ${transcription.keyCount} key${transcription.keyCount === 1 ? '' : 's'}`
-        : 'Add a Gemini API key',
+      detail: [
+        transcription.configured
+          ? `Gemini (${transcription.geminiVoice}, ${transcription.keyCount} key${transcription.keyCount === 1 ? '' : 's'})`
+          : null,
+        transcription.hasFishApiKey ? 'Fish Audio' : null,
+        transcription.hasElevenlabsApiKey ? 'ElevenLabs' : null,
+      ]
+        .filter(Boolean)
+        .join(' + ') || 'Add a Gemini, Fish Audio, or ElevenLabs key',
       section: 'transcription' as AdminSection,
     },
     {

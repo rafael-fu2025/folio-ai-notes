@@ -14,6 +14,25 @@ import {
   getEnabledModelOptions,
   sanitizeModelOptions,
 } from '@/lib/modelOptions';
+import {
+  expandModelOptionsWithLibrary,
+  normalizeModelOptionsForStorage,
+} from '@/lib/logoLibrary';
+import {
+  buildElevenLabsTtsRequest,
+  buildFishTtsRequest,
+  DEFAULT_ELEVENLABS_MODEL,
+  DEFAULT_ELEVENLABS_VOICE_ID,
+  DEFAULT_FISH_TTS_MODEL,
+  normalizeElevenLabsModel,
+  normalizeElevenLabsVoiceId,
+  normalizeFishReferenceId,
+  normalizeFishTtsModel,
+} from '@/lib/backupTts';
+import {
+  maskTranscriptionConfig,
+  mergeTranscriptionConfig,
+} from '@/lib/transcriptionConfig';
 import { EMPTY_AI_CONFIG } from '@/lib/types';
 
 describe('AI telemetry helpers', () => {
@@ -103,6 +122,83 @@ describe('Disabled model hiding and enforcement', () => {
     const adminMasked = maskAiConfig(baseConfig, { includeEndpointUrl: true });
     expect(adminMasked.models?.map((m) => m.id)).toEqual(['broken-model', 'good-model']);
     expect(adminMasked.models?.[0].disabled).toBe(true);
+  });
+
+  it('preserves disabled flag through logoLibrary storage normalization and expansion', () => {
+    const normalized = normalizeModelOptionsForStorage(baseConfig.models, []);
+    expect(normalized.models[0].disabled).toBe(true);
+    expect(normalized.models[1].disabled).toBeUndefined();
+
+    const expanded = expandModelOptionsWithLibrary(normalized.models, normalized.library);
+    expect(expanded[0].disabled).toBe(true);
+    expect(expanded[1].disabled).toBeUndefined();
+  });
+});
+
+describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
+  it('normalizes and builds Fish Audio and ElevenLabs requests safely', () => {
+    expect(normalizeFishTtsModel('s3-pro')).toBe('s3-pro');
+    expect(normalizeFishTtsModel('bad model!!')).toBe(DEFAULT_FISH_TTS_MODEL);
+    expect(normalizeFishReferenceId('933563129e564b19a115bedd57b7406a')).toBe(
+      '933563129e564b19a115bedd57b7406a'
+    );
+    expect(normalizeFishReferenceId('invalid ref!')).toBe('');
+
+    expect(buildFishTtsRequest('Hello world', 'abc_123')).toEqual({
+      text: 'Hello world',
+      format: 'mp3',
+      reference_id: 'abc_123',
+    });
+    expect(buildFishTtsRequest('Hello world', '')).toEqual({
+      text: 'Hello world',
+      format: 'mp3',
+    });
+
+    expect(normalizeElevenLabsModel('eleven_flash_v2_5')).toBe('eleven_flash_v2_5');
+    expect(normalizeElevenLabsModel('invalid model!')).toBe(DEFAULT_ELEVENLABS_MODEL);
+    expect(normalizeElevenLabsVoiceId('')).toBe(DEFAULT_ELEVENLABS_VOICE_ID);
+    expect(buildElevenLabsTtsRequest('Hello study', 'eleven_turbo_v2_5')).toEqual({
+      text: 'Hello study',
+      model_id: 'eleven_turbo_v2_5',
+    });
+  });
+
+  it('merges and masks Fish Audio and ElevenLabs keys without exposing secrets', () => {
+    const existing = {
+      geminiApiKey: 'AIza-test-gemini',
+      geminiApiKeys: [],
+      geminiModel: 'gemini-transcribe-live-1',
+      geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+      geminiVoice: 'Kore',
+      fishApiKey: 'fish-secret-9876',
+      fishModel: 's1',
+      fishReferenceId: 'ref-123',
+      elevenlabsApiKey: 'el-secret-4321',
+      elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
+      elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
+      vocabulary: '',
+    };
+
+    const masked = maskTranscriptionConfig(existing);
+    expect(masked.hasFishApiKey).toBe(true);
+    expect(masked.fishApiKeyHint).toBe('…9876');
+    expect(masked.hasElevenlabsApiKey).toBe(true);
+    expect(masked.elevenlabsApiKeyHint).toBe('…4321');
+    expect(JSON.stringify(masked)).not.toContain('fish-secret-9876');
+    expect(JSON.stringify(masked)).not.toContain('el-secret-4321');
+
+    // Blank inputs keep existing keys; explicit clear flags remove them
+    const kept = mergeTranscriptionConfig({ fishModel: 's3-pro' }, existing);
+    expect(kept.fishApiKey).toBe('fish-secret-9876');
+    expect(kept.fishModel).toBe('s3-pro');
+    expect(kept.elevenlabsApiKey).toBe('el-secret-4321');
+
+    const cleared = mergeTranscriptionConfig(
+      { clearFishApiKey: true, clearElevenlabsApiKey: true },
+      existing
+    );
+    expect(cleared.fishApiKey).toBe('');
+    expect(cleared.elevenlabsApiKey).toBe('');
   });
 });
 

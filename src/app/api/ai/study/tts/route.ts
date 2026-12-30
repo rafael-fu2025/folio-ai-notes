@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { requireUser } from '@/lib/auth';
 import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
 import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
@@ -13,6 +12,14 @@ import {
   normalizeGeminiVoice,
   parseGeminiTtsResponse,
 } from '@/lib/geminiTts';
+import {
+  normalizeElevenLabsModel,
+  normalizeElevenLabsVoiceId,
+  normalizeFishReferenceId,
+  normalizeFishTtsModel,
+  synthesizeWithElevenLabs,
+  synthesizeWithFishAudio,
+} from '@/lib/backupTts';
 import { aiStudyTtsSchema } from '@/lib/validation';
 import { requireServiceUser } from '@/lib/serviceGuards';
 import { recordAiRequest } from '@/lib/ai/telemetry';
@@ -26,10 +33,47 @@ interface GeminiErrorBody {
   error?: { message?: string; status?: string };
 }
 
+async function persistAudioOverview(opts: {
+  noteId?: string;
+  userId: string;
+  text: string;
+  audio: Buffer;
+  mimeType: string;
+  voice: string;
+  ttsSource: 'gemini' | 'fish' | 'elevenlabs';
+}) {
+  if (!opts.noteId) return;
+  try {
+    await ensureDatabaseReady();
+    await getPool().query(
+      `INSERT INTO note_audio_overviews
+         (note_id, user_id, script, audio, mime_type, voice, tts_source, generated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+       ON CONFLICT (note_id) DO UPDATE SET
+         user_id = EXCLUDED.user_id,
+         script = EXCLUDED.script,
+         audio = EXCLUDED.audio,
+         mime_type = EXCLUDED.mime_type,
+         voice = EXCLUDED.voice,
+         tts_source = EXCLUDED.tts_source,
+         generated_at = now()`,
+      [opts.noteId, opts.userId, opts.text, opts.audio, opts.mimeType, opts.voice, opts.ttsSource]
+    );
+  } catch (err) {
+    console.error(
+      '[api/ai/study/tts] failed to persist audio overview:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 /**
- * Generate spoken audio for a Study Mode overview with Gemini TTS using the
- * Gemini API keys configured for live transcription. Returns audio bytes
- * (WAV/MP3) so the browser can play them with a normal <audio> element.
+ * Generate spoken audio for a Study Mode overview.
+ * Auto-failover order:
+ *   1. Gemini TTS (primary + backup keys, configured model + default model)
+ *   2. Fish Audio (fish.audio) when configured
+ *   3. ElevenLabs when configured
+ * Returns audio bytes (WAV/MP3) so the browser can play them with a normal <audio> element.
  */
 export async function POST(req: Request) {
   try {
@@ -59,10 +103,13 @@ export async function POST(req: Request) {
 
     const cfg = await getTranscriptionConfig();
     const keys = getGeminiApiKeys(cfg);
-    if (keys.length === 0) {
+    const fishApiKey = (cfg.fishApiKey || '').trim();
+    const elevenlabsApiKey = (cfg.elevenlabsApiKey || '').trim();
+
+    if (keys.length === 0 && !fishApiKey && !elevenlabsApiKey) {
       throw new HttpError(
         503,
-        'Gemini voice is not configured. Ask an admin to add a Gemini API key in the Admin Console.'
+        'No voice provider is configured. Ask an admin to add a Gemini, Fish Audio, or ElevenLabs API key in Admin Console → Transcription.'
       );
     }
 
@@ -71,173 +118,297 @@ export async function POST(req: Request) {
     // Try the admin-configured model first, then the built-in default as a
     // fallback in case the configured model name is not available to this key.
     const models = Array.from(new Set([configuredModel, DEFAULT_GEMINI_TTS_MODEL]));
-    const payload = buildGeminiTtsRequest(text, voice);
 
     let lastStatus = 0;
     let lastMessage = '';
-    let lastModel = configuredModel;
-    const startedAt = Date.now();
-    let telemetryRecorded = false;
-    const recordTtsTelemetry = (
-      outcome: 'ok' | 'empty' | 'error' | 'timeout',
-      modelId: string,
-      httpStatus: number | null,
-      errorSummary?: string
-    ) => {
-      if (telemetryRecorded) return;
-      telemetryRecorded = true;
+    let lastProvider: 'gemini' | 'fish' | 'elevenlabs' = 'gemini';
+
+    // 1. Primary: Gemini TTS
+    if (keys.length > 0) {
+      const payload = buildGeminiTtsRequest(text, voice);
+      const geminiStartedAt = Date.now();
+      let geminiModelTried = configuredModel;
+      let geminiStatus = 0;
+      let geminiMessage = '';
+      let geminiEmpty = false;
+
+      outerGemini: for (const model of models) {
+        geminiModelTried = model;
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
+          const hasMoreKeys = i < keys.length - 1;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+          try {
+            const res = await fetch(
+              `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent`,
+              {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-goog-api-key': key,
+                },
+                body: JSON.stringify(payload),
+                signal: controller.signal,
+              }
+            );
+            const raw = (await res.json().catch(() => null)) as unknown;
+
+            if (res.ok) {
+              const audio = parseGeminiTtsResponse(raw);
+              if (!audio) {
+                geminiStatus = res.status;
+                geminiMessage = 'Gemini returned no audio for this overview.';
+                geminiEmpty = true;
+                break outerGemini;
+              }
+              recordAiRequest({
+                userId: user.id,
+                feature: 'tts',
+                modelId: model,
+                provider: 'gemini-tts',
+                outcome: 'ok',
+                httpStatus: res.status,
+                latencyMs: Date.now() - geminiStartedAt,
+              });
+              await persistAudioOverview({
+                noteId: body.noteId,
+                userId: user.id,
+                text,
+                audio: audio.audio,
+                mimeType: audio.mimeType,
+                voice,
+                ttsSource: 'gemini',
+              });
+              return new NextResponse(new Uint8Array(audio.audio), {
+                status: 200,
+                headers: {
+                  'content-type': audio.mimeType,
+                  'content-length': String(audio.audio.length),
+                  'cache-control': 'no-store',
+                  'x-folio-voice': voice,
+                  'x-folio-tts-provider': 'gemini',
+                },
+              });
+            }
+
+            const upstreamMessage =
+              ((raw as GeminiErrorBody | null)?.error?.message || '').slice(0, 300);
+            geminiStatus = res.status;
+            geminiMessage = upstreamMessage;
+            console.error(
+              `[api/ai/study/tts] gemini model ${model} key ${i + 1}/${keys.length} failed: HTTP ${res.status} ${upstreamMessage.slice(0, 160)}`
+            );
+
+            if (isGeminiTtsFailoverError(res.status, upstreamMessage) && hasMoreKeys) {
+              continue;
+            }
+            if (isGeminiTtsFailoverError(res.status, upstreamMessage)) {
+              break;
+            }
+            break outerGemini;
+          } catch (err) {
+            if (err instanceof Error && err.name === 'AbortError') {
+              geminiStatus = 504;
+              geminiMessage = 'timeout';
+              if (hasMoreKeys) continue;
+              break;
+            }
+            console.error(
+              '[api/ai/study/tts] gemini network error:',
+              err instanceof Error ? err.message : 'unknown'
+            );
+            geminiStatus = 502;
+            geminiMessage = 'network';
+            if (hasMoreKeys) continue;
+            break;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      }
+
+      lastStatus = geminiStatus;
+      lastMessage = geminiMessage;
+      lastProvider = 'gemini';
       recordAiRequest({
         userId: user.id,
         feature: 'tts',
-        modelId,
+        modelId: geminiModelTried,
         provider: 'gemini-tts',
-        outcome,
-        httpStatus,
-        latencyMs: Date.now() - startedAt,
-        errorSummary: errorSummary || '',
+        outcome: geminiEmpty ? 'empty' : geminiStatus === 504 ? 'timeout' : 'error',
+        httpStatus: geminiStatus || null,
+        latencyMs: Date.now() - geminiStartedAt,
+        errorSummary:
+          geminiMessage === 'timeout'
+            ? 'Gemini voice request timed out.'
+            : geminiMessage === 'network'
+            ? 'Could not reach the Gemini voice service.'
+            : geminiMessage || (geminiStatus ? `Gemini TTS failed (HTTP ${geminiStatus}).` : 'Gemini TTS failed.'),
       });
-    };
-
-    for (const model of models) {
-      lastModel = model;
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        const hasMoreKeys = i < keys.length - 1;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
-        try {
-          const res = await fetch(
-            `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent`,
-            {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-goog-api-key': key,
-              },
-              body: JSON.stringify(payload),
-              signal: controller.signal,
-            }
-          );
-          const raw = (await res.json().catch(() => null)) as unknown;
-
-          if (res.ok) {
-            const audio = parseGeminiTtsResponse(raw);
-            if (!audio) {
-              recordTtsTelemetry('empty', model, res.status, 'Gemini returned no audio for this overview.');
-              throw new HttpError(502, 'Gemini returned no audio for this overview.');
-            }
-            recordTtsTelemetry('ok', model, res.status);
-            if (body.noteId) {
-              try {
-                await ensureDatabaseReady();
-                await getPool().query(
-                  `INSERT INTO note_audio_overviews
-                     (note_id, user_id, script, audio, mime_type, voice, tts_source, generated_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, 'gemini', now())
-                   ON CONFLICT (note_id) DO UPDATE SET
-                     user_id = EXCLUDED.user_id,
-                     script = EXCLUDED.script,
-                     audio = EXCLUDED.audio,
-                     mime_type = EXCLUDED.mime_type,
-                     voice = EXCLUDED.voice,
-                     tts_source = 'gemini',
-                     generated_at = now()`,
-                  [body.noteId, user.id, text, audio.audio, audio.mimeType, voice]
-                );
-              } catch (err) {
-                console.error(
-                  '[api/ai/study/tts] failed to persist audio overview:',
-                  err instanceof Error ? err.message : err
-                );
-              }
-            }
-            return new NextResponse(new Uint8Array(audio.audio), {
-              status: 200,
-              headers: {
-                'content-type': audio.mimeType,
-                'content-length': String(audio.audio.length),
-                'cache-control': 'no-store',
-                'x-folio-voice': voice,
-              },
-            });
-          }
-
-          const upstreamMessage =
-            ((raw as GeminiErrorBody | null)?.error?.message || '').slice(0, 300);
-          lastStatus = res.status;
-          lastMessage = upstreamMessage;
-          console.error(
-            `[api/ai/study/tts] model ${model} key ${i + 1}/${keys.length} failed: HTTP ${res.status} ${upstreamMessage.slice(0, 160)}`
-          );
-
-          if (isGeminiTtsFailoverError(res.status, upstreamMessage) && hasMoreKeys) {
-            continue;
-          }
-          // Try the next model for model-specific failures; otherwise stop.
-          if (isGeminiTtsFailoverError(res.status, upstreamMessage)) {
-            break;
-          }
-          recordTtsTelemetry('error', model, res.status, upstreamMessage || `HTTP ${res.status}`);
-          throw new HttpError(502, 'Could not generate voice audio with Gemini.');
-        } catch (err) {
-          if (err instanceof HttpError) throw err;
-          if (err instanceof Error && err.name === 'AbortError') {
-            lastStatus = 504;
-            lastMessage = 'timeout';
-            if (hasMoreKeys) continue;
-            break;
-          }
-          console.error(
-            '[api/ai/study/tts] network error:',
-            err instanceof Error ? err.message : 'unknown'
-          );
-          lastStatus = 502;
-          lastMessage = 'network';
-          if (hasMoreKeys) continue;
-          break;
-        } finally {
-          clearTimeout(timer);
-        }
-      }
     }
 
-    recordTtsTelemetry(
-      lastStatus === 504 ? 'timeout' : 'error',
-      lastModel,
-      lastStatus || null,
-      lastMessage === 'timeout'
-        ? 'Gemini voice request timed out.'
-        : lastMessage === 'network'
-        ? 'Could not reach the Gemini voice service.'
-        : lastMessage || (lastStatus ? `Gemini TTS failed (HTTP ${lastStatus}).` : 'Gemini TTS failed.')
-    );
+    // 2. Backup #1: Fish Audio (fish.audio)
+    if (fishApiKey) {
+      const fishModel = normalizeFishTtsModel(cfg.fishModel);
+      const fishRef = normalizeFishReferenceId(cfg.fishReferenceId);
+      const fishStartedAt = Date.now();
+      const fishRes = await synthesizeWithFishAudio({
+        apiKey: fishApiKey,
+        text,
+        model: fishModel,
+        referenceId: fishRef,
+        timeoutMs: TTS_TIMEOUT_MS,
+      });
+
+      if (fishRes.ok) {
+        recordAiRequest({
+          userId: user.id,
+          feature: 'tts',
+          modelId: `fish:${fishModel}`,
+          provider: 'fish-audio',
+          outcome: 'ok',
+          httpStatus: fishRes.status,
+          latencyMs: Date.now() - fishStartedAt,
+        });
+        const voiceLabel = fishRef ? `Fish (${fishRef.slice(0, 12)})` : `Fish (${fishModel})`;
+        await persistAudioOverview({
+          noteId: body.noteId,
+          userId: user.id,
+          text,
+          audio: fishRes.audio,
+          mimeType: fishRes.mimeType,
+          voice: voiceLabel,
+          ttsSource: 'fish',
+        });
+        return new NextResponse(new Uint8Array(fishRes.audio), {
+          status: 200,
+          headers: {
+            'content-type': fishRes.mimeType,
+            'content-length': String(fishRes.audio.length),
+            'cache-control': 'no-store',
+            'x-folio-voice': voiceLabel,
+            'x-folio-tts-provider': 'fish-audio',
+          },
+        });
+      }
+
+      console.error(
+        `[api/ai/study/tts] fish-audio (${fishModel}) failed: HTTP ${fishRes.status} ${fishRes.message.slice(0, 160)}`
+      );
+      lastStatus = fishRes.status;
+      lastMessage = fishRes.message;
+      lastProvider = 'fish';
+      recordAiRequest({
+        userId: user.id,
+        feature: 'tts',
+        modelId: `fish:${fishModel}`,
+        provider: 'fish-audio',
+        outcome: fishRes.empty ? 'empty' : fishRes.timeout ? 'timeout' : 'error',
+        httpStatus: fishRes.status || null,
+        latencyMs: Date.now() - fishStartedAt,
+        errorSummary: fishRes.message,
+      });
+    }
+
+    // 3. Backup #2: ElevenLabs
+    if (elevenlabsApiKey) {
+      const elevenModel = normalizeElevenLabsModel(cfg.elevenlabsModelId);
+      const elevenVoice = normalizeElevenLabsVoiceId(cfg.elevenlabsVoiceId);
+      const elevenStartedAt = Date.now();
+      const elevenRes = await synthesizeWithElevenLabs({
+        apiKey: elevenlabsApiKey,
+        text,
+        voiceId: elevenVoice,
+        modelId: elevenModel,
+        timeoutMs: TTS_TIMEOUT_MS,
+      });
+
+      if (elevenRes.ok) {
+        recordAiRequest({
+          userId: user.id,
+          feature: 'tts',
+          modelId: `elevenlabs:${elevenModel}`,
+          provider: 'elevenlabs',
+          outcome: 'ok',
+          httpStatus: elevenRes.status,
+          latencyMs: Date.now() - elevenStartedAt,
+        });
+        const voiceLabel = `ElevenLabs (${elevenVoice.slice(0, 12)})`;
+        await persistAudioOverview({
+          noteId: body.noteId,
+          userId: user.id,
+          text,
+          audio: elevenRes.audio,
+          mimeType: elevenRes.mimeType,
+          voice: voiceLabel,
+          ttsSource: 'elevenlabs',
+        });
+        return new NextResponse(new Uint8Array(elevenRes.audio), {
+          status: 200,
+          headers: {
+            'content-type': elevenRes.mimeType,
+            'content-length': String(elevenRes.audio.length),
+            'cache-control': 'no-store',
+            'x-folio-voice': voiceLabel,
+            'x-folio-tts-provider': 'elevenlabs',
+          },
+        });
+      }
+
+      console.error(
+        `[api/ai/study/tts] elevenlabs (${elevenModel}) failed: HTTP ${elevenRes.status} ${elevenRes.message.slice(0, 160)}`
+      );
+      lastStatus = elevenRes.status;
+      lastMessage = elevenRes.message;
+      lastProvider = 'elevenlabs';
+      recordAiRequest({
+        userId: user.id,
+        feature: 'tts',
+        modelId: `elevenlabs:${elevenModel}`,
+        provider: 'elevenlabs',
+        outcome: elevenRes.empty ? 'empty' : elevenRes.timeout ? 'timeout' : 'error',
+        httpStatus: elevenRes.status || null,
+        latencyMs: Date.now() - elevenStartedAt,
+        errorSummary: elevenRes.message,
+      });
+    }
+
+    const hadMultipleProviders =
+      [keys.length > 0, Boolean(fishApiKey), Boolean(elevenlabsApiKey)].filter(Boolean).length > 1;
+    if (hadMultipleProviders) {
+      throw new HttpError(
+        lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502,
+        'All configured voice providers (Gemini, Fish Audio, ElevenLabs) failed. Check API keys and quotas in Admin Console → AI Monitoring.'
+      );
+    }
 
     if (lastStatus === 429) {
-      throw new HttpError(429, 'Gemini voice rate limit reached. Try again shortly.');
+      throw new HttpError(429, 'Voice API rate limit reached. Try again shortly.');
     }
     if (lastStatus === 401 || lastStatus === 403) {
       throw new HttpError(
         403,
-        keys.length > 1
+        lastProvider === 'gemini' && keys.length > 1
           ? `All ${keys.length} configured Gemini API keys failed. Check them in the Admin Console.`
-          : 'Gemini rejected the configured API key. Check the keys in the Admin Console.'
+          : 'The configured voice provider rejected the API key. Check the keys in Admin Console → Transcription.'
       );
     }
     if (lastStatus === 404 || (lastStatus === 400 && /model/i.test(lastMessage))) {
       throw new HttpError(
         502,
-        'The configured Gemini voice model is not available for this API key. Check the TTS model in the Admin Console.'
+        'The configured voice model is not available for this API key. Check TTS settings in the Admin Console.'
       );
     }
     if (lastStatus === 504) {
-      throw new HttpError(504, 'Gemini voice request timed out. Try again.');
+      throw new HttpError(504, 'Voice generation request timed out. Try again.');
     }
     if (lastStatus === 502 && lastMessage === 'network') {
-      throw new HttpError(502, 'Could not reach the Gemini voice service.');
+      throw new HttpError(502, 'Could not reach the voice service.');
     }
     throw new HttpError(
       502,
-      'Could not generate voice audio. Check the Gemini TTS model and API key in the Admin Console.'
+      'Could not generate voice audio. Check your TTS provider settings and API keys in the Admin Console.'
     );
   } catch (err) {
     return apiError(err);

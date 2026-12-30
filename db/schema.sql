@@ -320,14 +320,20 @@ CREATE TABLE IF NOT EXISTS system_ai_settings (
 );
 
 CREATE TABLE IF NOT EXISTS system_transcription_settings (
-  id                  INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-  gemini_api_key_enc  TEXT,
-  gemini_api_keys_enc TEXT,
-  gemini_model        TEXT NOT NULL DEFAULT 'gemini-transcribe-live-1',
-  gemini_tts_model    TEXT NOT NULL DEFAULT 'gemini-2.5-flash-preview-tts',
-  gemini_voice        TEXT NOT NULL DEFAULT 'Kore',
-  vocabulary          TEXT NOT NULL DEFAULT '',
-  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+  id                     INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  gemini_api_key_enc     TEXT,
+  gemini_api_keys_enc    TEXT,
+  gemini_model           TEXT NOT NULL DEFAULT 'gemini-transcribe-live-1',
+  gemini_tts_model       TEXT NOT NULL DEFAULT 'gemini-2.5-flash-preview-tts',
+  gemini_voice           TEXT NOT NULL DEFAULT 'Kore',
+  fish_api_key_enc       TEXT,
+  fish_model             TEXT NOT NULL DEFAULT 's1',
+  fish_reference_id      TEXT NOT NULL DEFAULT '',
+  elevenlabs_api_key_enc TEXT,
+  elevenlabs_voice_id    TEXT NOT NULL DEFAULT '21m00Tcm4TlvDq8ikWAM',
+  elevenlabs_model_id    TEXT NOT NULL DEFAULT 'eleven_multilingual_v2',
+  vocabulary             TEXT NOT NULL DEFAULT '',
+  updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Web search (Serper) settings for the assistant's web tools. (migration 15, 16)

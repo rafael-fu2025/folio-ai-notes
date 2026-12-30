@@ -27,6 +27,8 @@ export function formatServiceModelLabel(modelId: string, configuredDisplayName?:
   if (configuredDisplayName) return configuredDisplayName;
   if (modelId === 'serper-search') return 'Serper Search API';
   if (modelId === 'web-fetch') return 'Web Page Reader';
+  if (modelId.startsWith('fish:')) return `Fish Audio (${modelId.slice(5)})`;
+  if (modelId.startsWith('elevenlabs:')) return `ElevenLabs (${modelId.slice(11)})`;
   return modelId;
 }
 

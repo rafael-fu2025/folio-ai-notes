@@ -11,6 +11,7 @@ export interface StoredAiModelOption {
   id: string;
   displayName: string;
   logoId?: string;
+  disabled?: boolean;
 }
 
 export function makeLogoId(): string {
@@ -70,6 +71,7 @@ export function expandModelOptionsWithLibrary(
     const logo = libraryLogo || model.logo || '';
     const option: AiModelOption = { id: model.id, displayName: model.displayName || '', logo };
     if (model.logoId) option.logoId = model.logoId;
+    if (model.disabled) option.disabled = true;
     return option;
   });
 }
@@ -116,6 +118,7 @@ export function normalizeModelOptionsForStorage(
       displayName: model.displayName || '',
     };
     if (entry) stored.logoId = entry.id;
+    if (model.disabled) stored.disabled = true;
     models.push(stored);
   }
 
