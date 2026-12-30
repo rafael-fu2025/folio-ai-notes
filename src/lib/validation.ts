@@ -237,6 +237,7 @@ export const aiConfigSchema = z.object({
   endpointConfigured: z.boolean().optional(),
   clearApiKey: z.boolean().optional(),
   clearApiKeys: z.boolean().optional(),
+  removeApiKeyIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
 });
 
 export const transcriptionConfigSchema = z.object({
@@ -244,6 +245,7 @@ export const transcriptionConfigSchema = z.object({
   clearGeminiApiKey: z.boolean().optional(),
   geminiApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearGeminiApiKeys: z.boolean().optional(),
+  removeGeminiBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
   geminiModel: z.string().trim().max(100).optional(),
   geminiTtsModel: z.string().trim().max(100).optional(),
   geminiVoice: z.string().trim().max(40).optional(),
@@ -251,12 +253,14 @@ export const transcriptionConfigSchema = z.object({
   clearFishApiKey: z.boolean().optional(),
   fishApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearFishApiKeys: z.boolean().optional(),
+  removeFishBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
   fishModel: z.string().trim().max(64).optional(),
   fishReferenceId: z.string().trim().max(128).optional(),
   elevenlabsApiKey: z.string().max(4000).optional(),
   clearElevenlabsApiKey: z.boolean().optional(),
   elevenlabsApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearElevenlabsApiKeys: z.boolean().optional(),
+  removeElevenlabsBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
   elevenlabsVoiceId: z.string().trim().max(100).optional(),
   elevenlabsModelId: z.string().trim().max(100).optional(),
   ttsProviderOrder: z.array(z.enum(['gemini', 'fish', 'elevenlabs'])).max(6).optional(),
@@ -268,6 +272,7 @@ export const webSearchConfigSchema = z.object({
   clearSerperApiKey: z.boolean().optional(),
   serperApiKeys: z.array(z.string().max(4000)).max(20).optional(),
   clearSerperApiKeys: z.boolean().optional(),
+  removeSerperBackupIndices: z.array(z.number().int().min(0).max(50)).max(20).optional(),
 });
 
 export const aiProfileSchema = z.object({

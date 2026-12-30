@@ -64,6 +64,7 @@ function syncViewUrl(view: WorkspaceView): void {
 }
 const inFlightSaves = new Set<string>();
 const inFlightByNote = new Map<string, Promise<void>>();
+let lastWorkspaceEtag: string | null = null;
 const DEFERRED_DELETE_MS = 6000;
 
 interface PendingNoteDelete {
@@ -248,6 +249,7 @@ export interface WorkspaceState {
   loading: boolean;
   authRequired: boolean;
   dbConnected: boolean;
+  realtimeEnabled: boolean;
   dbError: string | null;
   saving: boolean;
   isOffline: boolean;
@@ -605,6 +607,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   loading: true,
   authRequired: false,
   dbConnected: false,
+  realtimeEnabled: false,
   dbError: null,
   saving: false,
   isOffline: false,
@@ -651,6 +654,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
 
       const res = await fetch('/api/workspace', { cache: 'no-store' });
+      const etag = res.headers.get('etag');
+      if (etag) lastWorkspaceEtag = etag;
       let data: Record<string, unknown> = {};
       try {
         data = (await res.json()) as Record<string, unknown>;
@@ -659,10 +664,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
 
       if (res.status === 401) {
+        lastWorkspaceEtag = null;
         set({
           loading: false,
           authRequired: true,
           dbConnected: true,
+          realtimeEnabled: false,
           dbError: null,
           darkMode,
           user: null,
@@ -725,6 +732,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         loading: false,
         authRequired: false,
         dbConnected: true,
+        realtimeEnabled: Boolean(data.realtimeEnabled),
         dbError: null,
         user: (data.user as AuthUser | null) || null,
         notebooks,
@@ -761,12 +769,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   syncFromServer: async () => {
     try {
-      const res = await fetch('/api/workspace', { cache: 'no-store' });
+      const headers: HeadersInit = lastWorkspaceEtag
+        ? { 'If-None-Match': lastWorkspaceEtag }
+        : {};
+      const res = await fetch('/api/workspace', { cache: 'no-store', headers });
+      if (res.status === 304) {
+        return;
+      }
       if (res.status === 401) {
+        lastWorkspaceEtag = null;
         set({
           loading: false,
           authRequired: true,
           dbConnected: true,
+          realtimeEnabled: false,
           dbError: null,
           user: null,
           notebooks: [],
@@ -784,6 +800,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         return;
       }
       if (!res.ok) return;
+      const etag = res.headers.get('etag');
+      if (etag) lastWorkspaceEtag = etag;
       const data = (await res.json()) as Record<string, unknown>;
       if (!data.dbConnected) return;
 

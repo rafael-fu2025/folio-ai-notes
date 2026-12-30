@@ -21,6 +21,30 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const wantsAudio = new URL(req.url).searchParams.get('audio') === '1';
 
     if (wantsAudio) {
+      const metaRes = await pool.query<{ generated_at: Date; mime_type: string; has_audio: boolean }>(
+        `SELECT o.generated_at, o.mime_type, (o.audio IS NOT NULL AND octet_length(o.audio) > 0) AS has_audio
+         FROM note_audio_overviews o
+         JOIN notes n ON n.id = o.note_id AND n.user_id = o.user_id
+         WHERE o.note_id = $1 AND o.user_id = $2 AND n.is_private = false`,
+        [noteId, user.id]
+      );
+      const meta = metaRes.rows[0];
+      if (!meta || !meta.has_audio) {
+        throw new NotFoundError('No saved audio for this note.');
+      }
+      const hasVersion = Boolean(new URL(req.url).searchParams.get('v'));
+      const cacheControl = hasVersion ? 'private, max-age=86400' : 'private, no-cache';
+      const etag = `"ao-${noteId}-${new Date(meta.generated_at).getTime()}"`;
+      if (req.headers.get('if-none-match') === etag) {
+        return new NextResponse(null, {
+          status: 304,
+          headers: {
+            ETag: etag,
+            'cache-control': cacheControl,
+          },
+        });
+      }
+
       const res = await pool.query<{ audio: Buffer | null; mime_type: string }>(
         `SELECT o.audio, o.mime_type
          FROM note_audio_overviews o
@@ -37,7 +61,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         headers: {
           'content-type': row.mime_type || 'audio/wav',
           'content-length': String(row.audio.length),
-          'cache-control': 'private, no-store',
+          ETag: etag,
+          'cache-control': cacheControl,
         },
       });
     }

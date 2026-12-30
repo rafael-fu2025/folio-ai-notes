@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
+  "skipMiddlewareRequestBody": true,
   "functions": {
     "src/app/api/ai/**/*.ts": {
       "maxDuration": 60
@@ -21,9 +22,6 @@
       "maxDuration": 60
     },
     "src/app/api/chat/attachments/route.ts": {
-      "maxDuration": 60
-    },
-    "src/app/api/workspace/events/route.ts": {
       "maxDuration": 60
     }
   }

@@ -59,6 +59,7 @@ describe('transcriptionConfig helpers', () => {
     expect(masked.hasGeminiApiKey).toBe(true);
     expect(masked.geminiApiKeyHint).toBe('…1234');
     expect(masked.backupKeyCount).toBe(2);
+    expect(masked.backupKeyHints).toEqual(['…5678', '…9012']);
     expect(masked.keyCount).toBe(3);
     const serialized = JSON.stringify(masked);
     expect(serialized).not.toContain('AIzaSyPrimaryKey1234');
@@ -114,11 +115,27 @@ describe('transcriptionConfig helpers', () => {
       geminiApiKeys: ['backup-2'],
     });
 
-    // Non-empty backup list replaces stored backups
+    // Non-empty backup list appends to stored backups (deduped)
     expect(
       mergeTranscriptionConfig({ geminiApiKeys: ['new-1', ' new-2 ', 'new-1', ''] }, existing)
         .geminiApiKeys
+    ).toEqual(['backup-1', 'backup-2', 'new-1', 'new-2']);
+
+    // Clear + new list replaces stored backups
+    expect(
+      mergeTranscriptionConfig(
+        { clearGeminiApiKeys: true, geminiApiKeys: ['new-1', ' new-2 ', 'new-1', ''] },
+        existing
+      ).geminiApiKeys
     ).toEqual(['new-1', 'new-2']);
+
+    // Removing a single stored backup key by index while appending another
+    expect(
+      mergeTranscriptionConfig(
+        { removeGeminiBackupIndices: [0], geminiApiKeys: ['new-3'] },
+        existing
+      ).geminiApiKeys
+    ).toEqual(['backup-2', 'new-3']);
 
     // Empty array keeps stored backups
     expect(mergeTranscriptionConfig({ geminiApiKeys: [] }, existing).geminiApiKeys).toEqual([

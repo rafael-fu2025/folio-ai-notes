@@ -4,15 +4,23 @@ import { apiError, AuthError } from '@/lib/api';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
-export const maxDuration = 60;
 
-// On Vercel serverless, close SSE cleanly before function timeout so clients
-// reconnect via EventSource `retry: 3000` without hitting 504 errors.
-const MAX_CONNECTION_MS =
-  process.env.VERCEL === '1' ? 25 * 1000 : 60 * 60 * 1000;
+// On Vercel serverless, in-memory pub/sub is not shared across function
+// instances, and keeping an SSE connection open burns Fluid memory + triggers
+// reconnect/resync loops. Return 204 No Content immediately: per the HTML
+// EventSource spec, HTTP 204 tells browsers (including already-open tabs) to
+// stop reconnecting permanently.
+const IS_SERVERLESS = process.env.VERCEL === '1';
+const MAX_CONNECTION_MS = 60 * 60 * 1000;
 
 export async function GET(req: Request) {
   try {
+    if (IS_SERVERLESS) {
+      return new Response(null, {
+        status: 204,
+        headers: { 'Cache-Control': 'no-store' },
+      });
+    }
     const user = await getCurrentUser();
     if (!user) {
       throw new AuthError(401);

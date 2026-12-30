@@ -59,6 +59,7 @@ export interface TranscriptionConfigInput {
   clearGeminiApiKey?: boolean;
   geminiApiKeys?: string[];
   clearGeminiApiKeys?: boolean;
+  removeGeminiBackupIndices?: number[];
   geminiModel?: string;
   geminiTtsModel?: string;
   geminiVoice?: string;
@@ -66,12 +67,14 @@ export interface TranscriptionConfigInput {
   clearFishApiKey?: boolean;
   fishApiKeys?: string[];
   clearFishApiKeys?: boolean;
+  removeFishBackupIndices?: number[];
   fishModel?: string;
   fishReferenceId?: string;
   elevenlabsApiKey?: string;
   clearElevenlabsApiKey?: boolean;
   elevenlabsApiKeys?: string[];
   clearElevenlabsApiKeys?: boolean;
+  removeElevenlabsBackupIndices?: number[];
   elevenlabsVoiceId?: string;
   elevenlabsModelId?: string;
   ttsProviderOrder?: TtsProviderId[];
@@ -83,6 +86,7 @@ export interface MaskedTranscriptionConfig {
   hasGeminiApiKey: boolean;
   geminiApiKeyHint: string | null;
   backupKeyCount: number;
+  backupKeyHints: string[];
   keyCount: number;
   geminiModel: string;
   geminiTtsModel: string;
@@ -90,12 +94,14 @@ export interface MaskedTranscriptionConfig {
   hasFishApiKey: boolean;
   fishApiKeyHint: string | null;
   fishBackupKeyCount: number;
+  fishBackupKeyHints: string[];
   fishKeyCount: number;
   fishModel: string;
   fishReferenceId: string;
   hasElevenlabsApiKey: boolean;
   elevenlabsApiKeyHint: string | null;
   elevenlabsBackupKeyCount: number;
+  elevenlabsBackupKeyHints: string[];
   elevenlabsKeyCount: number;
   elevenlabsVoiceId: string;
   elevenlabsModelId: string;
@@ -171,11 +177,15 @@ export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTran
   const keys = getGeminiApiKeys(config);
   const fishKeys = getFishApiKeys(config);
   const elevenKeys = getElevenLabsApiKeys(config);
+  const geminiBackups = cleanGeminiKeys(config.geminiApiKeys, config.geminiApiKey);
+  const fishBackups = cleanGeminiKeys(config.fishApiKeys, config.fishApiKey);
+  const elevenBackups = cleanGeminiKeys(config.elevenlabsApiKeys, config.elevenlabsApiKey);
   return {
     configured: keys.length > 0,
     hasGeminiApiKey: keys.length > 0,
     geminiApiKeyHint: maskKeyHint(keys[0] || ''),
     backupKeyCount: Math.max(0, keys.length - 1),
+    backupKeyHints: geminiBackups.map((k) => maskKeyHint(k) || '••••'),
     keyCount: keys.length,
     geminiModel: config.geminiModel || DEFAULT_GEMINI_TRANSCRIBE_MODEL,
     geminiTtsModel: normalizeGeminiTtsModel(config.geminiTtsModel),
@@ -183,12 +193,14 @@ export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTran
     hasFishApiKey: fishKeys.length > 0,
     fishApiKeyHint: maskKeyHint(fishKeys[0] || ''),
     fishBackupKeyCount: Math.max(0, fishKeys.length - 1),
+    fishBackupKeyHints: fishBackups.map((k) => maskKeyHint(k) || '••••'),
     fishKeyCount: fishKeys.length,
     fishModel: normalizeFishTtsModel(config.fishModel),
     fishReferenceId: normalizeFishReferenceId(config.fishReferenceId),
     hasElevenlabsApiKey: elevenKeys.length > 0,
     elevenlabsApiKeyHint: maskKeyHint(elevenKeys[0] || ''),
     elevenlabsBackupKeyCount: Math.max(0, elevenKeys.length - 1),
+    elevenlabsBackupKeyHints: elevenBackups.map((k) => maskKeyHint(k) || '••••'),
     elevenlabsKeyCount: elevenKeys.length,
     elevenlabsVoiceId: normalizeElevenLabsVoiceId(config.elevenlabsVoiceId),
     elevenlabsModelId: normalizeElevenLabsModel(config.elevenlabsModelId),
@@ -197,10 +209,35 @@ export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTran
   };
 }
 
+function mergeBackupKeyList(
+  existing: string[] | undefined,
+  incoming: string[] | undefined,
+  primary: string,
+  clear?: boolean,
+  removeIndices?: number[]
+): string[] {
+  let result = existing ? [...existing] : [];
+  if (clear) {
+    result = [];
+  } else if (Array.isArray(removeIndices) && removeIndices.length > 0) {
+    const toRemove = new Set(removeIndices.filter((n) => Number.isInteger(n) && n >= 0));
+    result = result.filter((_, idx) => !toRemove.has(idx));
+  }
+  if (Array.isArray(incoming)) {
+    const cleanedIncoming = cleanGeminiKeys(incoming, primary);
+    if (cleanedIncoming.length > 0) {
+      result = cleanGeminiKeys([...result, ...cleanedIncoming], primary);
+    }
+  }
+  return cleanGeminiKeys(result, primary);
+}
+
 /**
  * Merge incoming settings with stored secrets:
- * - blank/omitted geminiApiKey keeps the stored primary key (clearGeminiApiKey empties it)
- * - non-empty geminiApiKeys replaces the stored backup list (clearGeminiApiKeys empties it)
+ * - blank/omitted primary key keeps the stored primary key (clear* empties it)
+ * - non-empty backup key list appends to stored backups (deduped); clear* empties
+ *   stored backups first (and replaces them if new keys are also provided);
+ *   remove*BackupIndices drops specific stored backups by index
  * - blank model/vocabulary keep existing values
  */
 export function mergeTranscriptionConfig(
@@ -214,16 +251,13 @@ export function mergeTranscriptionConfig(
     geminiApiKey = input.geminiApiKey.trim();
   }
 
-  let geminiApiKeys = existing.geminiApiKeys ? [...existing.geminiApiKeys] : [];
-  if (input.clearGeminiApiKeys) {
-    geminiApiKeys = [];
-  } else if (Array.isArray(input.geminiApiKeys)) {
-    const cleaned = cleanGeminiKeys(input.geminiApiKeys, geminiApiKey);
-    // A non-empty list replaces the stored backups; an empty list keeps them
-    // (use clearGeminiApiKeys to explicitly remove all backup keys).
-    if (cleaned.length > 0) geminiApiKeys = cleaned;
-  }
-  geminiApiKeys = cleanGeminiKeys(geminiApiKeys, geminiApiKey);
+  const geminiApiKeys = mergeBackupKeyList(
+    existing.geminiApiKeys,
+    input.geminiApiKeys,
+    geminiApiKey,
+    input.clearGeminiApiKeys,
+    input.removeGeminiBackupIndices
+  );
 
   const geminiModel =
     typeof input.geminiModel === 'string' && input.geminiModel.trim()
@@ -245,14 +279,13 @@ export function mergeTranscriptionConfig(
   } else if (typeof input.fishApiKey === 'string' && input.fishApiKey.trim() !== '') {
     fishApiKey = input.fishApiKey.trim();
   }
-  let fishApiKeys = existing.fishApiKeys ? [...existing.fishApiKeys] : [];
-  if (input.clearFishApiKeys) {
-    fishApiKeys = [];
-  } else if (Array.isArray(input.fishApiKeys)) {
-    const cleaned = cleanGeminiKeys(input.fishApiKeys, fishApiKey);
-    if (cleaned.length > 0) fishApiKeys = cleaned;
-  }
-  fishApiKeys = cleanGeminiKeys(fishApiKeys, fishApiKey);
+  const fishApiKeys = mergeBackupKeyList(
+    existing.fishApiKeys,
+    input.fishApiKeys,
+    fishApiKey,
+    input.clearFishApiKeys,
+    input.removeFishBackupIndices
+  );
 
   const fishModel =
     typeof input.fishModel === 'string' && input.fishModel.trim()
@@ -269,14 +302,13 @@ export function mergeTranscriptionConfig(
   } else if (typeof input.elevenlabsApiKey === 'string' && input.elevenlabsApiKey.trim() !== '') {
     elevenlabsApiKey = input.elevenlabsApiKey.trim();
   }
-  let elevenlabsApiKeys = existing.elevenlabsApiKeys ? [...existing.elevenlabsApiKeys] : [];
-  if (input.clearElevenlabsApiKeys) {
-    elevenlabsApiKeys = [];
-  } else if (Array.isArray(input.elevenlabsApiKeys)) {
-    const cleaned = cleanGeminiKeys(input.elevenlabsApiKeys, elevenlabsApiKey);
-    if (cleaned.length > 0) elevenlabsApiKeys = cleaned;
-  }
-  elevenlabsApiKeys = cleanGeminiKeys(elevenlabsApiKeys, elevenlabsApiKey);
+  const elevenlabsApiKeys = mergeBackupKeyList(
+    existing.elevenlabsApiKeys,
+    input.elevenlabsApiKeys,
+    elevenlabsApiKey,
+    input.clearElevenlabsApiKeys,
+    input.removeElevenlabsBackupIndices
+  );
 
   const elevenlabsVoiceId =
     typeof input.elevenlabsVoiceId === 'string' && input.elevenlabsVoiceId.trim()
