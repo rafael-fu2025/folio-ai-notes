@@ -282,6 +282,10 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
         {
           keyHint: '…aaaa',
           ok: true,
+          packageBalance: 9083,
+          packageTotal: 10000,
+          packageTier: 'free',
+          packageResetAt: 3000,
           availableCredit: 12.5,
           packageCredit: 2.5,
           totalCredit: 15,
@@ -292,6 +296,10 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
         {
           keyHint: '…bbbb',
           ok: true,
+          packageBalance: 5000,
+          packageTotal: 10000,
+          packageTier: 'free',
+          packageResetAt: 2500,
           availableCredit: 7.25,
           packageCredit: 0,
           totalCredit: 7.25,
@@ -304,6 +312,9 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
     );
     expect(fish.totalKeys).toBe(2);
     expect(fish.validKeys).toBe(2);
+    expect(fish.totalPackageBalance).toBe(14083);
+    expect(fish.totalPackageLimit).toBe(20000);
+    expect(fish.earliestResetAt).toBe(2500);
     expect(fish.totalAvailableCredit).toBe(19.75);
     expect(fish.totalPackageCredit).toBe(2.5);
     expect(fish.totalRemaining).toBe(22.25);

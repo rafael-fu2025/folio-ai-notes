@@ -31,6 +31,15 @@ export interface ElevenLabsCreditsSummary {
 export interface FishKeyCredit {
   keyHint: string;
   ok: boolean;
+  /** Package/plan credits remaining (balance + extra_balance from /wallet/self/package). */
+  packageBalance: number;
+  /** Total monthly package credit allowance (total from /wallet/self/package). */
+  packageTotal: number;
+  /** Plan tier (free, plus, pro, etc.). */
+  packageTier: string;
+  /** Package refresh timestamp in ms (finished_at from /wallet/self/package). */
+  packageResetAt: number | null;
+  /** Pay-as-you-go API credit balance from /wallet/self/api-credit. */
   availableCredit: number;
   packageCredit: number;
   totalCredit: number;
@@ -46,6 +55,13 @@ export interface FishCreditsSummary {
   totalKeys: number;
   validKeys: number;
   errorKeys: number;
+  /** Combined remaining package credits across all valid keys. */
+  totalPackageBalance: number;
+  /** Combined total package credit limit across all valid keys. */
+  totalPackageLimit: number;
+  /** Earliest upcoming package refresh timestamp across all valid keys. */
+  earliestResetAt: number | null;
+  /** Combined pay-as-you-go API wallet credits across all valid keys. */
   totalAvailableCredit: number;
   totalPackageCredit: number;
   totalRemaining: number;
@@ -137,6 +153,9 @@ export function aggregateFishCredits(
 ): FishCreditsSummary {
   let validKeys = 0;
   let errorKeys = 0;
+  let totalPackageBalance = 0;
+  let totalPackageLimit = 0;
+  let earliestResetAt: number | null = null;
   let totalAvailableCredit = 0;
   let totalPackageCredit = 0;
   let totalRemaining = 0;
@@ -145,6 +164,11 @@ export function aggregateFishCredits(
   for (const k of keys) {
     if (k.ok) {
       validKeys += 1;
+      totalPackageBalance += Math.max(0, Math.round(k.packageBalance));
+      totalPackageLimit += Math.max(0, Math.round(k.packageTotal));
+      if (k.packageResetAt && (earliestResetAt === null || k.packageResetAt < earliestResetAt)) {
+        earliestResetAt = k.packageResetAt;
+      }
       totalAvailableCredit += k.availableCredit;
       totalPackageCredit += k.packageCredit;
       totalRemaining += k.totalCredit;
@@ -160,6 +184,9 @@ export function aggregateFishCredits(
     totalKeys: keys.length,
     validKeys,
     errorKeys,
+    totalPackageBalance,
+    totalPackageLimit,
+    earliestResetAt,
     totalAvailableCredit: roundCredit(totalAvailableCredit),
     totalPackageCredit: roundCredit(totalPackageCredit),
     totalRemaining: roundCredit(totalRemaining),

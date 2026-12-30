@@ -69,8 +69,11 @@ export function VoiceCreditsCard({ onConfigure, refreshSignal = 0 }: Props) {
     el && el.totalLimit > 0 ? Math.max(0, Math.min(100, Math.round((el.totalRemaining / el.totalLimit) * 100))) : 0;
 
   const fish = data?.fish;
+  const fishHasPackage = Boolean(fish && (fish.totalPackageLimit > 0 || fish.totalPackageBalance > 0));
   const fishPctRemaining =
-    fish && fish.totalTopUp > 0
+    fish && fish.totalPackageLimit > 0
+      ? Math.max(0, Math.min(100, Math.round((fish.totalPackageBalance / fish.totalPackageLimit) * 100)))
+      : fish && fish.totalTopUp > 0
       ? Math.max(0, Math.min(100, Math.round((fish.totalRemaining / fish.totalTopUp) * 100)))
       : null;
 
@@ -255,20 +258,30 @@ export function VoiceCreditsCard({ onConfigure, refreshSignal = 0 }: Props) {
                 <div className="flex items-baseline justify-between gap-2 pt-0.5">
                   <div>
                     <div className="text-[10px] text-ink-500">
-                      Remaining Credits{fish.totalKeys > 1 ? ` (${fish.validKeys} keys combined)` : ''}
+                      {fishHasPackage ? 'Remaining Credits' : 'Remaining API Credit'}
+                      {fish.totalKeys > 1 ? ` (${fish.validKeys} keys combined)` : ''}
                     </div>
                     <div className="text-base font-semibold tabular-nums">
-                      {formatCreditNum(fish.totalRemaining)}
+                      {fishHasPackage
+                        ? fish.totalPackageBalance.toLocaleString()
+                        : `$${formatCreditNum(fish.totalRemaining)}`}
                     </div>
                   </div>
-                  {fish.totalTopUp > 0 && (
+                  {fishHasPackage && fish.totalPackageLimit > 0 ? (
+                    <div className="text-right">
+                      <div className="text-[10px] text-ink-500">Total Limit</div>
+                      <div className="text-xs font-medium tabular-nums text-ink-600 dark:text-paper-300">
+                        {fish.totalPackageLimit.toLocaleString()}
+                      </div>
+                    </div>
+                  ) : fish.totalTopUp > 0 ? (
                     <div className="text-right">
                       <div className="text-[10px] text-ink-500">Total Top-Up</div>
                       <div className="text-xs font-medium tabular-nums text-ink-600 dark:text-paper-300">
-                        {formatCreditNum(fish.totalTopUp)}
+                        ${formatCreditNum(fish.totalTopUp)}
                       </div>
                     </div>
-                  )}
+                  ) : null}
                 </div>
 
                 {fishPctRemaining !== null && (
@@ -287,11 +300,14 @@ export function VoiceCreditsCard({ onConfigure, refreshSignal = 0 }: Props) {
                 )}
 
                 <div className="text-[10px] text-ink-500 dark:text-ink-400">
-                  API credit: {formatCreditNum(fish.totalAvailableCredit)}
-                  {fish.totalPackageCredit > 0
-                    ? ` · Package: ${formatCreditNum(fish.totalPackageCredit)}`
+                  {fishHasPackage && fish.totalPackageLimit > 0
+                    ? `Used: ${Math.max(0, fish.totalPackageLimit - fish.totalPackageBalance).toLocaleString()} (${fishPctRemaining ?? 0}% left)${
+                        fish.earliestResetAt ? ` · Resets ${formatResetDate(fish.earliestResetAt)}` : ''
+                      }`
+                    : `Model: ${fish.activeModel}`}
+                  {fish.totalRemaining > 0
+                    ? ` · API wallet: $${formatCreditNum(fish.totalRemaining)}`
                     : ''}
-                  {` · Model: ${fish.activeModel}`}
                 </div>
 
                 {fish.keys.length > 1 && (
@@ -299,14 +315,24 @@ export function VoiceCreditsCard({ onConfigure, refreshSignal = 0 }: Props) {
                     {fish.keys.map((k, idx) => (
                       <span
                         key={`${k.keyHint}-${idx}`}
-                        title={k.error || `Available: ${formatCreditNum(k.totalCredit)}`}
+                        title={
+                          k.error ||
+                          `${k.packageBalance.toLocaleString()} / ${k.packageTotal.toLocaleString()} credits${
+                            k.totalCredit > 0 ? ` · API wallet $${formatCreditNum(k.totalCredit)}` : ''
+                          }`
+                        }
                         className={`r-tag px-1.5 py-0.5 text-[10px] font-mono ${
                           k.ok
                             ? 'bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300'
                             : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
                         }`}
                       >
-                        {k.keyHint}: {k.ok ? formatCreditNum(k.totalCredit) : k.error || 'err'}
+                        {k.keyHint}:{' '}
+                        {k.ok
+                          ? k.packageTotal > 0 || k.packageBalance > 0
+                            ? k.packageBalance.toLocaleString()
+                            : `$${formatCreditNum(k.totalCredit)}`
+                          : k.error || 'err'}
                       </span>
                     ))}
                   </div>
@@ -314,13 +340,13 @@ export function VoiceCreditsCard({ onConfigure, refreshSignal = 0 }: Props) {
               </>
             ) : (
               <div className="text-[11px] text-ink-500 dark:text-ink-400">
-                {loading ? 'Loading Fish Audio balance…' : 'Add a Fish Audio key to view live API credit balance.'}
+                {loading ? 'Loading Fish Audio balance…' : 'Add a Fish Audio key to view live credits.'}
               </div>
             )}
           </div>
 
           <div className="pt-2 border-t border-paper-200/70 dark:border-ink-800/70 flex items-center justify-between text-[10px] text-ink-500">
-            <span>Live via /wallet/self/api-credit</span>
+            <span>Live via /wallet/self/package</span>
             <a
               href="https://fish.audio/go-api/billing"
               target="_blank"

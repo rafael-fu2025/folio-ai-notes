@@ -111,17 +111,24 @@ async function checkElevenLabsKey(apiKey: string): Promise<ElevenLabsKeyQuota> {
 
 async function checkFishKey(apiKey: string): Promise<FishKeyCredit> {
   const keyHint = maskKeyHint(apiKey) || '••••';
-  const res = await fetchJson(
-    'https://api.fish.audio/wallet/self/api-credit?check_free_credit=true',
-    {
-      Authorization: `Bearer ${apiKey}`,
-      Accept: 'application/json',
-    }
-  );
-  if (!res.ok || !res.data || typeof res.data !== 'object') {
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    Accept: 'application/json',
+  };
+  const [pkgRes, creditRes] = await Promise.all([
+    fetchJson('https://api.fish.audio/wallet/self/package', headers),
+    fetchJson('https://api.fish.audio/wallet/self/api-credit?check_free_credit=true', headers),
+  ]);
+
+  if (!pkgRes.ok && !creditRes.ok) {
+    const status = pkgRes.status || creditRes.status;
     return {
       keyHint,
       ok: false,
+      packageBalance: 0,
+      packageTotal: 0,
+      packageTier: '',
+      packageResetAt: null,
       availableCredit: 0,
       packageCredit: 0,
       totalCredit: 0,
@@ -129,27 +136,53 @@ async function checkFishKey(apiKey: string): Promise<FishKeyCredit> {
       balanceStatus: '',
       hasFreeCredit: null,
       error:
-        res.status === 401 || res.status === 403
+        status === 401 || status === 403
           ? 'Invalid or unauthorized key'
-          : res.status === 429
+          : status === 429
           ? 'Rate limited (429)'
-          : `HTTP ${res.status}`,
+          : `HTTP ${status}`,
     };
   }
-  const body = res.data as Record<string, unknown>;
-  const availableCredit = roundCredit(
-    parseNumericCredit(body.available_credit ?? body.credit)
+
+  const pkgBody =
+    pkgRes.ok && pkgRes.data && typeof pkgRes.data === 'object'
+      ? (pkgRes.data as Record<string, unknown>)
+      : null;
+  const creditBody =
+    creditRes.ok && creditRes.data && typeof creditRes.data === 'object'
+      ? (creditRes.data as Record<string, unknown>)
+      : null;
+
+  const packageBalance = Math.max(
+    0,
+    Math.round(
+      parseNumericCredit(pkgBody?.balance) + parseNumericCredit(pkgBody?.extra_balance)
+    )
   );
-  const packageCredit = roundCredit(parseNumericCredit(body.package_credit));
+  const packageTotal = Math.max(0, Math.round(parseNumericCredit(pkgBody?.total)));
+  const packageTier = typeof pkgBody?.type === 'string' ? pkgBody.type.trim() : '';
+  const finishedAtRaw = typeof pkgBody?.finished_at === 'string' ? pkgBody.finished_at : '';
+  const finishedAtMs = finishedAtRaw ? Date.parse(finishedAtRaw) : NaN;
+  const packageResetAt = Number.isFinite(finishedAtMs) ? finishedAtMs : null;
+
+  const availableCredit = roundCredit(
+    parseNumericCredit(creditBody?.available_credit ?? creditBody?.credit)
+  );
+  const packageCredit = roundCredit(parseNumericCredit(creditBody?.package_credit));
   const totalCredit = roundCredit(availableCredit + packageCredit);
-  const topUpTotal = roundCredit(parseNumericCredit(body.cumulative_top_up));
+  const topUpTotal = roundCredit(parseNumericCredit(creditBody?.cumulative_top_up));
   const balanceStatus =
-    typeof body.balance_status === 'string' ? body.balance_status.trim() : '';
+    typeof creditBody?.balance_status === 'string' ? creditBody.balance_status.trim() : '';
   const hasFreeCredit =
-    typeof body.has_free_credit === 'boolean' ? body.has_free_credit : null;
+    typeof creditBody?.has_free_credit === 'boolean' ? creditBody.has_free_credit : null;
+
   return {
     keyHint,
     ok: true,
+    packageBalance,
+    packageTotal,
+    packageTier,
+    packageResetAt,
     availableCredit,
     packageCredit,
     totalCredit,
