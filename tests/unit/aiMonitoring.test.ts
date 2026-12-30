@@ -30,6 +30,8 @@ import {
   normalizeFishTtsModel,
 } from '@/lib/backupTts';
 import {
+  getElevenLabsApiKeys,
+  getFishApiKeys,
   maskTranscriptionConfig,
   mergeTranscriptionConfig,
 } from '@/lib/transcriptionConfig';
@@ -163,7 +165,7 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
     });
   });
 
-  it('merges and masks Fish Audio and ElevenLabs keys without exposing secrets', () => {
+  it('merges and masks multiple Fish Audio and ElevenLabs keys without exposing secrets', () => {
     const existing = {
       geminiApiKey: 'AIza-test-gemini',
       geminiApiKeys: [],
@@ -171,34 +173,58 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
       geminiTtsModel: 'gemini-2.5-flash-preview-tts',
       geminiVoice: 'Kore',
       fishApiKey: 'fish-secret-9876',
+      fishApiKeys: ['fish-backup-1111', 'fish-backup-2222'],
       fishModel: 's1',
       fishReferenceId: 'ref-123',
       elevenlabsApiKey: 'el-secret-4321',
+      elevenlabsApiKeys: ['el-backup-5555'],
       elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
       elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
       vocabulary: '',
     };
 
+    expect(getFishApiKeys(existing)).toEqual([
+      'fish-secret-9876',
+      'fish-backup-1111',
+      'fish-backup-2222',
+    ]);
+    expect(getElevenLabsApiKeys(existing)).toEqual(['el-secret-4321', 'el-backup-5555']);
+
     const masked = maskTranscriptionConfig(existing);
     expect(masked.hasFishApiKey).toBe(true);
     expect(masked.fishApiKeyHint).toBe('…9876');
+    expect(masked.fishBackupKeyCount).toBe(2);
+    expect(masked.fishKeyCount).toBe(3);
     expect(masked.hasElevenlabsApiKey).toBe(true);
     expect(masked.elevenlabsApiKeyHint).toBe('…4321');
+    expect(masked.elevenlabsBackupKeyCount).toBe(1);
+    expect(masked.elevenlabsKeyCount).toBe(2);
     expect(JSON.stringify(masked)).not.toContain('fish-secret-9876');
+    expect(JSON.stringify(masked)).not.toContain('fish-backup-1111');
     expect(JSON.stringify(masked)).not.toContain('el-secret-4321');
+    expect(JSON.stringify(masked)).not.toContain('el-backup-5555');
 
-    // Blank inputs keep existing keys; explicit clear flags remove them
+    // Blank inputs keep existing keys & backups; explicit clear flags remove them
     const kept = mergeTranscriptionConfig({ fishModel: 's3-pro' }, existing);
     expect(kept.fishApiKey).toBe('fish-secret-9876');
+    expect(kept.fishApiKeys).toEqual(['fish-backup-1111', 'fish-backup-2222']);
     expect(kept.fishModel).toBe('s3-pro');
     expect(kept.elevenlabsApiKey).toBe('el-secret-4321');
+    expect(kept.elevenlabsApiKeys).toEqual(['el-backup-5555']);
 
     const cleared = mergeTranscriptionConfig(
-      { clearFishApiKey: true, clearElevenlabsApiKey: true },
+      {
+        clearFishApiKey: true,
+        clearFishApiKeys: true,
+        clearElevenlabsApiKey: true,
+        clearElevenlabsApiKeys: true,
+      },
       existing
     );
     expect(cleared.fishApiKey).toBe('');
+    expect(cleared.fishApiKeys).toEqual([]);
     expect(cleared.elevenlabsApiKey).toBe('');
+    expect(cleared.elevenlabsApiKeys).toEqual([]);
   });
 });
 

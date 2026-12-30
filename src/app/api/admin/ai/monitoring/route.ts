@@ -360,8 +360,12 @@ export async function GET(req: Request) {
     const serperKeyCount = maskedWebSearch?.keyCount ?? 0;
 
     const ttsBackupLabels = [
-      maskedTranscription?.hasFishApiKey ? 'Fish Audio' : null,
-      maskedTranscription?.hasElevenlabsApiKey ? 'ElevenLabs' : null,
+      maskedTranscription?.hasFishApiKey
+        ? `Fish Audio (${maskedTranscription.fishKeyCount} key${maskedTranscription.fishKeyCount === 1 ? '' : 's'})`
+        : null,
+      maskedTranscription?.hasElevenlabsApiKey
+        ? `ElevenLabs (${maskedTranscription.elevenlabsKeyCount} key${maskedTranscription.elevenlabsKeyCount === 1 ? '' : 's'})`
+        : null,
     ].filter(Boolean) as string[];
     const ttsAnyConfigured = Boolean(
       maskedTranscription?.configured ||

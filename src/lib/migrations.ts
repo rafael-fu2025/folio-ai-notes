@@ -1137,6 +1137,22 @@ const backupTtsProvidersMigration: Migration = {
   },
 };
 
+/**
+ * Version 31: multiple backup API keys for Fish Audio and ElevenLabs TTS
+ * providers so each provider rotates keys automatically on quota/429/auth failure.
+ */
+const backupTtsMultiKeysMigration: Migration = {
+  version: 31,
+  name: 'backup-tts-multi-keys',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS fish_api_keys_enc TEXT,
+        ADD COLUMN IF NOT EXISTS elevenlabs_api_keys_enc TEXT;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1168,6 +1184,7 @@ export const MIGRATIONS: Migration[] = [
   siteVisitsMigration,
   userFeedbackMigration,
   backupTtsProvidersMigration,
+  backupTtsMultiKeysMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

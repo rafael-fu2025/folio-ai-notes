@@ -405,15 +405,21 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     geminiTtsModel: string;
     geminiVoice: string;
     fishApiKey: string;
+    fishApiKeys: string[];
     fishModel: string;
     fishReferenceId: string;
     hasFishApiKey: boolean;
     fishApiKeyHint: string | null;
+    fishBackupKeyCount: number;
+    fishKeyCount: number;
     elevenlabsApiKey: string;
+    elevenlabsApiKeys: string[];
     elevenlabsVoiceId: string;
     elevenlabsModelId: string;
     hasElevenlabsApiKey: boolean;
     elevenlabsApiKeyHint: string | null;
+    elevenlabsBackupKeyCount: number;
+    elevenlabsKeyCount: number;
     vocabulary: string;
     hasGeminiApiKey: boolean;
     geminiApiKeyHint: string | null;
@@ -427,15 +433,21 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     geminiTtsModel: DEFAULT_GEMINI_TTS_MODEL,
     geminiVoice: DEFAULT_GEMINI_VOICE,
     fishApiKey: '',
+    fishApiKeys: [],
     fishModel: DEFAULT_FISH_TTS_MODEL,
     fishReferenceId: '',
     hasFishApiKey: false,
     fishApiKeyHint: null,
+    fishBackupKeyCount: 0,
+    fishKeyCount: 0,
     elevenlabsApiKey: '',
+    elevenlabsApiKeys: [],
     elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
     elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
     hasElevenlabsApiKey: false,
     elevenlabsApiKeyHint: null,
+    elevenlabsBackupKeyCount: 0,
+    elevenlabsKeyCount: 0,
     vocabulary: '',
     hasGeminiApiKey: false,
     geminiApiKeyHint: null,
@@ -446,8 +458,26 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [clearGeminiKey, setClearGeminiKey] = useState(false);
   const [clearGeminiBackupKeys, setClearGeminiBackupKeys] = useState(false);
   const [clearFishKey, setClearFishKey] = useState(false);
+  const [clearFishBackupKeys, setClearFishBackupKeys] = useState(false);
   const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false);
+  const [clearElevenlabsBackupKeys, setClearElevenlabsBackupKeys] = useState(false);
   const [savingTranscription, setSavingTranscription] = useState(false);
+
+  type ProviderOption = { value: string; label: string; description?: string };
+  const [fetchingGeminiModels, setFetchingGeminiModels] = useState(false);
+  const [geminiLiveOptions, setGeminiLiveOptions] = useState<ProviderOption[]>([]);
+  const [geminiTtsOptions, setGeminiTtsOptions] = useState<ProviderOption[]>([]);
+  const [geminiFetchNotice, setGeminiFetchNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const [fetchingFishModels, setFetchingFishModels] = useState(false);
+  const [fishModelOptions, setFishModelOptions] = useState<ProviderOption[]>([]);
+  const [fishVoiceOptions, setFishVoiceOptions] = useState<ProviderOption[]>([]);
+  const [fishFetchNotice, setFishFetchNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const [fetchingElevenModels, setFetchingElevenModels] = useState(false);
+  const [elevenModelOptions, setElevenModelOptions] = useState<ProviderOption[]>([]);
+  const [elevenVoiceOptions, setElevenVoiceOptions] = useState<ProviderOption[]>([]);
+  const [elevenFetchNotice, setElevenFetchNotice] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Web search settings (Serper) for the assistant's web tools
   const [wsDraft, setWsDraft] = useState<{
@@ -613,10 +643,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           geminiVoice?: string;
           hasFishApiKey?: boolean;
           fishApiKeyHint?: string | null;
+          fishBackupKeyCount?: number;
+          fishKeyCount?: number;
           fishModel?: string;
           fishReferenceId?: string;
           hasElevenlabsApiKey?: boolean;
           elevenlabsApiKeyHint?: string | null;
+          elevenlabsBackupKeyCount?: number;
+          elevenlabsKeyCount?: number;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
           vocabulary?: string;
@@ -700,15 +734,22 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         geminiTtsModel: tr?.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
         geminiVoice: tr?.geminiVoice || DEFAULT_GEMINI_VOICE,
         fishApiKey: '',
+        fishApiKeys: [],
         fishModel: tr?.fishModel || DEFAULT_FISH_TTS_MODEL,
         fishReferenceId: tr?.fishReferenceId || '',
         hasFishApiKey: Boolean(tr?.hasFishApiKey),
         fishApiKeyHint: tr?.fishApiKeyHint ?? null,
+        fishBackupKeyCount: typeof tr?.fishBackupKeyCount === 'number' ? tr.fishBackupKeyCount : 0,
+        fishKeyCount: typeof tr?.fishKeyCount === 'number' ? tr.fishKeyCount : 0,
         elevenlabsApiKey: '',
+        elevenlabsApiKeys: [],
         elevenlabsVoiceId: tr?.elevenlabsVoiceId || DEFAULT_ELEVENLABS_VOICE_ID,
         elevenlabsModelId: tr?.elevenlabsModelId || DEFAULT_ELEVENLABS_MODEL,
         hasElevenlabsApiKey: Boolean(tr?.hasElevenlabsApiKey),
         elevenlabsApiKeyHint: tr?.elevenlabsApiKeyHint ?? null,
+        elevenlabsBackupKeyCount:
+          typeof tr?.elevenlabsBackupKeyCount === 'number' ? tr.elevenlabsBackupKeyCount : 0,
+        elevenlabsKeyCount: typeof tr?.elevenlabsKeyCount === 'number' ? tr.elevenlabsKeyCount : 0,
         vocabulary: tr?.vocabulary || '',
         hasGeminiApiKey: Boolean(tr?.hasGeminiApiKey),
         geminiApiKeyHint: tr?.geminiApiKeyHint ?? null,
@@ -719,7 +760,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       setClearGeminiKey(false);
       setClearGeminiBackupKeys(false);
       setClearFishKey(false);
+      setClearFishBackupKeys(false);
       setClearElevenlabsKey(false);
+      setClearElevenlabsBackupKeys(false);
       const ws = data.webSearch;
       setWsDraft({
         serperApiKey: '',
@@ -911,11 +954,23 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       } else if (clearFishKey) {
         payload.clearFishApiKey = true;
       }
+      const typedFishBackups = trDraft.fishApiKeys.map((k) => k.trim()).filter(Boolean);
+      if (typedFishBackups.length > 0) {
+        payload.fishApiKeys = typedFishBackups;
+      } else if (clearFishBackupKeys) {
+        payload.clearFishApiKeys = true;
+      }
       const typedElevenKey = trDraft.elevenlabsApiKey.trim();
       if (typedElevenKey) {
         payload.elevenlabsApiKey = typedElevenKey;
       } else if (clearElevenlabsKey) {
         payload.clearElevenlabsApiKey = true;
+      }
+      const typedElevenBackups = trDraft.elevenlabsApiKeys.map((k) => k.trim()).filter(Boolean);
+      if (typedElevenBackups.length > 0) {
+        payload.elevenlabsApiKeys = typedElevenBackups;
+      } else if (clearElevenlabsBackupKeys) {
+        payload.clearElevenlabsApiKeys = true;
       }
       const res = await fetch('/api/admin/transcription', {
         method: 'PUT',
@@ -937,10 +992,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           geminiVoice?: string;
           hasFishApiKey?: boolean;
           fishApiKeyHint?: string | null;
+          fishBackupKeyCount?: number;
+          fishKeyCount?: number;
           fishModel?: string;
           fishReferenceId?: string;
           hasElevenlabsApiKey?: boolean;
           elevenlabsApiKeyHint?: string | null;
+          elevenlabsBackupKeyCount?: number;
+          elevenlabsKeyCount?: number;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
           vocabulary?: string;
@@ -957,15 +1016,22 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           geminiTtsModel: tr.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
           geminiVoice: tr.geminiVoice || DEFAULT_GEMINI_VOICE,
           fishApiKey: '',
+          fishApiKeys: [],
           fishModel: tr.fishModel || DEFAULT_FISH_TTS_MODEL,
           fishReferenceId: tr.fishReferenceId || '',
           hasFishApiKey: Boolean(tr.hasFishApiKey),
           fishApiKeyHint: tr.fishApiKeyHint ?? null,
+          fishBackupKeyCount: typeof tr.fishBackupKeyCount === 'number' ? tr.fishBackupKeyCount : 0,
+          fishKeyCount: typeof tr.fishKeyCount === 'number' ? tr.fishKeyCount : 0,
           elevenlabsApiKey: '',
+          elevenlabsApiKeys: [],
           elevenlabsVoiceId: tr.elevenlabsVoiceId || DEFAULT_ELEVENLABS_VOICE_ID,
           elevenlabsModelId: tr.elevenlabsModelId || DEFAULT_ELEVENLABS_MODEL,
           hasElevenlabsApiKey: Boolean(tr.hasElevenlabsApiKey),
           elevenlabsApiKeyHint: tr.elevenlabsApiKeyHint ?? null,
+          elevenlabsBackupKeyCount:
+            typeof tr.elevenlabsBackupKeyCount === 'number' ? tr.elevenlabsBackupKeyCount : 0,
+          elevenlabsKeyCount: typeof tr.elevenlabsKeyCount === 'number' ? tr.elevenlabsKeyCount : 0,
           vocabulary: tr.vocabulary || '',
           hasGeminiApiKey: Boolean(tr.hasGeminiApiKey),
           geminiApiKeyHint: tr.geminiApiKeyHint ?? null,
@@ -976,7 +1042,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setClearGeminiKey(false);
         setClearGeminiBackupKeys(false);
         setClearFishKey(false);
+        setClearFishBackupKeys(false);
         setClearElevenlabsKey(false);
+        setClearElevenlabsBackupKeys(false);
         showToast('Transcription & voice settings saved.');
       } else {
         showToast(extractError(data, 'Failed to save transcription settings.'), false);
@@ -985,6 +1053,87 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       showToast('Network error while saving transcription settings.', false);
     } finally {
       setSavingTranscription(false);
+    }
+  };
+
+  const handleFetchVoiceProviderModels = async (provider: 'gemini' | 'fish' | 'elevenlabs') => {
+    const setBusy =
+      provider === 'gemini'
+        ? setFetchingGeminiModels
+        : provider === 'fish'
+        ? setFetchingFishModels
+        : setFetchingElevenModels;
+    const setNotice =
+      provider === 'gemini'
+        ? setGeminiFetchNotice
+        : provider === 'fish'
+        ? setFishFetchNotice
+        : setElevenFetchNotice;
+
+    setBusy(true);
+    setNotice(null);
+    try {
+      const apiKey =
+        provider === 'gemini'
+          ? trDraft.geminiApiKey.trim()
+          : provider === 'fish'
+          ? trDraft.fishApiKey.trim()
+          : trDraft.elevenlabsApiKey.trim();
+      const apiKeys = (
+        provider === 'gemini'
+          ? trDraft.geminiApiKeys
+          : provider === 'fish'
+          ? trDraft.fishApiKeys
+          : trDraft.elevenlabsApiKeys
+      )
+        .map((k) => k.trim())
+        .filter(Boolean);
+
+      const res = await fetch('/api/admin/transcription/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          provider,
+          ...(apiKey ? { apiKey } : {}),
+          ...(apiKeys.length > 0 ? { apiKeys } : {}),
+        }),
+      });
+      if (checkAuthFailure(res)) return;
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        liveModels?: ProviderOption[];
+        ttsModels?: ProviderOption[];
+        models?: ProviderOption[];
+        voices?: ProviderOption[];
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data?.ok) {
+        const msg = extractError(data, `Could not fetch ${provider} models.`);
+        setNotice({ ok: false, msg });
+        showToast(msg, false);
+        return;
+      }
+      if (provider === 'gemini') {
+        if (Array.isArray(data.liveModels)) setGeminiLiveOptions(data.liveModels);
+        if (Array.isArray(data.ttsModels)) setGeminiTtsOptions(data.ttsModels);
+      } else if (provider === 'fish') {
+        if (Array.isArray(data.models)) setFishModelOptions(data.models);
+        if (Array.isArray(data.voices)) setFishVoiceOptions(data.voices);
+      } else {
+        if (Array.isArray(data.models)) setElevenModelOptions(data.models);
+        if (Array.isArray(data.voices)) setElevenVoiceOptions(data.voices);
+      }
+      const msg = data.message || 'Fetched models successfully.';
+      setNotice({ ok: true, msg });
+      showToast(msg);
+    } catch {
+      const msg = `Network error while fetching ${provider} models.`;
+      setNotice({ ok: false, msg });
+      showToast(msg, false);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -3627,63 +3776,140 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="admin-gemini-model" className="block font-semibold mb-1">
-                      Gemini Live Model
-                    </label>
-                    <input
-                      id="admin-gemini-model"
-                      type="text"
-                      value={trDraft.geminiModel}
-                      onChange={(e) => setTrDraft((prev) => ({ ...prev, geminiModel: e.target.value }))}
-                      placeholder="gemini-transcribe-live-1"
-                      className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                    />
-                    <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
-                      Default <code className="font-mono">gemini-transcribe-live-1</code>. Leave as-is unless you need another Live transcription model.
-                    </p>
+                <div className="pt-2 border-t border-paper-200 dark:border-ink-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold">Gemini Live &amp; Study Mode TTS Models</div>
+                    <button
+                      type="button"
+                      disabled={
+                        fetchingGeminiModels ||
+                        (!trDraft.geminiApiKey.trim() &&
+                          trDraft.geminiApiKeys.every((k) => !k.trim()) &&
+                          !trDraft.hasGeminiApiKey)
+                      }
+                      onClick={() => void handleFetchVoiceProviderModels('gemini')}
+                      className="h-7 px-2.5 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {fetchingGeminiModels ? (
+                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                      )}
+                      <span>{fetchingGeminiModels ? 'Fetching…' : 'Fetch Gemini Models'}</span>
+                    </button>
                   </div>
-                  <div>
-                    <label htmlFor="admin-gemini-vocab" className="block font-semibold mb-1">
-                      Custom Vocabulary <span className="font-normal text-ink-500">(optional)</span>
-                    </label>
-                    <textarea
-                      id="admin-gemini-vocab"
-                      rows={2}
-                      value={trDraft.vocabulary}
-                      onChange={(e) => setTrDraft((prev) => ({ ...prev, vocabulary: e.target.value }))}
-                      placeholder="Folio, Kubernetes, BigQuery"
-                      className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                    />
-                    <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
-                      Comma or newline separated names, products, and jargon (up to 1,000 terms) to bias recognition.
-                    </p>
+                  {geminiFetchNotice && (
+                    <div
+                      role={geminiFetchNotice.ok ? 'status' : 'alert'}
+                      className={`p-2 r-control border text-[11px] ${
+                        geminiFetchNotice.ok
+                          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                          : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      {geminiFetchNotice.msg}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="admin-gemini-model" className="block font-semibold mb-1">
+                        Gemini Live Model
+                      </label>
+                      {geminiLiveOptions.length > 0 ? (
+                        <CustomSelect
+                          value={trDraft.geminiModel}
+                          onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiModel: v }))}
+                          size="sm"
+                          fullWidth
+                          ariaLabel="Gemini Live model"
+                          options={
+                            geminiLiveOptions.some((o) => o.value === trDraft.geminiModel)
+                              ? geminiLiveOptions
+                              : [
+                                  {
+                                    value: trDraft.geminiModel,
+                                    label: trDraft.geminiModel,
+                                    description: 'Current model',
+                                  },
+                                  ...geminiLiveOptions,
+                                ]
+                          }
+                        />
+                      ) : (
+                        <input
+                          id="admin-gemini-model"
+                          type="text"
+                          value={trDraft.geminiModel}
+                          onChange={(e) => setTrDraft((prev) => ({ ...prev, geminiModel: e.target.value }))}
+                          placeholder="gemini-transcribe-live-1"
+                          className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                        />
+                      )}
+                      <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
+                        Default <code className="font-mono">gemini-transcribe-live-1</code>. Click <strong>Fetch Gemini Models</strong> to pick from available models.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="admin-gemini-vocab" className="block font-semibold mb-1">
+                        Custom Vocabulary <span className="font-normal text-ink-500">(optional)</span>
+                      </label>
+                      <textarea
+                        id="admin-gemini-vocab"
+                        rows={2}
+                        value={trDraft.vocabulary}
+                        onChange={(e) => setTrDraft((prev) => ({ ...prev, vocabulary: e.target.value }))}
+                        placeholder="Folio, Kubernetes, BigQuery"
+                        className="w-full p-2.5 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                      />
+                      <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
+                        Comma or newline separated names, products, and jargon (up to 1,000 terms) to bias recognition.
+                      </p>
+                    </div>
                   </div>
                 </div>
 
                 <div className="pt-2 border-t border-paper-200 dark:border-ink-800">
                   <div className="font-semibold mb-1">Study Mode Audio Voice (Gemini TTS)</div>
                   <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-3">
-                    Audio Overviews in Study Mode use these Gemini keys with Gemini text-to-speech. If the voice is
-                    unavailable, the browser&apos;s built-in voice is used as a fallback.
+                    Audio Overviews in Study Mode try Gemini TTS first, then automatically fail over to Fish Audio and ElevenLabs if configured below.
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="admin-gemini-tts-model" className="block font-semibold mb-1">
                         Gemini TTS Model
                       </label>
-                      <input
-                        id="admin-gemini-tts-model"
-                        type="text"
-                        value={trDraft.geminiTtsModel}
-                        onChange={(e) => setTrDraft((prev) => ({ ...prev, geminiTtsModel: e.target.value }))}
-                        placeholder={DEFAULT_GEMINI_TTS_MODEL}
-                        className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                      />
+                      {geminiTtsOptions.length > 0 ? (
+                        <CustomSelect
+                          value={trDraft.geminiTtsModel}
+                          onChange={(v) => setTrDraft((prev) => ({ ...prev, geminiTtsModel: v }))}
+                          size="sm"
+                          fullWidth
+                          ariaLabel="Gemini TTS model"
+                          options={
+                            geminiTtsOptions.some((o) => o.value === trDraft.geminiTtsModel)
+                              ? geminiTtsOptions
+                              : [
+                                  {
+                                    value: trDraft.geminiTtsModel,
+                                    label: trDraft.geminiTtsModel,
+                                    description: 'Current model',
+                                  },
+                                  ...geminiTtsOptions,
+                                ]
+                          }
+                        />
+                      ) : (
+                        <input
+                          id="admin-gemini-tts-model"
+                          type="text"
+                          value={trDraft.geminiTtsModel}
+                          onChange={(e) => setTrDraft((prev) => ({ ...prev, geminiTtsModel: e.target.value }))}
+                          placeholder={DEFAULT_GEMINI_TTS_MODEL}
+                          className="w-full h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                        />
+                      )}
                       <p className="mt-1 text-[11px] text-ink-500 dark:text-ink-400">
-                        Default <code className="font-mono">{DEFAULT_GEMINI_TTS_MODEL}</code>. Enter another Gemini TTS
-                        model name if your key provides one.
+                        Default <code className="font-mono">{DEFAULT_GEMINI_TTS_MODEL}</code>. Click <strong>Fetch Gemini Models</strong> above to browse available models.
                       </p>
                     </div>
                     <div>
@@ -3724,24 +3950,59 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Fish Audio */}
                     <div className="p-4 r-control bg-paper-50/70 dark:bg-ink-950/60 border border-paper-200 dark:border-ink-800 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="font-semibold text-ink-900 dark:text-paper-100">
                           Fish Audio <span className="font-normal text-ink-500">(fish.audio)</span>
                         </div>
-                        <span
-                          className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${
-                            trDraft.hasFishApiKey
-                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-paper-200/70 dark:bg-ink-800 text-ink-500'
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${
+                              trDraft.hasFishApiKey
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-paper-200/70 dark:bg-ink-800 text-ink-500'
+                            }`}
+                          >
+                            {trDraft.hasFishApiKey
+                              ? `${trDraft.fishKeyCount} key${trDraft.fishKeyCount === 1 ? '' : 's'} ready`
+                              : 'Not configured'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              fetchingFishModels ||
+                              (!trDraft.fishApiKey.trim() &&
+                                trDraft.fishApiKeys.every((k) => !k.trim()) &&
+                                !trDraft.hasFishApiKey)
+                            }
+                            onClick={() => void handleFetchVoiceProviderModels('fish')}
+                            className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {fetchingFishModels ? (
+                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>{fetchingFishModels ? 'Fetching…' : 'Fetch Voices'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {fishFetchNotice && (
+                        <div
+                          role={fishFetchNotice.ok ? 'status' : 'alert'}
+                          className={`p-2 r-control border text-[11px] ${
+                            fishFetchNotice.ok
+                              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                              : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
                           }`}
                         >
-                          {trDraft.hasFishApiKey ? 'Backup Ready' : 'Not configured'}
-                        </span>
-                      </div>
+                          {fishFetchNotice.msg}
+                        </div>
+                      )}
 
                       <div>
                         <label htmlFor="admin-fish-key" className="block font-semibold mb-1">
-                          Fish Audio API Key
+                          Primary Fish Audio API Key
                         </label>
                         <input
                           id="admin-fish-key"
@@ -3772,61 +4033,206 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                               onChange={(e) => setClearFishKey(e.target.checked)}
                               className="accent-[#2F5D50]"
                             />
-                            <span>Clear stored Fish Audio key</span>
+                            <span>Clear stored Fish Audio primary key</span>
                           </label>
+                        )}
+                      </div>
+
+                      {/* Fish Audio Backup Keys */}
+                      <div className="pt-2 border-t border-paper-200/80 dark:border-ink-800 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[11px]">
+                            Backup Keys <span className="font-normal text-ink-500">(optional)</span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {trDraft.fishBackupKeyCount > 0 && (
+                              <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                                {trDraft.fishBackupKeyCount} stored
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={trDraft.fishApiKeys.length >= 20}
+                              onClick={() =>
+                                setTrDraft((prev) => ({
+                                  ...prev,
+                                  fishApiKeys: [...prev.fishApiKeys, ''],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-50"
+                            >
+                              <Plus className="w-3 h-3" aria-hidden="true" />
+                              <span>Add Key</span>
+                            </button>
+                          </div>
+                        </div>
+                        {trDraft.fishBackupKeyCount > 0 && trDraft.fishApiKeys.length === 0 && (
+                          <label
+                            htmlFor="admin-clear-fish-backups"
+                            className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
+                          >
+                            <input
+                              id="admin-clear-fish-backups"
+                              type="checkbox"
+                              checked={clearFishBackupKeys}
+                              onChange={(e) => setClearFishBackupKeys(e.target.checked)}
+                              className="accent-[#2F5D50]"
+                            />
+                            <span>Clear {trDraft.fishBackupKeyCount} stored backup key{trDraft.fishBackupKeyCount === 1 ? '' : 's'}</span>
+                          </label>
+                        )}
+                        {trDraft.fishApiKeys.length > 0 && (
+                          <div className="space-y-1.5">
+                            {trDraft.fishApiKeys.map((key, idx) => (
+                              <div key={idx} className="flex items-center gap-1.5">
+                                <input
+                                  type="password"
+                                  autoComplete="new-password"
+                                  value={key}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setTrDraft((prev) => {
+                                      const next = [...prev.fishApiKeys];
+                                      next[idx] = val;
+                                      return { ...prev, fishApiKeys: next };
+                                    });
+                                    if (val.trim()) setClearFishBackupKeys(false);
+                                  }}
+                                  placeholder={`Fish backup key #${idx + 1}`}
+                                  className="flex-1 h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrDraft((prev) => ({
+                                      ...prev,
+                                      fishApiKeys: prev.fishApiKeys.filter((_, i) => i !== idx),
+                                    }))
+                                  }
+                                  aria-label={`Remove Fish backup key #${idx + 1}`}
+                                  className="h-8 w-8 shrink-0 inline-flex items-center justify-center r-control border border-paper-300 dark:border-ink-700 text-ink-500 hover:text-red-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block font-semibold mb-1">Fish Model</label>
+                          <label className="block font-semibold mb-1">Fish Engine Model</label>
                           <CustomSelect
                             value={trDraft.fishModel}
                             onChange={(v) => setTrDraft((prev) => ({ ...prev, fishModel: v }))}
                             size="sm"
                             fullWidth
                             ariaLabel="Fish Audio TTS model"
-                            options={FISH_TTS_MODELS.map((m) => ({ value: m, label: m }))}
+                            options={
+                              fishModelOptions.length > 0
+                                ? fishModelOptions
+                                : FISH_TTS_MODELS.map((m) => ({ value: m, label: m }))
+                            }
                           />
                         </div>
                         <div>
                           <label htmlFor="admin-fish-ref" className="block font-semibold mb-1">
                             Voice Reference ID <span className="font-normal text-ink-500">(optional)</span>
                           </label>
-                          <input
-                            id="admin-fish-ref"
-                            type="text"
-                            value={trDraft.fishReferenceId}
-                            onChange={(e) =>
-                              setTrDraft((prev) => ({ ...prev, fishReferenceId: e.target.value }))
-                            }
-                            placeholder="Default Fish voice"
-                            className="w-full h-9 px-3 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                          />
+                          {fishVoiceOptions.length > 0 ? (
+                            <CustomSelect
+                              value={trDraft.fishReferenceId}
+                              onChange={(v) =>
+                                setTrDraft((prev) => ({ ...prev, fishReferenceId: v }))
+                              }
+                              size="sm"
+                              fullWidth
+                              ariaLabel="Fish Audio voice reference"
+                              options={
+                                fishVoiceOptions.some((o) => o.value === trDraft.fishReferenceId)
+                                  ? fishVoiceOptions
+                                  : [
+                                      {
+                                        value: trDraft.fishReferenceId,
+                                        label: trDraft.fishReferenceId || 'Default Fish Voice',
+                                        description: 'Current reference ID',
+                                      },
+                                      ...fishVoiceOptions,
+                                    ]
+                              }
+                            />
+                          ) : (
+                            <input
+                              id="admin-fish-ref"
+                              type="text"
+                              value={trDraft.fishReferenceId}
+                              onChange={(e) =>
+                                setTrDraft((prev) => ({ ...prev, fishReferenceId: e.target.value }))
+                              }
+                              placeholder="Default Fish voice (or Fetch Voices)"
+                              className="w-full h-9 px-3 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                            />
+                          )}
                         </div>
                       </div>
                     </div>
 
                     {/* ElevenLabs */}
                     <div className="p-4 r-control bg-paper-50/70 dark:bg-ink-950/60 border border-paper-200 dark:border-ink-800 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="font-semibold text-ink-900 dark:text-paper-100">
                           ElevenLabs <span className="font-normal text-ink-500">(elevenlabs.io)</span>
                         </div>
-                        <span
-                          className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${
-                            trDraft.hasElevenlabsApiKey
-                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-paper-200/70 dark:bg-ink-800 text-ink-500'
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${
+                              trDraft.hasElevenlabsApiKey
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-paper-200/70 dark:bg-ink-800 text-ink-500'
+                            }`}
+                          >
+                            {trDraft.hasElevenlabsApiKey
+                              ? `${trDraft.elevenlabsKeyCount} key${trDraft.elevenlabsKeyCount === 1 ? '' : 's'} ready`
+                              : 'Not configured'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              fetchingElevenModels ||
+                              (!trDraft.elevenlabsApiKey.trim() &&
+                                trDraft.elevenlabsApiKeys.every((k) => !k.trim()) &&
+                                !trDraft.hasElevenlabsApiKey)
+                            }
+                            onClick={() => void handleFetchVoiceProviderModels('elevenlabs')}
+                            className="h-7 px-2 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {fetchingElevenModels ? (
+                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>{fetchingElevenModels ? 'Fetching…' : 'Fetch Models'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {elevenFetchNotice && (
+                        <div
+                          role={elevenFetchNotice.ok ? 'status' : 'alert'}
+                          className={`p-2 r-control border text-[11px] ${
+                            elevenFetchNotice.ok
+                              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                              : 'border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
                           }`}
                         >
-                          {trDraft.hasElevenlabsApiKey ? 'Backup Ready' : 'Not configured'}
-                        </span>
-                      </div>
+                          {elevenFetchNotice.msg}
+                        </div>
+                      )}
 
                       <div>
                         <label htmlFor="admin-elevenlabs-key" className="block font-semibold mb-1">
-                          ElevenLabs API Key
+                          Primary ElevenLabs API Key
                         </label>
                         <input
                           id="admin-elevenlabs-key"
@@ -3857,8 +4263,96 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                               onChange={(e) => setClearElevenlabsKey(e.target.checked)}
                               className="accent-[#2F5D50]"
                             />
-                            <span>Clear stored ElevenLabs key</span>
+                            <span>Clear stored ElevenLabs primary key</span>
                           </label>
+                        )}
+                      </div>
+
+                      {/* ElevenLabs Backup Keys */}
+                      <div className="pt-2 border-t border-paper-200/80 dark:border-ink-800 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[11px]">
+                            Backup Keys <span className="font-normal text-ink-500">(optional)</span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {trDraft.elevenlabsBackupKeyCount > 0 && (
+                              <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
+                                {trDraft.elevenlabsBackupKeyCount} stored
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={trDraft.elevenlabsApiKeys.length >= 20}
+                              onClick={() =>
+                                setTrDraft((prev) => ({
+                                  ...prev,
+                                  elevenlabsApiKeys: [...prev.elevenlabsApiKeys, ''],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-50"
+                            >
+                              <Plus className="w-3 h-3" aria-hidden="true" />
+                              <span>Add Key</span>
+                            </button>
+                          </div>
+                        </div>
+                        {trDraft.elevenlabsBackupKeyCount > 0 &&
+                          trDraft.elevenlabsApiKeys.length === 0 && (
+                            <label
+                              htmlFor="admin-clear-elevenlabs-backups"
+                              className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
+                            >
+                              <input
+                                id="admin-clear-elevenlabs-backups"
+                                type="checkbox"
+                                checked={clearElevenlabsBackupKeys}
+                                onChange={(e) => setClearElevenlabsBackupKeys(e.target.checked)}
+                                className="accent-[#2F5D50]"
+                              />
+                              <span>
+                                Clear {trDraft.elevenlabsBackupKeyCount} stored backup key
+                                {trDraft.elevenlabsBackupKeyCount === 1 ? '' : 's'}
+                              </span>
+                            </label>
+                          )}
+                        {trDraft.elevenlabsApiKeys.length > 0 && (
+                          <div className="space-y-1.5">
+                            {trDraft.elevenlabsApiKeys.map((key, idx) => (
+                              <div key={idx} className="flex items-center gap-1.5">
+                                <input
+                                  type="password"
+                                  autoComplete="new-password"
+                                  value={key}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setTrDraft((prev) => {
+                                      const next = [...prev.elevenlabsApiKeys];
+                                      next[idx] = val;
+                                      return { ...prev, elevenlabsApiKeys: next };
+                                    });
+                                    if (val.trim()) setClearElevenlabsBackupKeys(false);
+                                  }}
+                                  placeholder={`ElevenLabs backup key #${idx + 1}`}
+                                  className="flex-1 h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrDraft((prev) => ({
+                                      ...prev,
+                                      elevenlabsApiKeys: prev.elevenlabsApiKeys.filter(
+                                        (_, i) => i !== idx
+                                      ),
+                                    }))
+                                  }
+                                  aria-label={`Remove ElevenLabs backup key #${idx + 1}`}
+                                  className="h-8 w-8 shrink-0 inline-flex items-center justify-center r-control border border-paper-300 dark:border-ink-700 text-ink-500 hover:text-red-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
 
@@ -3873,23 +4367,64 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             size="sm"
                             fullWidth
                             ariaLabel="ElevenLabs TTS model"
-                            options={ELEVENLABS_TTS_MODELS.map((m) => ({ value: m, label: m }))}
+                            options={
+                              elevenModelOptions.length > 0
+                                ? elevenModelOptions.some(
+                                    (o) => o.value === trDraft.elevenlabsModelId
+                                  )
+                                  ? elevenModelOptions
+                                  : [
+                                      {
+                                        value: trDraft.elevenlabsModelId,
+                                        label: trDraft.elevenlabsModelId,
+                                        description: 'Current model',
+                                      },
+                                      ...elevenModelOptions,
+                                    ]
+                                : ELEVENLABS_TTS_MODELS.map((m) => ({ value: m, label: m }))
+                            }
                           />
                         </div>
                         <div>
                           <label htmlFor="admin-elevenlabs-voice" className="block font-semibold mb-1">
-                            Voice ID
+                            Voice
                           </label>
-                          <input
-                            id="admin-elevenlabs-voice"
-                            type="text"
-                            value={trDraft.elevenlabsVoiceId}
-                            onChange={(e) =>
-                              setTrDraft((prev) => ({ ...prev, elevenlabsVoiceId: e.target.value }))
-                            }
-                            placeholder={DEFAULT_ELEVENLABS_VOICE_ID}
-                            className="w-full h-9 px-3 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
-                          />
+                          {elevenVoiceOptions.length > 0 ? (
+                            <CustomSelect
+                              value={trDraft.elevenlabsVoiceId}
+                              onChange={(v) =>
+                                setTrDraft((prev) => ({ ...prev, elevenlabsVoiceId: v }))
+                              }
+                              size="sm"
+                              fullWidth
+                              ariaLabel="ElevenLabs voice"
+                              options={
+                                elevenVoiceOptions.some(
+                                  (o) => o.value === trDraft.elevenlabsVoiceId
+                                )
+                                  ? elevenVoiceOptions
+                                  : [
+                                      {
+                                        value: trDraft.elevenlabsVoiceId,
+                                        label: trDraft.elevenlabsVoiceId,
+                                        description: 'Current voice ID',
+                                      },
+                                      ...elevenVoiceOptions,
+                                    ]
+                              }
+                            />
+                          ) : (
+                            <input
+                              id="admin-elevenlabs-voice"
+                              type="text"
+                              value={trDraft.elevenlabsVoiceId}
+                              onChange={(e) =>
+                                setTrDraft((prev) => ({ ...prev, elevenlabsVoiceId: e.target.value }))
+                              }
+                              placeholder={DEFAULT_ELEVENLABS_VOICE_ID}
+                              className="w-full h-9 px-3 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
+                            />
+                          )}
                         </div>
                       </div>
                     </div>

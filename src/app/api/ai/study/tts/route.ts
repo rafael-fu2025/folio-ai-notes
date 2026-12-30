@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { apiError, assertSameOrigin, HttpError, readJson } from '@/lib/api';
 import { enforceUserAndIpRateLimitAsync  } from '@/lib/rateLimit';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
-import { getGeminiApiKeys, getTranscriptionConfig } from '@/lib/transcriptionConfig';
+import {
+  getElevenLabsApiKeys,
+  getFishApiKeys,
+  getGeminiApiKeys,
+  getTranscriptionConfig,
+} from '@/lib/transcriptionConfig';
 import {
   DEFAULT_GEMINI_TTS_MODEL,
   GEMINI_TTS_BASE_URL,
@@ -103,10 +108,10 @@ export async function POST(req: Request) {
 
     const cfg = await getTranscriptionConfig();
     const keys = getGeminiApiKeys(cfg);
-    const fishApiKey = (cfg.fishApiKey || '').trim();
-    const elevenlabsApiKey = (cfg.elevenlabsApiKey || '').trim();
+    const fishKeys = getFishApiKeys(cfg);
+    const elevenlabsKeys = getElevenLabsApiKeys(cfg);
 
-    if (keys.length === 0 && !fishApiKey && !elevenlabsApiKey) {
+    if (keys.length === 0 && fishKeys.length === 0 && elevenlabsKeys.length === 0) {
       throw new HttpError(
         503,
         'No voice provider is configured. Ask an admin to add a Gemini, Fish Audio, or ElevenLabs API key in Admin Console → Transcription.'
@@ -248,134 +253,150 @@ export async function POST(req: Request) {
       });
     }
 
-    // 2. Backup #1: Fish Audio (fish.audio)
-    if (fishApiKey) {
+    // 2. Backup #1: Fish Audio (fish.audio) — rotates across primary + backup keys
+    if (fishKeys.length > 0) {
       const fishModel = normalizeFishTtsModel(cfg.fishModel);
       const fishRef = normalizeFishReferenceId(cfg.fishReferenceId);
       const fishStartedAt = Date.now();
-      const fishRes = await synthesizeWithFishAudio({
-        apiKey: fishApiKey,
-        text,
-        model: fishModel,
-        referenceId: fishRef,
-        timeoutMs: TTS_TIMEOUT_MS,
-      });
+      let lastFishErr: { status: number; message: string; timeout?: boolean; empty?: boolean } | null = null;
 
-      if (fishRes.ok) {
+      for (let i = 0; i < fishKeys.length; i++) {
+        const fishRes = await synthesizeWithFishAudio({
+          apiKey: fishKeys[i],
+          text,
+          model: fishModel,
+          referenceId: fishRef,
+          timeoutMs: TTS_TIMEOUT_MS,
+        });
+
+        if (fishRes.ok) {
+          recordAiRequest({
+            userId: user.id,
+            feature: 'tts',
+            modelId: `fish:${fishModel}`,
+            provider: 'fish-audio',
+            outcome: 'ok',
+            httpStatus: fishRes.status,
+            latencyMs: Date.now() - fishStartedAt,
+          });
+          const voiceLabel = fishRef ? `Fish (${fishRef.slice(0, 12)})` : `Fish (${fishModel})`;
+          await persistAudioOverview({
+            noteId: body.noteId,
+            userId: user.id,
+            text,
+            audio: fishRes.audio,
+            mimeType: fishRes.mimeType,
+            voice: voiceLabel,
+            ttsSource: 'fish',
+          });
+          return new NextResponse(new Uint8Array(fishRes.audio), {
+            status: 200,
+            headers: {
+              'content-type': fishRes.mimeType,
+              'content-length': String(fishRes.audio.length),
+              'cache-control': 'no-store',
+              'x-folio-voice': voiceLabel,
+              'x-folio-tts-provider': 'fish-audio',
+            },
+          });
+        }
+
+        console.error(
+          `[api/ai/study/tts] fish-audio (${fishModel}) key ${i + 1}/${fishKeys.length} failed: HTTP ${fishRes.status} ${fishRes.message.slice(0, 160)}`
+        );
+        lastFishErr = fishRes;
+      }
+
+      if (lastFishErr) {
+        lastStatus = lastFishErr.status;
+        lastMessage = lastFishErr.message;
+        lastProvider = 'fish';
         recordAiRequest({
           userId: user.id,
           feature: 'tts',
           modelId: `fish:${fishModel}`,
           provider: 'fish-audio',
-          outcome: 'ok',
-          httpStatus: fishRes.status,
+          outcome: lastFishErr.empty ? 'empty' : lastFishErr.timeout ? 'timeout' : 'error',
+          httpStatus: lastFishErr.status || null,
           latencyMs: Date.now() - fishStartedAt,
-        });
-        const voiceLabel = fishRef ? `Fish (${fishRef.slice(0, 12)})` : `Fish (${fishModel})`;
-        await persistAudioOverview({
-          noteId: body.noteId,
-          userId: user.id,
-          text,
-          audio: fishRes.audio,
-          mimeType: fishRes.mimeType,
-          voice: voiceLabel,
-          ttsSource: 'fish',
-        });
-        return new NextResponse(new Uint8Array(fishRes.audio), {
-          status: 200,
-          headers: {
-            'content-type': fishRes.mimeType,
-            'content-length': String(fishRes.audio.length),
-            'cache-control': 'no-store',
-            'x-folio-voice': voiceLabel,
-            'x-folio-tts-provider': 'fish-audio',
-          },
+          errorSummary: lastFishErr.message,
         });
       }
-
-      console.error(
-        `[api/ai/study/tts] fish-audio (${fishModel}) failed: HTTP ${fishRes.status} ${fishRes.message.slice(0, 160)}`
-      );
-      lastStatus = fishRes.status;
-      lastMessage = fishRes.message;
-      lastProvider = 'fish';
-      recordAiRequest({
-        userId: user.id,
-        feature: 'tts',
-        modelId: `fish:${fishModel}`,
-        provider: 'fish-audio',
-        outcome: fishRes.empty ? 'empty' : fishRes.timeout ? 'timeout' : 'error',
-        httpStatus: fishRes.status || null,
-        latencyMs: Date.now() - fishStartedAt,
-        errorSummary: fishRes.message,
-      });
     }
 
-    // 3. Backup #2: ElevenLabs
-    if (elevenlabsApiKey) {
+    // 3. Backup #2: ElevenLabs — rotates across primary + backup keys
+    if (elevenlabsKeys.length > 0) {
       const elevenModel = normalizeElevenLabsModel(cfg.elevenlabsModelId);
       const elevenVoice = normalizeElevenLabsVoiceId(cfg.elevenlabsVoiceId);
       const elevenStartedAt = Date.now();
-      const elevenRes = await synthesizeWithElevenLabs({
-        apiKey: elevenlabsApiKey,
-        text,
-        voiceId: elevenVoice,
-        modelId: elevenModel,
-        timeoutMs: TTS_TIMEOUT_MS,
-      });
+      let lastElevenErr: { status: number; message: string; timeout?: boolean; empty?: boolean } | null = null;
 
-      if (elevenRes.ok) {
+      for (let i = 0; i < elevenlabsKeys.length; i++) {
+        const elevenRes = await synthesizeWithElevenLabs({
+          apiKey: elevenlabsKeys[i],
+          text,
+          voiceId: elevenVoice,
+          modelId: elevenModel,
+          timeoutMs: TTS_TIMEOUT_MS,
+        });
+
+        if (elevenRes.ok) {
+          recordAiRequest({
+            userId: user.id,
+            feature: 'tts',
+            modelId: `elevenlabs:${elevenModel}`,
+            provider: 'elevenlabs',
+            outcome: 'ok',
+            httpStatus: elevenRes.status,
+            latencyMs: Date.now() - elevenStartedAt,
+          });
+          const voiceLabel = `ElevenLabs (${elevenVoice.slice(0, 12)})`;
+          await persistAudioOverview({
+            noteId: body.noteId,
+            userId: user.id,
+            text,
+            audio: elevenRes.audio,
+            mimeType: elevenRes.mimeType,
+            voice: voiceLabel,
+            ttsSource: 'elevenlabs',
+          });
+          return new NextResponse(new Uint8Array(elevenRes.audio), {
+            status: 200,
+            headers: {
+              'content-type': elevenRes.mimeType,
+              'content-length': String(elevenRes.audio.length),
+              'cache-control': 'no-store',
+              'x-folio-voice': voiceLabel,
+              'x-folio-tts-provider': 'elevenlabs',
+            },
+          });
+        }
+
+        console.error(
+          `[api/ai/study/tts] elevenlabs (${elevenModel}) key ${i + 1}/${elevenlabsKeys.length} failed: HTTP ${elevenRes.status} ${elevenRes.message.slice(0, 160)}`
+        );
+        lastElevenErr = elevenRes;
+      }
+
+      if (lastElevenErr) {
+        lastStatus = lastElevenErr.status;
+        lastMessage = lastElevenErr.message;
+        lastProvider = 'elevenlabs';
         recordAiRequest({
           userId: user.id,
           feature: 'tts',
           modelId: `elevenlabs:${elevenModel}`,
           provider: 'elevenlabs',
-          outcome: 'ok',
-          httpStatus: elevenRes.status,
+          outcome: lastElevenErr.empty ? 'empty' : lastElevenErr.timeout ? 'timeout' : 'error',
+          httpStatus: lastElevenErr.status || null,
           latencyMs: Date.now() - elevenStartedAt,
-        });
-        const voiceLabel = `ElevenLabs (${elevenVoice.slice(0, 12)})`;
-        await persistAudioOverview({
-          noteId: body.noteId,
-          userId: user.id,
-          text,
-          audio: elevenRes.audio,
-          mimeType: elevenRes.mimeType,
-          voice: voiceLabel,
-          ttsSource: 'elevenlabs',
-        });
-        return new NextResponse(new Uint8Array(elevenRes.audio), {
-          status: 200,
-          headers: {
-            'content-type': elevenRes.mimeType,
-            'content-length': String(elevenRes.audio.length),
-            'cache-control': 'no-store',
-            'x-folio-voice': voiceLabel,
-            'x-folio-tts-provider': 'elevenlabs',
-          },
+          errorSummary: lastElevenErr.message,
         });
       }
-
-      console.error(
-        `[api/ai/study/tts] elevenlabs (${elevenModel}) failed: HTTP ${elevenRes.status} ${elevenRes.message.slice(0, 160)}`
-      );
-      lastStatus = elevenRes.status;
-      lastMessage = elevenRes.message;
-      lastProvider = 'elevenlabs';
-      recordAiRequest({
-        userId: user.id,
-        feature: 'tts',
-        modelId: `elevenlabs:${elevenModel}`,
-        provider: 'elevenlabs',
-        outcome: elevenRes.empty ? 'empty' : elevenRes.timeout ? 'timeout' : 'error',
-        httpStatus: elevenRes.status || null,
-        latencyMs: Date.now() - elevenStartedAt,
-        errorSummary: elevenRes.message,
-      });
     }
 
     const hadMultipleProviders =
-      [keys.length > 0, Boolean(fishApiKey), Boolean(elevenlabsApiKey)].filter(Boolean).length > 1;
+      [keys.length > 0, fishKeys.length > 0, elevenlabsKeys.length > 0].filter(Boolean).length > 1;
     if (hadMultipleProviders) {
       throw new HttpError(
         lastStatus === 429 ? 429 : lastStatus === 504 ? 504 : 502,
