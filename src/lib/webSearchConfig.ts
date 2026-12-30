@@ -44,6 +44,7 @@ export interface WebSearchConfigInput {
   clearSerperApiKey?: boolean;
   serperApiKeys?: string[];
   clearSerperApiKeys?: boolean;
+  removeSerperBackupIndices?: number[];
 }
 
 export interface MaskedWebSearchConfig {
@@ -52,6 +53,8 @@ export interface MaskedWebSearchConfig {
   serperApiKeyHint: string | null;
   /** Number of stored backup keys (excluding the primary). */
   backupKeyCount: number;
+  /** Masked hints (…xxxx) for each stored backup key. */
+  backupKeyHints: string[];
   /** Total active keys: primary + backups (from the Admin Console or the env fallback). */
   keyCount: number;
   /** Where the active key came from: admin console, env, or none. */
@@ -127,6 +130,7 @@ export function getSerperKeys(
 
 export function maskWebSearchConfig(config: WebSearchConfig): MaskedWebSearchConfig {
   const adminKeys = getSerperKeys(config);
+  const storedBackups = cleanSerperKeys(config.serperApiKeys, config.serperApiKey);
   const envKey = (process.env.SERPER_API_KEY || '').trim();
   const source: MaskedWebSearchConfig['source'] = adminKeys.length > 0 ? 'admin' : envKey ? 'env' : 'none';
   const active = adminKeys.length > 0 ? adminKeys : envKey ? [envKey] : [];
@@ -138,6 +142,7 @@ export function maskWebSearchConfig(config: WebSearchConfig): MaskedWebSearchCon
     hasSerperApiKey: active.length > 0,
     serperApiKeyHint: maskKeyHint(primary),
     backupKeyCount: Math.max(0, active.length - 1),
+    backupKeyHints: storedBackups.map((k) => maskKeyHint(k) || '••••'),
     keyCount: active.length,
     source,
     keyWarning: warningKey ? serperKeyFormatError(warningKey) : null,
@@ -147,8 +152,9 @@ export function maskWebSearchConfig(config: WebSearchConfig): MaskedWebSearchCon
 /**
  * Merge incoming settings with the stored secrets:
  * - blank/omitted serperApiKey keeps the stored primary key (clearSerperApiKey empties it)
- * - a non-empty serperApiKeys list replaces the stored backups (clearSerperApiKeys empties them;
- *   an empty list keeps them, like the transcription/AI backup keys)
+ * - non-empty serperApiKeys appends to stored backups (deduped); clearSerperApiKeys empties
+ *   stored backups first (and replaces them if new keys are also provided);
+ *   removeSerperBackupIndices removes specific stored backups by index
  */
 export function mergeWebSearchConfig(
   input: WebSearchConfigInput,
@@ -164,9 +170,20 @@ export function mergeWebSearchConfig(
   let serperApiKeys = existing.serperApiKeys ? [...existing.serperApiKeys] : [];
   if (input.clearSerperApiKeys) {
     serperApiKeys = [];
-  } else if (Array.isArray(input.serperApiKeys)) {
-    const cleaned = cleanSerperKeys(input.serperApiKeys, serperApiKey);
-    if (cleaned.length > 0) serperApiKeys = cleaned;
+  } else if (
+    Array.isArray(input.removeSerperBackupIndices) &&
+    input.removeSerperBackupIndices.length > 0
+  ) {
+    const toRemove = new Set(
+      input.removeSerperBackupIndices.filter((n) => Number.isInteger(n) && n >= 0)
+    );
+    serperApiKeys = serperApiKeys.filter((_, idx) => !toRemove.has(idx));
+  }
+  if (Array.isArray(input.serperApiKeys)) {
+    const incoming = cleanSerperKeys(input.serperApiKeys, serperApiKey);
+    if (incoming.length > 0) {
+      serperApiKeys = cleanSerperKeys([...serperApiKeys, ...incoming], serperApiKey);
+    }
   }
   serperApiKeys = cleanSerperKeys(serperApiKeys, serperApiKey);
 

@@ -250,6 +250,7 @@ function toMaskedDraft(config: AiConfig): AiConfig {
     hasApiKey: Boolean(config.hasApiKey),
     apiKeyHint: config.apiKeyHint ?? null,
     backupKeyCount: typeof config.backupKeyCount === 'number' ? config.backupKeyCount : 0,
+    backupKeyHints: Array.isArray(config.backupKeyHints) ? config.backupKeyHints : [],
   };
 }
 
@@ -272,13 +273,69 @@ function profileToDraft(profile: AiProviderProfile, activeProfileId: string | nu
     apiKeyHint: profile.apiKeyHint ?? null,
     backupKeyCount:
       typeof profile.backupKeyCount === 'number' ? profile.backupKeyCount : 0,
+    backupKeyHints: Array.isArray(profile.backupKeyHints) ? profile.backupKeyHints : [],
   };
+}
+
+function StoredBackupKeyChips({
+  hints,
+  removedIndices,
+  clearingAll,
+  onToggleRemove,
+}: {
+  hints: string[];
+  removedIndices: number[];
+  clearingAll: boolean;
+  onToggleRemove: (index: number) => void;
+}) {
+  if (!hints || hints.length === 0) return null;
+  const removedSet = new Set(removedIndices);
+  return (
+    <div className="flex flex-wrap gap-1.5 my-1.5">
+      {hints.map((hint, idx) => {
+        const marked = clearingAll || removedSet.has(idx);
+        return (
+          <span
+            key={`${hint}-${idx}`}
+            className={`inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-mono border transition-colors ${
+              marked
+                ? 'bg-red-50/80 dark:bg-red-950/30 border-red-300 dark:border-red-900 text-red-700 dark:text-red-300 line-through opacity-80'
+                : 'bg-paper-100 dark:bg-ink-800 border-paper-200 dark:border-ink-700 text-ink-700 dark:text-paper-200'
+            }`}
+          >
+            <span>
+              #{idx + 1} {hint}
+            </span>
+            {!clearingAll && (
+              <button
+                type="button"
+                onClick={() => onToggleRemove(idx)}
+                aria-label={
+                  marked
+                    ? `Keep stored backup key #${idx + 1} (${hint})`
+                    : `Remove stored backup key #${idx + 1} (${hint}) on save`
+                }
+                title={marked ? 'Undo remove' : 'Remove on save'}
+                className="ml-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 p-0.5"
+              >
+                <X className="w-2.5 h-2.5" aria-hidden="true" />
+              </button>
+            )}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function toggleIndex(list: number[], idx: number): number[] {
+  return list.includes(idx) ? list.filter((i) => i !== idx) : [...list, idx];
 }
 
 /**
  * Build the outgoing AI config payload. Blank key fields are omitted so the
- * server keeps stored secrets; explicit clear flags only travel when no new
- * replacement value was typed.
+ * server keeps stored secrets. New backup keys are appended to stored backups
+ * unless clearBackupKeys is set (which clears stored backups first).
  */
 function buildAiConfigPayload(
   config: AiConfig,
@@ -286,6 +343,7 @@ function buildAiConfigPayload(
     activeProfileId: string | null;
     clearPrimaryKey: boolean;
     clearBackupKeys: boolean;
+    removeApiKeyIndices?: number[];
   }
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
@@ -308,13 +366,17 @@ function buildAiConfigPayload(
     payload.clearApiKey = true;
   }
 
+  if (opts.clearBackupKeys) {
+    payload.clearApiKeys = true;
+  } else if (opts.removeApiKeyIndices && opts.removeApiKeyIndices.length > 0) {
+    payload.removeApiKeyIndices = opts.removeApiKeyIndices;
+  }
+
   const typedBackups = (config.apiKeys || [])
     .map((k) => (k || '').trim())
     .filter(Boolean);
   if (typedBackups.length > 0) {
     payload.apiKeys = typedBackups;
-  } else if (opts.clearBackupKeys) {
-    payload.clearApiKeys = true;
   }
 
   return payload;
@@ -366,6 +428,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [logoLibrary, setLogoLibrary] = useState<AiModelLogo[]>([]);
   const [clearPrimaryKey, setClearPrimaryKey] = useState(false);
   const [clearBackupKeys, setClearBackupKeys] = useState(false);
+  const [removeAiBackupIndices, setRemoveAiBackupIndices] = useState<number[]>([]);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [manualModelInput, setManualModelInput] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -418,6 +481,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     hasFishApiKey: boolean;
     fishApiKeyHint: string | null;
     fishBackupKeyCount: number;
+    fishBackupKeyHints: string[];
     fishKeyCount: number;
     elevenlabsApiKey: string;
     elevenlabsApiKeys: string[];
@@ -426,12 +490,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     hasElevenlabsApiKey: boolean;
     elevenlabsApiKeyHint: string | null;
     elevenlabsBackupKeyCount: number;
+    elevenlabsBackupKeyHints: string[];
     elevenlabsKeyCount: number;
     ttsProviderOrder: TtsProviderId[];
     vocabulary: string;
     hasGeminiApiKey: boolean;
     geminiApiKeyHint: string | null;
     backupKeyCount: number;
+    backupKeyHints: string[];
     keyCount: number;
     configured: boolean;
   }>({
@@ -447,6 +513,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     hasFishApiKey: false,
     fishApiKeyHint: null,
     fishBackupKeyCount: 0,
+    fishBackupKeyHints: [],
     fishKeyCount: 0,
     elevenlabsApiKey: '',
     elevenlabsApiKeys: [],
@@ -455,21 +522,26 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     hasElevenlabsApiKey: false,
     elevenlabsApiKeyHint: null,
     elevenlabsBackupKeyCount: 0,
+    elevenlabsBackupKeyHints: [],
     elevenlabsKeyCount: 0,
     ttsProviderOrder: [...DEFAULT_TTS_PROVIDER_ORDER],
     vocabulary: '',
     hasGeminiApiKey: false,
     geminiApiKeyHint: null,
     backupKeyCount: 0,
+    backupKeyHints: [],
     keyCount: 0,
     configured: false,
   });
   const [clearGeminiKey, setClearGeminiKey] = useState(false);
   const [clearGeminiBackupKeys, setClearGeminiBackupKeys] = useState(false);
+  const [removeGeminiBackupIndices, setRemoveGeminiBackupIndices] = useState<number[]>([]);
   const [clearFishKey, setClearFishKey] = useState(false);
   const [clearFishBackupKeys, setClearFishBackupKeys] = useState(false);
+  const [removeFishBackupIndices, setRemoveFishBackupIndices] = useState<number[]>([]);
   const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false);
   const [clearElevenlabsBackupKeys, setClearElevenlabsBackupKeys] = useState(false);
+  const [removeElevenlabsBackupIndices, setRemoveElevenlabsBackupIndices] = useState<number[]>([]);
   const [savingTranscription, setSavingTranscription] = useState(false);
   const [voiceCreditsRefresh, setVoiceCreditsRefresh] = useState(0);
 
@@ -503,6 +575,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     hasSerperApiKey: boolean;
     serperApiKeyHint: string | null;
     backupKeyCount: number;
+    backupKeyHints: string[];
     keyCount: number;
     configured: boolean;
     source: 'admin' | 'env' | 'none';
@@ -513,6 +586,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     hasSerperApiKey: false,
     serperApiKeyHint: null,
     backupKeyCount: 0,
+    backupKeyHints: [],
     keyCount: 0,
     configured: false,
     source: 'none',
@@ -520,6 +594,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   });
   const [clearSerperKey, setClearSerperKey] = useState(false);
   const [clearSerperBackupKeys, setClearSerperBackupKeys] = useState(false);
+  const [removeSerperBackupIndices, setRemoveSerperBackupIndices] = useState<number[]>([]);
   const [savingWebSearch, setSavingWebSearch] = useState(false);
   const [testingWebSearch, setTestingWebSearch] = useState(false);
   const [webSearchTest, setWebSearchTest] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -653,6 +728,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasGeminiApiKey?: boolean;
           geminiApiKeyHint?: string | null;
           backupKeyCount?: number;
+          backupKeyHints?: string[];
           keyCount?: number;
           geminiModel?: string;
           geminiTtsModel?: string;
@@ -660,12 +736,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasFishApiKey?: boolean;
           fishApiKeyHint?: string | null;
           fishBackupKeyCount?: number;
+          fishBackupKeyHints?: string[];
           fishKeyCount?: number;
           fishModel?: string;
           fishReferenceId?: string;
           hasElevenlabsApiKey?: boolean;
           elevenlabsApiKeyHint?: string | null;
           elevenlabsBackupKeyCount?: number;
+          elevenlabsBackupKeyHints?: string[];
           elevenlabsKeyCount?: number;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
@@ -677,6 +755,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasSerperApiKey?: boolean;
           serperApiKeyHint?: string | null;
           backupKeyCount?: number;
+          backupKeyHints?: string[];
           keyCount?: number;
           source?: 'admin' | 'env' | 'none';
           keyWarning?: string | null;
@@ -740,6 +819,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       setDraft(maskedConfig);
       setClearPrimaryKey(false);
       setClearBackupKeys(false);
+      setRemoveAiBackupIndices([]);
       const cached = loadCachedModels(maskedConfig.endpointUrl);
       setFetchedModels(cached);
       setManualModelInput(false);
@@ -757,6 +837,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         hasFishApiKey: Boolean(tr?.hasFishApiKey),
         fishApiKeyHint: tr?.fishApiKeyHint ?? null,
         fishBackupKeyCount: typeof tr?.fishBackupKeyCount === 'number' ? tr.fishBackupKeyCount : 0,
+        fishBackupKeyHints: Array.isArray(tr?.fishBackupKeyHints) ? tr.fishBackupKeyHints : [],
         fishKeyCount: typeof tr?.fishKeyCount === 'number' ? tr.fishKeyCount : 0,
         elevenlabsApiKey: '',
         elevenlabsApiKeys: [],
@@ -766,21 +847,28 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         elevenlabsApiKeyHint: tr?.elevenlabsApiKeyHint ?? null,
         elevenlabsBackupKeyCount:
           typeof tr?.elevenlabsBackupKeyCount === 'number' ? tr.elevenlabsBackupKeyCount : 0,
+        elevenlabsBackupKeyHints: Array.isArray(tr?.elevenlabsBackupKeyHints)
+          ? tr.elevenlabsBackupKeyHints
+          : [],
         elevenlabsKeyCount: typeof tr?.elevenlabsKeyCount === 'number' ? tr.elevenlabsKeyCount : 0,
         ttsProviderOrder: normalizeTtsProviderOrder(tr?.ttsProviderOrder),
         vocabulary: tr?.vocabulary || '',
         hasGeminiApiKey: Boolean(tr?.hasGeminiApiKey),
         geminiApiKeyHint: tr?.geminiApiKeyHint ?? null,
         backupKeyCount: typeof tr?.backupKeyCount === 'number' ? tr.backupKeyCount : 0,
+        backupKeyHints: Array.isArray(tr?.backupKeyHints) ? tr.backupKeyHints : [],
         keyCount: typeof tr?.keyCount === 'number' ? tr.keyCount : 0,
         configured: Boolean(tr?.configured),
       });
       setClearGeminiKey(false);
       setClearGeminiBackupKeys(false);
+      setRemoveGeminiBackupIndices([]);
       setClearFishKey(false);
       setClearFishBackupKeys(false);
+      setRemoveFishBackupIndices([]);
       setClearElevenlabsKey(false);
       setClearElevenlabsBackupKeys(false);
+      setRemoveElevenlabsBackupIndices([]);
       const ws = data.webSearch;
       setWsDraft({
         serperApiKey: '',
@@ -788,6 +876,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         hasSerperApiKey: Boolean(ws?.hasSerperApiKey),
         serperApiKeyHint: ws?.serperApiKeyHint ?? null,
         backupKeyCount: typeof ws?.backupKeyCount === 'number' ? ws.backupKeyCount : 0,
+        backupKeyHints: Array.isArray(ws?.backupKeyHints) ? ws.backupKeyHints : [],
         keyCount: typeof ws?.keyCount === 'number' ? ws.keyCount : 0,
         configured: Boolean(ws?.configured),
         source: ws?.source === 'admin' || ws?.source === 'env' ? ws.source : 'none',
@@ -795,6 +884,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       });
       setClearSerperKey(false);
       setClearSerperBackupKeys(false);
+      setRemoveSerperBackupIndices([]);
       const em = data.email;
       setEmailDraft({
         configured: Boolean(em?.configured),
@@ -830,11 +920,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       } else if (clearSerperKey) {
         payload.clearSerperApiKey = true;
       }
+      if (clearSerperBackupKeys) {
+        payload.clearSerperApiKeys = true;
+      } else if (removeSerperBackupIndices.length > 0) {
+        payload.removeSerperBackupIndices = removeSerperBackupIndices;
+      }
       const typedBackups = wsDraft.serperApiKeys.map((k) => k.trim()).filter(Boolean);
       if (typedBackups.length > 0) {
         payload.serperApiKeys = typedBackups;
-      } else if (clearSerperBackupKeys) {
-        payload.clearSerperApiKeys = true;
       }
       const res = await fetch('/api/admin/web-search', {
         method: 'PUT',
@@ -850,6 +943,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasSerperApiKey?: boolean;
           serperApiKeyHint?: string | null;
           backupKeyCount?: number;
+          backupKeyHints?: string[];
           keyCount?: number;
           source?: 'admin' | 'env' | 'none';
           keyWarning?: string | null;
@@ -865,6 +959,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasSerperApiKey: Boolean(ws.hasSerperApiKey),
           serperApiKeyHint: ws.serperApiKeyHint ?? null,
           backupKeyCount: typeof ws.backupKeyCount === 'number' ? ws.backupKeyCount : 0,
+          backupKeyHints: Array.isArray(ws.backupKeyHints) ? ws.backupKeyHints : [],
           keyCount: typeof ws.keyCount === 'number' ? ws.keyCount : 0,
           configured: Boolean(ws.configured),
           source: ws.source === 'admin' || ws.source === 'env' ? ws.source : 'none',
@@ -872,6 +967,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         });
         setClearSerperKey(false);
         setClearSerperBackupKeys(false);
+        setRemoveSerperBackupIndices([]);
         showToast('Web search settings saved.');
       } else {
         showToast(extractError(data, 'Failed to save web search settings.'), false);
@@ -961,11 +1057,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       } else if (clearGeminiKey) {
         payload.clearGeminiApiKey = true;
       }
+      if (clearGeminiBackupKeys) {
+        payload.clearGeminiApiKeys = true;
+      } else if (removeGeminiBackupIndices.length > 0) {
+        payload.removeGeminiBackupIndices = removeGeminiBackupIndices;
+      }
       const typedBackups = trDraft.geminiApiKeys.map((k) => k.trim()).filter(Boolean);
       if (typedBackups.length > 0) {
         payload.geminiApiKeys = typedBackups;
-      } else if (clearGeminiBackupKeys) {
-        payload.clearGeminiApiKeys = true;
       }
       const typedFishKey = trDraft.fishApiKey.trim();
       if (typedFishKey) {
@@ -973,11 +1072,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       } else if (clearFishKey) {
         payload.clearFishApiKey = true;
       }
+      if (clearFishBackupKeys) {
+        payload.clearFishApiKeys = true;
+      } else if (removeFishBackupIndices.length > 0) {
+        payload.removeFishBackupIndices = removeFishBackupIndices;
+      }
       const typedFishBackups = trDraft.fishApiKeys.map((k) => k.trim()).filter(Boolean);
       if (typedFishBackups.length > 0) {
         payload.fishApiKeys = typedFishBackups;
-      } else if (clearFishBackupKeys) {
-        payload.clearFishApiKeys = true;
       }
       const typedElevenKey = trDraft.elevenlabsApiKey.trim();
       if (typedElevenKey) {
@@ -985,11 +1087,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       } else if (clearElevenlabsKey) {
         payload.clearElevenlabsApiKey = true;
       }
+      if (clearElevenlabsBackupKeys) {
+        payload.clearElevenlabsApiKeys = true;
+      } else if (removeElevenlabsBackupIndices.length > 0) {
+        payload.removeElevenlabsBackupIndices = removeElevenlabsBackupIndices;
+      }
       const typedElevenBackups = trDraft.elevenlabsApiKeys.map((k) => k.trim()).filter(Boolean);
       if (typedElevenBackups.length > 0) {
         payload.elevenlabsApiKeys = typedElevenBackups;
-      } else if (clearElevenlabsBackupKeys) {
-        payload.clearElevenlabsApiKeys = true;
       }
       const res = await fetch('/api/admin/transcription', {
         method: 'PUT',
@@ -1005,6 +1110,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasGeminiApiKey?: boolean;
           geminiApiKeyHint?: string | null;
           backupKeyCount?: number;
+          backupKeyHints?: string[];
           keyCount?: number;
           geminiModel?: string;
           geminiTtsModel?: string;
@@ -1012,12 +1118,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasFishApiKey?: boolean;
           fishApiKeyHint?: string | null;
           fishBackupKeyCount?: number;
+          fishBackupKeyHints?: string[];
           fishKeyCount?: number;
           fishModel?: string;
           fishReferenceId?: string;
           hasElevenlabsApiKey?: boolean;
           elevenlabsApiKeyHint?: string | null;
           elevenlabsBackupKeyCount?: number;
+          elevenlabsBackupKeyHints?: string[];
           elevenlabsKeyCount?: number;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
@@ -1042,6 +1150,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           hasFishApiKey: Boolean(tr.hasFishApiKey),
           fishApiKeyHint: tr.fishApiKeyHint ?? null,
           fishBackupKeyCount: typeof tr.fishBackupKeyCount === 'number' ? tr.fishBackupKeyCount : 0,
+          fishBackupKeyHints: Array.isArray(tr.fishBackupKeyHints) ? tr.fishBackupKeyHints : [],
           fishKeyCount: typeof tr.fishKeyCount === 'number' ? tr.fishKeyCount : 0,
           elevenlabsApiKey: '',
           elevenlabsApiKeys: [],
@@ -1051,21 +1160,28 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           elevenlabsApiKeyHint: tr.elevenlabsApiKeyHint ?? null,
           elevenlabsBackupKeyCount:
             typeof tr.elevenlabsBackupKeyCount === 'number' ? tr.elevenlabsBackupKeyCount : 0,
+          elevenlabsBackupKeyHints: Array.isArray(tr.elevenlabsBackupKeyHints)
+            ? tr.elevenlabsBackupKeyHints
+            : [],
           elevenlabsKeyCount: typeof tr.elevenlabsKeyCount === 'number' ? tr.elevenlabsKeyCount : 0,
           ttsProviderOrder: normalizeTtsProviderOrder(tr.ttsProviderOrder),
           vocabulary: tr.vocabulary || '',
           hasGeminiApiKey: Boolean(tr.hasGeminiApiKey),
           geminiApiKeyHint: tr.geminiApiKeyHint ?? null,
           backupKeyCount: typeof tr.backupKeyCount === 'number' ? tr.backupKeyCount : 0,
+          backupKeyHints: Array.isArray(tr.backupKeyHints) ? tr.backupKeyHints : [],
           keyCount: typeof tr.keyCount === 'number' ? tr.keyCount : 0,
           configured: Boolean(tr.configured),
         });
         setClearGeminiKey(false);
         setClearGeminiBackupKeys(false);
+        setRemoveGeminiBackupIndices([]);
         setClearFishKey(false);
         setClearFishBackupKeys(false);
+        setRemoveFishBackupIndices([]);
         setClearElevenlabsKey(false);
         setClearElevenlabsBackupKeys(false);
+        setRemoveElevenlabsBackupIndices([]);
         setVoiceCreditsRefresh((n) => n + 1);
         showToast('Transcription & voice settings saved.');
       } else {
@@ -1302,6 +1418,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       activeProfileId: null,
       clearPrimaryKey,
       clearBackupKeys,
+      removeApiKeyIndices: removeAiBackupIndices,
     });
     return rest;
   };
@@ -1472,6 +1589,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         activeProfileId: editingProfileId ?? draft.activeProfileId ?? null,
         clearPrimaryKey,
         clearBackupKeys,
+        removeApiKeyIndices: removeAiBackupIndices,
       });
       const res = await fetch('/api/admin/ai', {
         method: 'PUT',
@@ -1499,6 +1617,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 activeProfileId: editingProfileId,
                 clearPrimaryKey,
                 clearBackupKeys,
+                removeApiKeyIndices: removeAiBackupIndices,
               })
             : null;
 
@@ -1506,6 +1625,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setDraft(masked);
         setClearPrimaryKey(false);
         setClearBackupKeys(false);
+        setRemoveAiBackupIndices([]);
 
         let profileSynced = false;
         let profileSyncError: string | null = null;
@@ -1588,6 +1708,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         activeProfileId: applyProfileActiveId(activate),
         clearPrimaryKey,
         clearBackupKeys,
+        removeApiKeyIndices: removeAiBackupIndices,
       });
       const res = await fetch('/api/admin/ai/profiles', {
         method: 'POST',
@@ -1618,6 +1739,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setProfileNameError(null);
         setClearPrimaryKey(false);
         setClearBackupKeys(false);
+        setRemoveAiBackupIndices([]);
         if (data.aiConfig) {
           const masked = toMaskedDraft(data.aiConfig);
           setSavedAi(masked);
@@ -1684,6 +1806,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setProfileNameError(null);
         setClearPrimaryKey(false);
         setClearBackupKeys(false);
+        setRemoveAiBackupIndices([]);
         if (Array.isArray(data.profiles)) setAiProfiles(data.profiles);
         showToast(`Switched active provider to "${profile.name}".`);
       } else {
@@ -1704,6 +1827,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     setProfileNameError(null);
     setClearPrimaryKey(false);
     setClearBackupKeys(false);
+    setRemoveAiBackupIndices([]);
     setTestState(null);
     setModelsNotice(null);
   };
@@ -1721,9 +1845,11 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       hasApiKey: false,
       apiKeyHint: null,
       backupKeyCount: 0,
+      backupKeyHints: [],
     });
     setClearPrimaryKey(false);
     setClearBackupKeys(false);
+    setRemoveAiBackupIndices([]);
     setTestState(null);
     setModelsNotice(null);
     showToast('Ready to configure a new provider. Your saved providers are untouched.');
@@ -2956,19 +3082,29 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                     <p className="text-[11px] text-ink-500 dark:text-ink-400">
                       If the primary key hits a quota, billing, or rate limit (HTTP 429 / 401 / 402 / 403), Folio automatically switches to the next saved key in order.
                     </p>
+                    <StoredBackupKeyChips
+                      hints={draft.backupKeyHints || []}
+                      removedIndices={removeAiBackupIndices}
+                      clearingAll={clearBackupKeys}
+                      onToggleRemove={(idx) =>
+                        setRemoveAiBackupIndices((prev) => toggleIndex(prev, idx))
+                      }
+                    />
                     {storedBackupCount > 0 && !clearBackupKeys && (
                       <p className="text-[11px] text-ink-600 dark:text-paper-300">
-                        {storedBackupCount} backup key{storedBackupCount === 1 ? '' : 's'} stored — leave blank to keep; enter new keys to replace {storedBackupCount === 1 ? 'it' : 'them'}.
+                        {storedBackupCount} backup key{storedBackupCount === 1 ? '' : 's'} stored — newly added keys are appended when you save.
                       </p>
                     )}
-                    {storedBackupCount > 0 && clearBackupKeys && newBackupKeys === 0 && (
+                    {storedBackupCount > 0 && clearBackupKeys && (
                       <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
-                        All {storedBackupCount} stored backup key{storedBackupCount === 1 ? '' : 's'} will be removed when you save.
+                        {newBackupKeys > 0
+                          ? `All ${storedBackupCount} stored backup key${storedBackupCount === 1 ? '' : 's'} will be replaced by the ${newBackupKeys} new key${newBackupKeys === 1 ? '' : 's'} when you save.`
+                          : `All ${storedBackupCount} stored backup key${storedBackupCount === 1 ? '' : 's'} will be removed when you save.`}
                       </p>
                     )}
-                    {newBackupKeys > 0 && (
+                    {newBackupKeys > 0 && !clearBackupKeys && (
                       <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                        New keys replace the stored backup keys when you save.
+                        {newBackupKeys} new backup key{newBackupKeys === 1 ? '' : 's'} will be appended when you save.
                       </p>
                     )}
                     {(draft.apiKeys || []).length > 0 && (
@@ -2979,7 +3115,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                               htmlFor={`admin-backup-key-${idx}`}
                               className="shrink-0 w-16 text-[10px] font-mono text-ink-500 dark:text-ink-400"
                             >
-                              New #{idx + 2}
+                              Add #{idx + 1}
                             </label>
                             <input
                               id={`admin-backup-key-${idx}`}
@@ -2993,12 +3129,11 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                   next[idx] = val;
                                   return { ...prev, apiKeys: next };
                                 });
-                                if (val.trim()) setClearBackupKeys(false);
                               }}
                               placeholder={
-                                storedBackupCount > 0
-                                  ? `New backup key #${idx + 2} (replaces ${storedBackupCount} stored)`
-                                  : `Backup API key #${idx + 2} (sk-...)`
+                                storedBackupCount > 0 && !clearBackupKeys
+                                  ? `Additional backup key #${idx + 1} (appended on save)`
+                                  : `Backup API key #${idx + 1} (sk-...)`
                               }
                               className="flex-1 h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
                             />
@@ -3895,12 +4030,20 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-2">
                     Tried in order after the primary key when it is rate-limited, rejected, or out of quota (HTTP 401 / 403 / 429).
                   </p>
+                  <StoredBackupKeyChips
+                    hints={trDraft.backupKeyHints}
+                    removedIndices={removeGeminiBackupIndices}
+                    clearingAll={clearGeminiBackupKeys}
+                    onToggleRemove={(idx) =>
+                      setRemoveGeminiBackupIndices((prev) => toggleIndex(prev, idx))
+                    }
+                  />
                   {trDraft.backupKeyCount > 0 && (
                     <p className="text-[11px] text-ink-600 dark:text-paper-300 mb-1">
-                      {trDraft.backupKeyCount} backup key{trDraft.backupKeyCount === 1 ? '' : 's'} stored — leave blank to keep; enter new keys to replace {trDraft.backupKeyCount === 1 ? 'it' : 'them'}.
+                      {trDraft.backupKeyCount} backup key{trDraft.backupKeyCount === 1 ? '' : 's'} stored — newly added keys are appended when you save.
                     </p>
                   )}
-                  {trDraft.backupKeyCount > 0 && trDraft.geminiApiKeys.length === 0 && (
+                  {trDraft.backupKeyCount > 0 && (
                     <label
                       htmlFor="admin-clear-gemini-backup-keys"
                       className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer mb-1"
@@ -3912,19 +4055,19 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                         onChange={(e) => setClearGeminiBackupKeys(e.target.checked)}
                         className="accent-[#2F5D50]"
                       />
-                      <span>Clear stored backup keys</span>
+                      <span>Clear all stored backup keys</span>
                     </label>
                   )}
-                  {clearGeminiBackupKeys && trDraft.geminiApiKeys.length === 0 && trDraft.backupKeyCount > 0 && (
+                  {clearGeminiBackupKeys && trDraft.backupKeyCount > 0 && (
                     <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
-                      All {trDraft.backupKeyCount} stored backup key
-                      {trDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.
+                      {trTypedBackupCount > 0
+                        ? `All ${trDraft.backupKeyCount} stored backup key${trDraft.backupKeyCount === 1 ? '' : 's'} will be replaced by the ${trTypedBackupCount} new key${trTypedBackupCount === 1 ? '' : 's'} when you save.`
+                        : `All ${trDraft.backupKeyCount} stored backup key${trDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.`}
                     </p>
                   )}
-                  {trTypedBackupCount > 0 && (
+                  {trTypedBackupCount > 0 && !clearGeminiBackupKeys && (
                     <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-1">
-                      {trTypedBackupCount} new backup key{trTypedBackupCount === 1 ? '' : 's'} will replace the stored backup
-                      keys when you save.
+                      {trTypedBackupCount} new backup key{trTypedBackupCount === 1 ? '' : 's'} will be appended to stored backup keys when you save.
                     </p>
                   )}
                   {trDraft.geminiApiKeys.length > 0 && (
@@ -3935,7 +4078,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             htmlFor={`admin-gemini-backup-key-${idx}`}
                             className="shrink-0 w-16 text-[10px] font-mono text-ink-500 dark:text-ink-400"
                           >
-                            Backup #{idx + 1}
+                            Add #{idx + 1}
                           </label>
                           <input
                             id={`admin-gemini-backup-key-${idx}`}
@@ -3949,7 +4092,6 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                 next[idx] = val;
                                 return { ...prev, geminiApiKeys: next };
                               });
-                              if (val.trim()) setClearGeminiBackupKeys(false);
                             }}
                             placeholder="Paste a Gemini backup key (AIza...)"
                             className="flex-1 h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
@@ -4485,7 +4627,15 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             </button>
                           </div>
                         </div>
-                        {trDraft.fishBackupKeyCount > 0 && trDraft.fishApiKeys.length === 0 && (
+                        <StoredBackupKeyChips
+                          hints={trDraft.fishBackupKeyHints}
+                          removedIndices={removeFishBackupIndices}
+                          clearingAll={clearFishBackupKeys}
+                          onToggleRemove={(idx) =>
+                            setRemoveFishBackupIndices((prev) => toggleIndex(prev, idx))
+                          }
+                        />
+                        {trDraft.fishBackupKeyCount > 0 && (
                           <label
                             htmlFor="admin-clear-fish-backups"
                             className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
@@ -4497,7 +4647,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                               onChange={(e) => setClearFishBackupKeys(e.target.checked)}
                               className="accent-[#2F5D50]"
                             />
-                            <span>Clear {trDraft.fishBackupKeyCount} stored backup key{trDraft.fishBackupKeyCount === 1 ? '' : 's'}</span>
+                            <span>Clear all {trDraft.fishBackupKeyCount} stored backup key{trDraft.fishBackupKeyCount === 1 ? '' : 's'}</span>
                           </label>
                         )}
                         {trDraft.fishApiKeys.length > 0 && (
@@ -4515,9 +4665,12 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                       next[idx] = val;
                                       return { ...prev, fishApiKeys: next };
                                     });
-                                    if (val.trim()) setClearFishBackupKeys(false);
                                   }}
-                                  placeholder={`Fish backup key #${idx + 1}`}
+                                  placeholder={
+                                    trDraft.fishBackupKeyCount > 0 && !clearFishBackupKeys
+                                      ? `Additional Fish backup key #${idx + 1} (appended)`
+                                      : `Fish backup key #${idx + 1}`
+                                  }
                                   className="flex-1 h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
                                 />
                                 <button
@@ -4775,8 +4928,15 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             </button>
                           </div>
                         </div>
-                        {trDraft.elevenlabsBackupKeyCount > 0 &&
-                          trDraft.elevenlabsApiKeys.length === 0 && (
+                        <StoredBackupKeyChips
+                          hints={trDraft.elevenlabsBackupKeyHints}
+                          removedIndices={removeElevenlabsBackupIndices}
+                          clearingAll={clearElevenlabsBackupKeys}
+                          onToggleRemove={(idx) =>
+                            setRemoveElevenlabsBackupIndices((prev) => toggleIndex(prev, idx))
+                          }
+                        />
+                        {trDraft.elevenlabsBackupKeyCount > 0 && (
                             <label
                               htmlFor="admin-clear-elevenlabs-backups"
                               className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer"
@@ -4789,7 +4949,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                 className="accent-[#2F5D50]"
                               />
                               <span>
-                                Clear {trDraft.elevenlabsBackupKeyCount} stored backup key
+                                Clear all {trDraft.elevenlabsBackupKeyCount} stored backup key
                                 {trDraft.elevenlabsBackupKeyCount === 1 ? '' : 's'}
                               </span>
                             </label>
@@ -4809,9 +4969,12 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                       next[idx] = val;
                                       return { ...prev, elevenlabsApiKeys: next };
                                     });
-                                    if (val.trim()) setClearElevenlabsBackupKeys(false);
                                   }}
-                                  placeholder={`ElevenLabs backup key #${idx + 1}`}
+                                  placeholder={
+                                    trDraft.elevenlabsBackupKeyCount > 0 && !clearElevenlabsBackupKeys
+                                      ? `Additional ElevenLabs backup key #${idx + 1} (appended)`
+                                      : `ElevenLabs backup key #${idx + 1}`
+                                  }
                                   className="flex-1 h-8 px-2.5 r-control bg-white dark:bg-ink-900 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"
                                 />
                                 <button
@@ -5175,12 +5338,20 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   <p className="text-[11px] text-ink-500 dark:text-ink-400 mb-2">
                     Tried in order after the primary key when it is rejected, rate-limited, or out of credits (HTTP 401 / 402 / 403 / 429).
                   </p>
+                  <StoredBackupKeyChips
+                    hints={wsDraft.backupKeyHints}
+                    removedIndices={removeSerperBackupIndices}
+                    clearingAll={clearSerperBackupKeys}
+                    onToggleRemove={(idx) =>
+                      setRemoveSerperBackupIndices((prev) => toggleIndex(prev, idx))
+                    }
+                  />
                   {wsDraft.backupKeyCount > 0 && (
                     <p className="text-[11px] text-ink-600 dark:text-paper-300 mb-1">
-                      {wsDraft.backupKeyCount} backup key{wsDraft.backupKeyCount === 1 ? '' : 's'} stored — leave blank to keep; enter new keys to replace {wsDraft.backupKeyCount === 1 ? 'it' : 'them'}.
+                      {wsDraft.backupKeyCount} backup key{wsDraft.backupKeyCount === 1 ? '' : 's'} stored — newly added keys are appended when you save.
                     </p>
                   )}
-                  {wsDraft.backupKeyCount > 0 && wsDraft.serperApiKeys.length === 0 && (
+                  {wsDraft.backupKeyCount > 0 && (
                     <label
                       htmlFor="admin-clear-serper-backup-keys"
                       className="inline-flex items-center gap-1.5 text-[11px] text-ink-600 dark:text-paper-300 cursor-pointer mb-1"
@@ -5192,12 +5363,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                         onChange={(e) => setClearSerperBackupKeys(e.target.checked)}
                         className="accent-[#2F5D50]"
                       />
-                      <span>Clear stored backup keys</span>
+                      <span>Clear all stored backup keys</span>
                     </label>
                   )}
-                  {clearSerperBackupKeys && wsDraft.serperApiKeys.length === 0 && wsDraft.backupKeyCount > 0 && (
+                  {clearSerperBackupKeys && wsDraft.backupKeyCount > 0 && (
                     <p role="status" className="text-[11px] text-amber-800 dark:text-amber-300">
-                      All {wsDraft.backupKeyCount} stored backup key{wsDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.
+                      {wsDraft.serperApiKeys.some((k) => k.trim())
+                        ? `All ${wsDraft.backupKeyCount} stored backup key${wsDraft.backupKeyCount === 1 ? '' : 's'} will be replaced by the new key(s) when you save.`
+                        : `All ${wsDraft.backupKeyCount} stored backup key${wsDraft.backupKeyCount === 1 ? '' : 's'} will be removed when you save.`}
                     </p>
                   )}
                   {wsDraft.serperApiKeys.length > 0 && (
@@ -5208,7 +5381,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             htmlFor={`admin-serper-backup-key-${idx}`}
                             className="shrink-0 w-16 text-[10px] font-mono text-ink-500 dark:text-ink-400"
                           >
-                            Backup #{idx + 1}
+                            Add #{idx + 1}
                           </label>
                           <input
                             id={`admin-serper-backup-key-${idx}`}
@@ -5222,7 +5395,6 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                                 next[idx] = val;
                                 return { ...prev, serperApiKeys: next };
                               });
-                              if (val.trim()) setClearSerperBackupKeys(false);
                             }}
                             placeholder="Paste a Serper backup key"
                             className="flex-1 h-9 px-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-300 dark:border-ink-700 font-mono text-[11px] focus:outline-none focus:border-accent-600"

@@ -12,10 +12,12 @@ export function maskKeyHint(key: string | null | undefined): string | null {
 export interface AiConfigMergeInput extends Partial<AiConfig> {
   clearApiKey?: boolean;
   clearApiKeys?: boolean;
+  removeApiKeyIndices?: number[];
   endpointConfigured?: boolean;
   hasApiKey?: boolean;
   apiKeyHint?: string | null;
   backupKeyCount?: number;
+  backupKeyHints?: string[];
 }
 
 /**
@@ -57,6 +59,9 @@ export function maskAiConfig(
     hasApiKey: Boolean(config.apiKey),
     apiKeyHint: includeAdmin ? maskKeyHint(config.apiKey) : null,
     backupKeyCount: includeAdmin ? apiKeys.length : 0,
+    ...(includeAdmin
+      ? { backupKeyHints: apiKeys.map((k) => maskKeyHint(k) || '••••') }
+      : {}),
   };
   if (opts.includeLogoLibrary) {
     masked.logoLibrary = sanitizeLogoLibrary(config.logoLibrary);
@@ -81,18 +86,37 @@ export function maskAiProviderProfile(
     hasApiKey: Boolean(profile.apiKey),
     apiKeyHint: maskKeyHint(profile.apiKey),
     backupKeyCount: apiKeys.length,
+    backupKeyHints: apiKeys.map((k) => maskKeyHint(k) || '••••'),
   };
 }
 
-function cleanKeys(keys: string[] | undefined): string[] {
+function cleanKeys(keys: string[] | undefined, primary?: string): string[] {
   if (!Array.isArray(keys)) return [];
-  return Array.from(new Set(keys.map((k) => (k || '').trim()).filter(Boolean)));
+  const primaryTrimmed = (primary || '').trim();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of keys) {
+    const k = (raw || '').trim();
+    if (!k || k === primaryTrimmed || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function applyRemoveIndices(existing: string[], removeIndices?: number[]): string[] {
+  if (!Array.isArray(removeIndices) || removeIndices.length === 0) return existing;
+  const toRemove = new Set(removeIndices.filter((n) => Number.isInteger(n) && n >= 0));
+  return existing.filter((_, idx) => !toRemove.has(idx));
 }
 
 /**
  * Merge incoming config updates with existing stored secrets.
  * - blank/omitted apiKey keeps the stored key (explicit clearApiKey empties it)
- * - non-empty apiKeys replaces backup keys (clearApiKeys empties them)
+ * - non-empty apiKeys appends to stored backups (deduped); clearApiKeys empties
+ *   stored backups first (and replaces them if apiKeys is also provided);
+ *   removeApiKeyIndices removes specific stored backups by index
  * - blank/omitted fields preserve existing values
  */
 export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConfig): AiConfig {
@@ -137,10 +161,16 @@ export function mergeAiConfigSecrets(input: AiConfigMergeInput, existing: AiConf
   let apiKeys = existing.apiKeys ? [...existing.apiKeys] : [];
   if (input.clearApiKeys) {
     apiKeys = [];
-  } else if (Array.isArray(input.apiKeys)) {
-    const cleaned = cleanKeys(input.apiKeys);
-    if (cleaned.length > 0) apiKeys = cleaned;
+  } else if (Array.isArray(input.removeApiKeyIndices) && input.removeApiKeyIndices.length > 0) {
+    apiKeys = applyRemoveIndices(apiKeys, input.removeApiKeyIndices);
   }
+  if (Array.isArray(input.apiKeys)) {
+    const incoming = cleanKeys(input.apiKeys, apiKey);
+    if (incoming.length > 0) {
+      apiKeys = cleanKeys([...apiKeys, ...incoming], apiKey);
+    }
+  }
+  apiKeys = cleanKeys(apiKeys, apiKey);
 
   const temperature =
     typeof input.temperature === 'number' && Number.isFinite(input.temperature)

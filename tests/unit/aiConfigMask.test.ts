@@ -30,6 +30,7 @@ describe('maskAiConfig', () => {
     expect(masked.apiKeyHint).toBeNull();
     expect(masked.systemPrompt).toBe('');
     expect(masked.backupKeyCount).toBe(0);
+    expect(masked.backupKeyHints).toBeUndefined();
     expect(masked.modelDisplayName).toBe('GPT-4o mini (fast)');
     expect(masked.activeProfileId).toBeNull();
     expect(JSON.stringify(masked)).not.toContain('sk-supersecret');
@@ -45,6 +46,7 @@ describe('maskAiConfig', () => {
     expect(masked.hasApiKey).toBe(true);
     expect(masked.apiKeyHint).toBe('…1234');
     expect(masked.backupKeyCount).toBe(2);
+    expect(masked.backupKeyHints).toEqual(['…0001', '…0002']);
     expect(masked.activeProfileId).toBe(REAL_CONFIG.activeProfileId);
   });
 
@@ -54,6 +56,7 @@ describe('maskAiConfig', () => {
     expect(masked.hasApiKey).toBe(false);
     expect(masked.apiKeyHint).toBeNull();
     expect(masked.backupKeyCount).toBe(0);
+    expect(masked.backupKeyHints).toBeUndefined();
   });
 
   it('masks provider profiles and hides keys', () => {
@@ -102,13 +105,30 @@ describe('mergeAiConfigSecrets', () => {
     expect(merged.activeProfileId).toBe(REAL_CONFIG.activeProfileId);
   });
 
-  it('replaces secrets when non-empty values are provided', () => {
-    const merged = mergeAiConfigSecrets(
+  it('appends new backup keys by default and replaces when clearApiKeys is also set', () => {
+    const appended = mergeAiConfigSecrets(
       { apiKey: 'sk-new-primary', apiKeys: ['sk-new-backup-1', 'sk-new-backup-1', ' sk-new-backup-2 '] },
       REAL_CONFIG
     );
-    expect(merged.apiKey).toBe('sk-new-primary');
-    expect(merged.apiKeys).toEqual(['sk-new-backup-1', 'sk-new-backup-2']);
+    expect(appended.apiKey).toBe('sk-new-primary');
+    expect(appended.apiKeys).toEqual([
+      'sk-backup-0001',
+      'sk-backup-0002',
+      'sk-new-backup-1',
+      'sk-new-backup-2',
+    ]);
+
+    const replaced = mergeAiConfigSecrets(
+      { clearApiKeys: true, apiKeys: ['sk-new-backup-1', 'sk-new-backup-2'] },
+      REAL_CONFIG
+    );
+    expect(replaced.apiKeys).toEqual(['sk-new-backup-1', 'sk-new-backup-2']);
+
+    const removedOne = mergeAiConfigSecrets(
+      { removeApiKeyIndices: [0], apiKeys: ['sk-new-backup-3'] },
+      REAL_CONFIG
+    );
+    expect(removedOne.apiKeys).toEqual(['sk-backup-0002', 'sk-new-backup-3']);
   });
 
   it('clears secrets when explicit clear flags are set', () => {

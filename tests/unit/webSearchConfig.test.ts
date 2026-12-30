@@ -61,6 +61,7 @@ describe('webSearchConfig helpers', () => {
     expect(masked.hasSerperApiKey).toBe(true);
     expect(masked.serperApiKeyHint).toBe(`…${KEY_A.slice(-4)}`);
     expect(masked.backupKeyCount).toBe(2);
+    expect(masked.backupKeyHints).toEqual([`…${KEY_B.slice(-4)}`, `…${KEY_C.slice(-4)}`]);
     expect(masked.keyCount).toBe(3);
     expect(masked.source).toBe('admin');
     expect(masked.keyWarning).toBeNull();
@@ -122,10 +123,26 @@ describe('webSearchConfig helpers', () => {
       serperApiKeys: ['backup-2'],
     });
 
-    // Non-empty backup list replaces stored backups
+    // Non-empty backup list appends to stored backups (deduped)
     expect(
       mergeWebSearchConfig({ serperApiKeys: ['new-1', ' new-2 ', 'new-1', ''] }, existing).serperApiKeys
+    ).toEqual(['backup-1', 'backup-2', 'new-1', 'new-2']);
+
+    // Clear + new list replaces stored backups
+    expect(
+      mergeWebSearchConfig(
+        { clearSerperApiKeys: true, serperApiKeys: ['new-1', 'new-2'] },
+        existing
+      ).serperApiKeys
     ).toEqual(['new-1', 'new-2']);
+
+    // Removing one stored backup key by index while appending another
+    expect(
+      mergeWebSearchConfig(
+        { removeSerperBackupIndices: [1], serperApiKeys: ['new-3'] },
+        existing
+      ).serperApiKeys
+    ).toEqual(['backup-1', 'new-3']);
 
     // Empty array keeps stored backups
     expect(mergeWebSearchConfig({ serperApiKeys: [] }, existing).serperApiKeys).toEqual([

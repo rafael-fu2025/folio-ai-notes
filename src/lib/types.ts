@@ -210,6 +210,7 @@ export interface AiConfig {
   hasApiKey?: boolean;
   apiKeyHint?: string | null;
   backupKeyCount?: number;
+  backupKeyHints?: string[];
 }
 
 export interface AiProviderProfile {
@@ -234,6 +235,7 @@ export interface AiProviderProfile {
   hasApiKey?: boolean;
   apiKeyHint?: string | null;
   backupKeyCount?: number;
+  backupKeyHints?: string[];
 }
 
 export const EMPTY_AI_CONFIG: AiConfig = {

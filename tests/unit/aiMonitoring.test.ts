@@ -222,6 +222,23 @@ describe('Backup TTS providers (Fish Audio & ElevenLabs)', () => {
     expect(kept.elevenlabsApiKey).toBe('el-secret-4321');
     expect(kept.elevenlabsApiKeys).toEqual(['el-backup-5555']);
 
+    // Appending additional backup keys keeps existing stored backups instead of overwriting
+    const appended = mergeTranscriptionConfig(
+      { fishApiKeys: ['fish-backup-3333'], elevenlabsApiKeys: ['el-backup-6666'] },
+      existing
+    );
+    expect(appended.fishApiKeys).toEqual([
+      'fish-backup-1111',
+      'fish-backup-2222',
+      'fish-backup-3333',
+    ]);
+    expect(appended.elevenlabsApiKeys).toEqual(['el-backup-5555', 'el-backup-6666']);
+    expect(maskTranscriptionConfig(appended).fishBackupKeyHints).toEqual([
+      '…1111',
+      '…2222',
+      '…3333',
+    ]);
+
     const cleared = mergeTranscriptionConfig(
       {
         clearFishApiKey: true,
