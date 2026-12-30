@@ -45,11 +45,13 @@ export async function POST(
   try {
     assertSameOrigin(req);
     const user = await requireServiceUser('ai');
-    await enforceRateLimitAsync(req, 'agent-tool-approval', { max: 120, windowMs: 60_000 });
-    await enforceRateLimitKeyAsync(`agent-tool-approval:user:${user.id}`, {
-      max: 120,
-      windowMs: 60_000,
-    });
+    await Promise.all([
+      enforceRateLimitAsync(req, 'agent-tool-approval', { max: 120, windowMs: 60_000 }),
+      enforceRateLimitKeyAsync(`agent-tool-approval:user:${user.id}`, {
+        max: 120,
+        windowMs: 60_000,
+      }),
+    ]);
     const { id } = await context.params;
     const approvalId = parseUuidParam(id, 'id');
     const { decision } = await readJson(req, decisionSchema);
@@ -85,20 +87,22 @@ export async function POST(
         rejected: true,
         message: 'The user rejected this action. It was not executed.',
       });
-      await recordApprovalResult(user.id, approvalId, { output: rejectedOutput, error: true });
-      await updateMessageToolCall(
-        user.id,
-        approval.messageId,
-        approval.toolCallId,
-        {
-          status: 'error',
-          error: true,
-          approvalStatus: 'rejected',
-          approvalNotice: null,
-          output: rejectedOutput,
-        },
-        'Action rejected by the user.'
-      );
+      await Promise.all([
+        recordApprovalResult(user.id, approvalId, { output: rejectedOutput, error: true }),
+        updateMessageToolCall(
+          user.id,
+          approval.messageId,
+          approval.toolCallId,
+          {
+            status: 'error',
+            error: true,
+            approvalStatus: 'rejected',
+            approvalNotice: null,
+            output: rejectedOutput,
+          },
+          'Action rejected by the user.'
+        ),
+      ]);
       publishWorkspaceEvent(user.id, { resource: 'workspace' });
       return NextResponse.json({
         status: 'rejected',
@@ -210,20 +214,22 @@ export async function POST(
     const output = typeof execution?.output === 'string' ? execution.output : '';
     const isError = Boolean(execution?.error);
 
-    await recordApprovalResult(user.id, approvalId, { output, error: isError });
-    await updateMessageToolCall(
-      user.id,
-      approval.messageId,
-      approval.toolCallId,
-      {
-        status: isError ? 'error' : 'complete',
-        error: isError,
-        approvalStatus: 'approved',
-        approvalNotice: null,
-        output,
-      },
-      isError ? undefined : extractConfirmationText(output)
-    );
+    await Promise.all([
+      recordApprovalResult(user.id, approvalId, { output, error: isError }),
+      updateMessageToolCall(
+        user.id,
+        approval.messageId,
+        approval.toolCallId,
+        {
+          status: isError ? 'error' : 'complete',
+          error: isError,
+          approvalStatus: 'approved',
+          approvalNotice: null,
+          output,
+        },
+        isError ? undefined : extractConfirmationText(output)
+      ),
+    ]);
     publishWorkspaceEvent(user.id, { resource: 'workspace' });
 
     return NextResponse.json({

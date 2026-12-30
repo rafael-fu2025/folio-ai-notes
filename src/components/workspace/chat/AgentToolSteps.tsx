@@ -69,6 +69,45 @@ const ACTION_LABELS: Record<string, string> = {
   delete_calendar_event: 'Delete calendar event',
 };
 
+const RUNNING_APPROVAL_LABELS: Record<string, { button: string; status: string }> = {
+  replace_note_content: {
+    button: 'Replacing note…',
+    status: 'Saving a version snapshot and replacing note content…',
+  },
+  update_note: {
+    button: 'Updating note…',
+    status: 'Applying changes to the note…',
+  },
+  append_to_note: {
+    button: 'Appending…',
+    status: 'Appending content to the note…',
+  },
+  create_note: {
+    button: 'Creating note…',
+    status: 'Creating the new note…',
+  },
+  delete_note: {
+    button: 'Moving to Trash…',
+    status: 'Moving note to Trash…',
+  },
+  create_calendar_event: {
+    button: 'Creating event…',
+    status: 'Creating calendar event…',
+  },
+  update_calendar_event: {
+    button: 'Updating event…',
+    status: 'Updating calendar event…',
+  },
+  delete_calendar_event: {
+    button: 'Deleting event…',
+    status: 'Deleting calendar event…',
+  },
+  add_flashcards: {
+    button: 'Adding flashcards…',
+    status: 'Saving flashcards…',
+  },
+};
+
 function ApprovalPreviewPanel({ preview }: { preview: ApprovalPreview }) {
   const isNote = preview.kind === 'note';
   const isEvent = preview.kind === 'calendar_event';
@@ -206,17 +245,23 @@ export function AgentToolSteps({
 }: AgentToolStepsProps) {
   const [open, setOpen] = useState(defaultOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [deciding, setDeciding] = useState<Record<string, boolean>>({});
+  const [deciding, setDeciding] = useState<Record<string, 'approve' | 'reject' | undefined>>({});
   const [decisionError, setDecisionError] = useState<Record<string, string>>({});
 
   if (toolCalls.length === 0) return null;
 
-  const runningCount = toolCalls.filter((call) => call.status === 'running').length;
-  const pendingCount = toolCalls.filter((call) => call.status === 'pending_approval').length;
+  const applyingCount = toolCalls.filter(
+    (call) => call.status === 'pending_approval' && Boolean(deciding[call.id])
+  ).length;
+  const runningCount =
+    toolCalls.filter((call) => call.status === 'running').length + applyingCount;
+  const pendingCount = toolCalls.filter(
+    (call) => call.status === 'pending_approval' && !deciding[call.id]
+  ).length;
 
   const handleDecision = async (call: AgentToolCall, decision: 'approve' | 'reject') => {
     if (!onDecideApproval || deciding[call.id]) return;
-    setDeciding((prev) => ({ ...prev, [call.id]: true }));
+    setDeciding((prev) => ({ ...prev, [call.id]: decision }));
     setDecisionError((prev) => {
       if (!(call.id in prev)) return prev;
       const next = { ...prev };
@@ -232,7 +277,11 @@ export function AgentToolSteps({
         }));
       }
     } finally {
-      setDeciding((prev) => ({ ...prev, [call.id]: false }));
+      setDeciding((prev) => {
+        const next = { ...prev };
+        delete next[call.id];
+        return next;
+      });
     }
   };
 
@@ -279,7 +328,14 @@ export function AgentToolSteps({
             const duration = formatDuration(call.durationMs);
             const argsPreview = summarizeCall(call);
             const approvalPreview = call.approvalPreview ?? null;
-            const busy = Boolean(deciding[call.id]);
+            const activeDecision = deciding[call.id];
+            const busy = Boolean(activeDecision);
+            const isApproving = activeDecision === 'approve';
+            const isRejecting = activeDecision === 'reject';
+            const runningCopy = RUNNING_APPROVAL_LABELS[call.name] ?? {
+              button: 'Applying…',
+              status: 'Applying change…',
+            };
             const errText = decisionError[call.id] || call.approvalNotice || '';
 
             return (
@@ -288,6 +344,8 @@ export function AgentToolSteps({
                 className={
                   isError
                     ? 'bg-red-50/60 dark:bg-red-950/20'
+                    : isPendingApproval && isApproving
+                    ? 'bg-accent-50/70 dark:bg-accent-950/25'
                     : isPendingApproval
                     ? 'bg-amber-50/70 dark:bg-amber-950/20'
                     : ''
@@ -302,7 +360,7 @@ export function AgentToolSteps({
                   className="w-full flex items-center gap-1.5 px-2 py-1.5 text-left hover:bg-paper-100/70 dark:hover:bg-ink-800/50"
                 >
                   <span className="shrink-0">
-                    {status === 'running' ? (
+                    {status === 'running' || (isPendingApproval && busy) ? (
                       <Loader2 className="w-3 h-3 animate-spin text-accent-600 dark:text-emerald-400" />
                     ) : isError ? (
                       <X className="w-3 h-3 text-red-600 dark:text-red-400" />
@@ -323,9 +381,15 @@ export function AgentToolSteps({
                     </span>
                   )}
                   {isPendingApproval && (
-                    <span className="shrink-0 px-1 py-0.5 r-tag text-[9px] font-mono uppercase bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-100 border border-amber-400/60 dark:border-amber-700">
-                      needs approval
-                    </span>
+                    busy ? (
+                      <span className="shrink-0 px-1 py-0.5 r-tag text-[9px] font-mono uppercase bg-accent-100 dark:bg-accent-900/60 text-accent-800 dark:text-emerald-200 border border-accent-600/30 dark:border-emerald-700">
+                        {isApproving ? 'applying…' : 'rejecting…'}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 px-1 py-0.5 r-tag text-[9px] font-mono uppercase bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-100 border border-amber-400/60 dark:border-amber-700">
+                        needs approval
+                      </span>
+                    )
                   )}
                   {argsPreview && (
                     <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-400">
@@ -348,35 +412,62 @@ export function AgentToolSteps({
                   <div className="px-2 pb-2 space-y-1.5">
                     {approvalPreview ? (
                       <ApprovalPreviewPanel preview={approvalPreview} />
-                    ) : (
+                    ) : !busy ? (
                       <p className="text-[10px] text-amber-800 dark:text-amber-200">
                         This write was not executed. Review the arguments and approve or reject it.
                       </p>
-                    )}
-                    {approvalPreview && (
-                      <p className="text-[10px] text-amber-800 dark:text-amber-200">
-                        This write has not been executed yet. Check the note above before approving.
-                      </p>
+                    ) : null}
+                    {busy ? (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="flex items-center gap-1.5 text-[10px] font-medium text-accent-700 dark:text-emerald-300"
+                      >
+                        <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
+                        <span>{isApproving ? runningCopy.status : 'Rejecting action…'}</span>
+                      </div>
+                    ) : (
+                      approvalPreview && (
+                        <p className="text-[10px] text-amber-800 dark:text-amber-200">
+                          This write has not been executed yet. Check the note above before approving.
+                        </p>
+                      )
                     )}
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         disabled={busy || !onDecideApproval}
+                        aria-busy={isApproving}
                         onClick={() => void handleDecision(call, 'approve')}
-                        className="h-6 px-2.5 r-control text-[10px] font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1"
+                        className={`h-6 px-2.5 r-control text-[10px] font-medium bg-emerald-600 text-white hover:bg-emerald-700 inline-flex items-center gap-1 ${
+                          isApproving ? 'disabled:opacity-90 cursor-wait' : 'disabled:opacity-50'
+                        }`}
                       >
-                        {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
-                        Approve
+                        {isApproving ? (
+                          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{isApproving ? runningCopy.button : 'Approve'}</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={busy || !onDecideApproval}
-                        onClick={() => void handleDecision(call, 'reject')}
-                        className="h-6 px-2.5 r-control text-[10px] font-medium border border-paper-300 dark:border-ink-700 text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 disabled:opacity-50 inline-flex items-center gap-1"
-                      >
-                        <X className="w-3 h-3" />
-                        Reject
-                      </button>
+                      {!isApproving && (
+                        <button
+                          type="button"
+                          disabled={busy || !onDecideApproval}
+                          aria-busy={isRejecting}
+                          onClick={() => void handleDecision(call, 'reject')}
+                          className={`h-6 px-2.5 r-control text-[10px] font-medium border border-paper-300 dark:border-ink-700 text-ink-600 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center gap-1 ${
+                            isRejecting ? 'disabled:opacity-90 cursor-wait' : 'disabled:opacity-50'
+                          }`}
+                        >
+                          {isRejecting ? (
+                            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <X className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>{isRejecting ? 'Rejecting…' : 'Reject'}</span>
+                        </button>
+                      )}
                     </div>
                     {errText && (
                       <p

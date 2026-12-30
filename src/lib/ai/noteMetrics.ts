@@ -105,13 +105,16 @@ export async function loadNoteSafetySnapshot(
   noteId: string
 ): Promise<NoteSafetySnapshot> {
   const note = await getOwnedNote(db, userId, noteId);
-  const counts = (await fetchNoteArtifactCounts(db, userId, [noteId])).get(noteId) ?? emptyArtifactCounts();
-  const nbRes = note.notebook_id
-    ? await db.query<{ name: string }>(`SELECT name FROM notebooks WHERE id = $1 AND user_id = $2`, [
-        note.notebook_id,
-        userId,
-      ])
-    : null;
+  const [countsMap, nbRes] = await Promise.all([
+    fetchNoteArtifactCounts(db, userId, [noteId]),
+    note.notebook_id
+      ? db.query<{ name: string }>(`SELECT name FROM notebooks WHERE id = $1 AND user_id = $2`, [
+          note.notebook_id,
+          userId,
+        ])
+      : Promise.resolve(null),
+  ]);
+  const counts = countsMap.get(noteId) ?? emptyArtifactCounts();
   const folder = nbRes?.rows[0]?.name || 'Unfiled';
   const stats = noteContentStats({
     title: note.title,
