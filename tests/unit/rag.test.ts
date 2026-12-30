@@ -51,8 +51,11 @@ function makeFakeClient(existingRows: Array<Record<string, unknown>>): {
         return { rows: existingRows, rowCount: existingRows.length };
       }
       if (/INSERT INTO note_chunks/i.test(sql)) {
-        inserts.push(params);
-        return { rows: [], rowCount: 1 };
+        // Unpack batched multi-row inserts (8 bind parameters per row)
+        for (let i = 0; i < params.length; i += 8) {
+          inserts.push(params.slice(i, i + 8));
+        }
+        return { rows: [], rowCount: Math.floor(params.length / 8) };
       }
       return { rows: [], rowCount: 0 };
     },
@@ -178,14 +181,60 @@ describe('syncNoteChunks', () => {
     expect(totalLen).toBeLessThan(260_000);
   });
 
-  it('keeps chunks without embeddings when embedding generation fails', async () => {
+  it('keeps chunks without embeddings when embedding generation fails and stops hammering the endpoint', async () => {
+    const body = 'A'.repeat(1200) + '\n\n' + 'B'.repeat(1200) + '\n\n' + 'C'.repeat(1200);
     const { client, inserts } = makeFakeClient([]);
     generateEmbeddingMock.mockResolvedValue(null);
-    const count = await syncNoteChunks(client, 'u1', 'n1', 'Title', 'Body', LOCAL_CONFIG);
+    const count = await syncNoteChunks(client, 'u1', 'n1', 'Title', body, LOCAL_CONFIG);
     expect(count).toBe(0);
+    // Stops immediately after the first failed chunk instead of looping over all chunks
+    expect(generateEmbeddingMock).toHaveBeenCalledTimes(1);
+    expect(inserts.length).toBeGreaterThan(2);
     expect(inserts[0][4]).toBeNull();
     expect(inserts[0][6]).toBeNull();
     expect(inserts[0][7]).toBeNull();
+  });
+
+  it('skips network embedding calls during interactive saves while preserving cached embeddings', async () => {
+    const body = 'A'.repeat(1200) + '\n\n' + 'B'.repeat(600);
+    const chunks = chunkNoteText('Title', body);
+    const existing = [
+      {
+        chunk_index: 0,
+        content_hash: sha256(chunks[0]),
+        embedding_text: '[1,2,3]',
+        embedding_model: 'nomic-embed-text',
+        embedding_dim: 3,
+      },
+    ];
+    const { client, inserts } = makeFakeClient(existing);
+    const count = await syncNoteChunks(client, 'u1', 'n1', 'Title', body, LOCAL_CONFIG, {
+      skipEmbeddings: true,
+    });
+    expect(count).toBe(1);
+    expect(generateEmbeddingMock).not.toHaveBeenCalled();
+    expect(inserts[0][4]).toBe('[1,2,3]');
+    expect(inserts[1][4]).toBeNull();
+  });
+
+  it('skips DELETE and INSERT when chunk hashes and embeddings are unchanged', async () => {
+    const chunk = '# Title\n\nUnchanged body';
+    const existing = [
+      {
+        chunk_index: 0,
+        content_hash: sha256(chunk),
+        embedding_text: '[1,2]',
+        embedding_model: 'nomic-embed-text',
+        embedding_dim: 2,
+      },
+    ];
+    const { client, queries, inserts } = makeFakeClient(existing);
+    const count = await syncNoteChunks(client, 'u1', 'n1', 'Title', 'Unchanged body', LOCAL_CONFIG, {
+      skipEmbeddings: true,
+    });
+    expect(count).toBe(1);
+    expect(inserts).toHaveLength(0);
+    expect(queries.some((q) => /DELETE FROM note_chunks/i.test(q.sql))).toBe(false);
   });
 });
 

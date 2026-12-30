@@ -82,7 +82,7 @@ export async function syncNoteChunks(
   title: string,
   content: string,
   aiConfig: AiConfig | null | undefined,
-  options?: { transcriptText?: string }
+  options?: { transcriptText?: string; skipEmbeddings?: boolean }
 ): Promise<number> {
   let body = content || '';
   const transcript = (options?.transcriptText || '').trim();
@@ -100,7 +100,8 @@ export async function syncNoteChunks(
             embedding::text AS embedding_text,
             embedding_model, embedding_dim
      FROM note_chunks
-     WHERE note_id = $1 AND user_id = $2`,
+     WHERE note_id = $1 AND user_id = $2
+     ORDER BY chunk_index ASC`,
     [noteId, userId]
   );
 
@@ -120,10 +121,11 @@ export async function syncNoteChunks(
     });
   }
 
-  const canEmbed = isEmbeddingConfigured(aiConfig);
+  const canEmbed = !options?.skipEmbeddings && isEmbeddingConfigured(aiConfig);
   const currentModel = getEmbeddingModel(aiConfig);
 
   let embeddedCount = 0;
+  let embeddingFailed = false;
   const rows: Array<{
     index: number;
     text: string;
@@ -141,16 +143,19 @@ export async function syncNoteChunks(
     let embeddingDim: number | null = null;
 
     const reusable = reuseByHash.get(hash);
-    if (reusable && reusable.embeddingModel === currentModel) {
+    if (reusable && (options?.skipEmbeddings || reusable.embeddingModel === currentModel)) {
       vectorLiteral = reusable.embeddingText;
       embeddingModel = reusable.embeddingModel;
       embeddingDim = reusable.embeddingDim;
-    } else if (canEmbed) {
+    } else if (canEmbed && !embeddingFailed) {
       const embedding = await generateEmbedding(aiConfig, chunkText);
       if (embedding && embedding.length > 0) {
         vectorLiteral = formatVectorLiteral(embedding);
         embeddingModel = currentModel;
         embeddingDim = embedding.length;
+      } else {
+        // Stop hammering a failing/unsupported embeddings endpoint for remaining chunks.
+        embeddingFailed = true;
       }
     }
 
@@ -165,18 +170,42 @@ export async function syncNoteChunks(
     });
   }
 
+  // Fast path: if chunk count, hashes, and embedding presence are unchanged,
+  // skip DELETE + INSERT completely so rapid autosaves do zero unnecessary writes.
+  if (
+    existingRes.rows.length === rows.length &&
+    rows.every((r, idx) => {
+      const ex = existingRes.rows[idx];
+      return (
+        ex &&
+        Number(ex.chunk_index) === r.index &&
+        ex.content_hash === r.hash &&
+        (ex.embedding_text ?? null) === r.vectorLiteral &&
+        (ex.embedding_model ?? null) === r.embeddingModel
+      );
+    })
+  ) {
+    return embeddedCount;
+  }
+
   await client.query(`DELETE FROM note_chunks WHERE note_id = $1 AND user_id = $2`, [
     noteId,
     userId,
   ]);
 
-  for (const row of rows) {
-    await client.query(
-      `INSERT INTO note_chunks
-         (user_id, note_id, chunk_index, content, embedding, content_hash,
-          embedding_model, embedding_dim, updated_at)
-       VALUES ($1, $2, $3, $4, $5::vector, $6, $7, $8, now())`,
-      [
+  // Batch inserts (up to 50 rows per query) so long 40-minute notes save in 1-2
+  // round trips instead of 100 sequential queries.
+  const BATCH_SIZE = 50;
+  for (let start = 0; start < rows.length; start += BATCH_SIZE) {
+    const batch = rows.slice(start, start + BATCH_SIZE);
+    const valuesSql: string[] = [];
+    const params: unknown[] = [];
+    let p = 1;
+    for (const row of batch) {
+      valuesSql.push(
+        `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}::vector, $${p++}, $${p++}, $${p++}, now())`
+      );
+      params.push(
         userId,
         noteId,
         row.index,
@@ -184,8 +213,15 @@ export async function syncNoteChunks(
         row.vectorLiteral,
         row.hash,
         row.embeddingModel,
-        row.embeddingDim,
-      ]
+        row.embeddingDim
+      );
+    }
+    await client.query(
+      `INSERT INTO note_chunks
+         (user_id, note_id, chunk_index, content, embedding, content_hash,
+          embedding_model, embedding_dim, updated_at)
+       VALUES ${valuesSql.join(', ')}`,
+      params
     );
   }
 

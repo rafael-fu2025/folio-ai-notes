@@ -10,7 +10,7 @@ export const DEFAULT_USER_ID =
   process.env.FOLIO_USER_ID || '00000000-0000-0000-0000-000000000001';
 
 function resolvePoolMax(): number {
-  const defaultMax = process.env.VERCEL === '1' ? 3 : 10;
+  const defaultMax = process.env.VERCEL === '1' ? 8 : 10;
   const parsed = Number.parseInt(process.env.FOLIO_DB_POOL_MAX || String(defaultMax), 10);
   if (!Number.isFinite(parsed)) return defaultMax;
   return Math.min(100, Math.max(1, parsed));

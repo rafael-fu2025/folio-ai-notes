@@ -319,6 +319,8 @@ export interface WorkspaceState {
   ) => Promise<Note | null>;
   openOrCreateDailyNote: (dateIso?: string) => Promise<void>;
   updateNote: (id: string, patch: Partial<Note>, immediate?: boolean) => void;
+  /** Update note content locally in memory (e.g. mid-stream live notes) without firing a PATCH yet. */
+  setNoteContentLocal: (id: string, content: string) => void;
   toggleTaskInNote: (noteId: string, lineIndex: number) => void;
   saveSnapshot: (
     noteId: string,
@@ -441,12 +443,21 @@ export interface WorkspaceState {
   clearWorkspace: () => Promise<boolean>;
 }
 
+const pendingResave = new Set<string>();
+const streamingLocalNotes = new Set<string>();
+
 function savingActive(): boolean {
-  return pendingTimers.size > 0 || inFlightSaves.size > 0;
+  return pendingTimers.size > 0 || inFlightSaves.size > 0 || pendingResave.size > 0;
 }
 
 function hasPendingLocalChanges(noteId: string, queuedIds: Set<string>): boolean {
-  return pendingTimers.has(noteId) || inFlightSaves.has(noteId) || queuedIds.has(noteId);
+  return (
+    pendingTimers.has(noteId) ||
+    inFlightSaves.has(noteId) ||
+    pendingResave.has(noteId) ||
+    streamingLocalNotes.has(noteId) ||
+    queuedIds.has(noteId)
+  );
 }
 
 function notePatchPayload(patch: Partial<Note>) {
@@ -512,7 +523,8 @@ function mergeServerNotes(serverNotes: Note[], localNotes: Note[]): Note[] {
       notebookIds: new Set(pendingNotebookDeletes.keys()),
     },
     queuedIds: queued,
-    hasPendingTimer: (id) => pendingTimers.has(id),
+    hasPendingTimer: (id) =>
+      pendingTimers.has(id) || pendingResave.has(id) || streamingLocalNotes.has(id),
     hasInFlightSave: (id) => inFlightSaves.has(id),
     preserveLocalIds,
   });
@@ -1339,7 +1351,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  setNoteContentLocal: (id, content) => {
+    streamingLocalNotes.add(id);
+    set((s) => ({
+      notes: s.notes.map((n) => (n.id === id ? { ...n, content, updatedAt: Date.now() } : n)),
+    }));
+  },
+
   updateNote: (id, patch, immediate = false) => {
+    streamingLocalNotes.delete(id);
     const hasContentChange = ['title', 'folder', 'type', 'content', 'tags', 'properties'].some(
       (key) => key in patch
     );
@@ -1371,8 +1391,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     const runSave = async () => {
       pendingTimers.delete(id);
+      // Coalesce overlapping saves: if a PATCH is already in-flight for this note,
+      // mark it for one trailing save of the latest state instead of stacking stale PATCHes.
+      if (inFlightSaves.has(id)) {
+        pendingResave.add(id);
+        set({ saving: true });
+        return;
+      }
       const current = get().notes.find((n) => n.id === id);
       if (!current) {
+        pendingResave.delete(id);
         set({ saving: savingActive() });
         return;
       }
@@ -1413,12 +1441,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           set({ isOffline: true, offlineQueueCount: count });
         }
       });
+
+      if (pendingResave.delete(id)) {
+        void runSave();
+      }
     };
 
     if (immediate) {
       void runSave();
     } else {
-      pendingTimers.set(id, setTimeout(runSave, 500));
+      const contentLen = get().notes.find((n) => n.id === id)?.content.length ?? 0;
+      const debounceMs = contentLen > 20_000 ? 950 : 500;
+      pendingTimers.set(id, setTimeout(runSave, debounceMs));
     }
   },
 

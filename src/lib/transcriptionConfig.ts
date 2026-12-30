@@ -8,6 +8,18 @@ import {
   normalizeGeminiTtsModel,
   normalizeGeminiVoice,
 } from './geminiTts';
+import {
+  DEFAULT_ELEVENLABS_MODEL,
+  DEFAULT_ELEVENLABS_VOICE_ID,
+  DEFAULT_FISH_TTS_MODEL,
+  DEFAULT_TTS_PROVIDER_ORDER,
+  normalizeElevenLabsModel,
+  normalizeElevenLabsVoiceId,
+  normalizeFishReferenceId,
+  normalizeFishTtsModel,
+  normalizeTtsProviderOrder,
+  type TtsProviderId,
+} from './backupTts';
 
 export { parseVocabulary };
 export { MAX_VOCABULARY_TERMS } from './geminiLive';
@@ -27,6 +39,18 @@ export interface TranscriptionConfig {
   geminiTtsModel: string;
   /** Gemini prebuilt voice name used for Study Mode audio overviews. */
   geminiVoice: string;
+  /** Optional Fish Audio (fish.audio) backup TTS API keys (primary + backups). */
+  fishApiKey?: string;
+  fishApiKeys?: string[];
+  fishModel?: string;
+  fishReferenceId?: string;
+  /** Optional ElevenLabs backup TTS API keys (primary + backups). */
+  elevenlabsApiKey?: string;
+  elevenlabsApiKeys?: string[];
+  elevenlabsVoiceId?: string;
+  elevenlabsModelId?: string;
+  /** Ordered TTS failover priority (slot 0 = primary default provider). */
+  ttsProviderOrder?: TtsProviderId[];
   vocabulary: string;
 }
 
@@ -38,6 +62,19 @@ export interface TranscriptionConfigInput {
   geminiModel?: string;
   geminiTtsModel?: string;
   geminiVoice?: string;
+  fishApiKey?: string;
+  clearFishApiKey?: boolean;
+  fishApiKeys?: string[];
+  clearFishApiKeys?: boolean;
+  fishModel?: string;
+  fishReferenceId?: string;
+  elevenlabsApiKey?: string;
+  clearElevenlabsApiKey?: boolean;
+  elevenlabsApiKeys?: string[];
+  clearElevenlabsApiKeys?: boolean;
+  elevenlabsVoiceId?: string;
+  elevenlabsModelId?: string;
+  ttsProviderOrder?: TtsProviderId[];
   vocabulary?: string;
 }
 
@@ -50,6 +87,19 @@ export interface MaskedTranscriptionConfig {
   geminiModel: string;
   geminiTtsModel: string;
   geminiVoice: string;
+  hasFishApiKey: boolean;
+  fishApiKeyHint: string | null;
+  fishBackupKeyCount: number;
+  fishKeyCount: number;
+  fishModel: string;
+  fishReferenceId: string;
+  hasElevenlabsApiKey: boolean;
+  elevenlabsApiKeyHint: string | null;
+  elevenlabsBackupKeyCount: number;
+  elevenlabsKeyCount: number;
+  elevenlabsVoiceId: string;
+  elevenlabsModelId: string;
+  ttsProviderOrder: TtsProviderId[];
   vocabulary: string;
 }
 
@@ -93,8 +143,34 @@ export function getGeminiApiKeys(config: Pick<TranscriptionConfig, 'geminiApiKey
   return keys;
 }
 
+export function getFishApiKeys(config: Pick<TranscriptionConfig, 'fishApiKey' | 'fishApiKeys'>): string[] {
+  const keys: string[] = [];
+  const primary = (config.fishApiKey || '').trim();
+  if (primary) keys.push(primary);
+  for (const raw of config.fishApiKeys || []) {
+    const key = typeof raw === 'string' ? raw.trim() : '';
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+export function getElevenLabsApiKeys(
+  config: Pick<TranscriptionConfig, 'elevenlabsApiKey' | 'elevenlabsApiKeys'>
+): string[] {
+  const keys: string[] = [];
+  const primary = (config.elevenlabsApiKey || '').trim();
+  if (primary) keys.push(primary);
+  for (const raw of config.elevenlabsApiKeys || []) {
+    const key = typeof raw === 'string' ? raw.trim() : '';
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
 export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTranscriptionConfig {
   const keys = getGeminiApiKeys(config);
+  const fishKeys = getFishApiKeys(config);
+  const elevenKeys = getElevenLabsApiKeys(config);
   return {
     configured: keys.length > 0,
     hasGeminiApiKey: keys.length > 0,
@@ -104,6 +180,19 @@ export function maskTranscriptionConfig(config: TranscriptionConfig): MaskedTran
     geminiModel: config.geminiModel || DEFAULT_GEMINI_TRANSCRIBE_MODEL,
     geminiTtsModel: normalizeGeminiTtsModel(config.geminiTtsModel),
     geminiVoice: normalizeGeminiVoice(config.geminiVoice),
+    hasFishApiKey: fishKeys.length > 0,
+    fishApiKeyHint: maskKeyHint(fishKeys[0] || ''),
+    fishBackupKeyCount: Math.max(0, fishKeys.length - 1),
+    fishKeyCount: fishKeys.length,
+    fishModel: normalizeFishTtsModel(config.fishModel),
+    fishReferenceId: normalizeFishReferenceId(config.fishReferenceId),
+    hasElevenlabsApiKey: elevenKeys.length > 0,
+    elevenlabsApiKeyHint: maskKeyHint(elevenKeys[0] || ''),
+    elevenlabsBackupKeyCount: Math.max(0, elevenKeys.length - 1),
+    elevenlabsKeyCount: elevenKeys.length,
+    elevenlabsVoiceId: normalizeElevenLabsVoiceId(config.elevenlabsVoiceId),
+    elevenlabsModelId: normalizeElevenLabsModel(config.elevenlabsModelId),
+    ttsProviderOrder: normalizeTtsProviderOrder(config.ttsProviderOrder),
     vocabulary: config.vocabulary || '',
   };
 }
@@ -150,10 +239,96 @@ export function mergeTranscriptionConfig(
       ? normalizeGeminiVoice(input.geminiVoice)
       : normalizeGeminiVoice(existing.geminiVoice);
 
+  let fishApiKey = (existing.fishApiKey || '').trim();
+  if (input.clearFishApiKey) {
+    fishApiKey = '';
+  } else if (typeof input.fishApiKey === 'string' && input.fishApiKey.trim() !== '') {
+    fishApiKey = input.fishApiKey.trim();
+  }
+  let fishApiKeys = existing.fishApiKeys ? [...existing.fishApiKeys] : [];
+  if (input.clearFishApiKeys) {
+    fishApiKeys = [];
+  } else if (Array.isArray(input.fishApiKeys)) {
+    const cleaned = cleanGeminiKeys(input.fishApiKeys, fishApiKey);
+    if (cleaned.length > 0) fishApiKeys = cleaned;
+  }
+  fishApiKeys = cleanGeminiKeys(fishApiKeys, fishApiKey);
+
+  const fishModel =
+    typeof input.fishModel === 'string' && input.fishModel.trim()
+      ? normalizeFishTtsModel(input.fishModel)
+      : normalizeFishTtsModel(existing.fishModel);
+  const fishReferenceId =
+    typeof input.fishReferenceId === 'string'
+      ? normalizeFishReferenceId(input.fishReferenceId)
+      : normalizeFishReferenceId(existing.fishReferenceId);
+
+  let elevenlabsApiKey = (existing.elevenlabsApiKey || '').trim();
+  if (input.clearElevenlabsApiKey) {
+    elevenlabsApiKey = '';
+  } else if (typeof input.elevenlabsApiKey === 'string' && input.elevenlabsApiKey.trim() !== '') {
+    elevenlabsApiKey = input.elevenlabsApiKey.trim();
+  }
+  let elevenlabsApiKeys = existing.elevenlabsApiKeys ? [...existing.elevenlabsApiKeys] : [];
+  if (input.clearElevenlabsApiKeys) {
+    elevenlabsApiKeys = [];
+  } else if (Array.isArray(input.elevenlabsApiKeys)) {
+    const cleaned = cleanGeminiKeys(input.elevenlabsApiKeys, elevenlabsApiKey);
+    if (cleaned.length > 0) elevenlabsApiKeys = cleaned;
+  }
+  elevenlabsApiKeys = cleanGeminiKeys(elevenlabsApiKeys, elevenlabsApiKey);
+
+  const elevenlabsVoiceId =
+    typeof input.elevenlabsVoiceId === 'string' && input.elevenlabsVoiceId.trim()
+      ? normalizeElevenLabsVoiceId(input.elevenlabsVoiceId)
+      : normalizeElevenLabsVoiceId(existing.elevenlabsVoiceId);
+  const elevenlabsModelId =
+    typeof input.elevenlabsModelId === 'string' && input.elevenlabsModelId.trim()
+      ? normalizeElevenLabsModel(input.elevenlabsModelId)
+      : normalizeElevenLabsModel(existing.elevenlabsModelId);
+
+  const ttsProviderOrder =
+    Array.isArray(input.ttsProviderOrder) && input.ttsProviderOrder.length > 0
+      ? normalizeTtsProviderOrder(input.ttsProviderOrder)
+      : normalizeTtsProviderOrder(existing.ttsProviderOrder);
+
   const vocabulary =
     typeof input.vocabulary === 'string' ? input.vocabulary.slice(0, MAX_VOCABULARY_CHARS) : existing.vocabulary;
 
-  return { geminiApiKey, geminiApiKeys, geminiModel, geminiTtsModel, geminiVoice, vocabulary };
+  return {
+    geminiApiKey,
+    geminiApiKeys,
+    geminiModel,
+    geminiTtsModel,
+    geminiVoice,
+    fishApiKey,
+    fishApiKeys,
+    fishModel,
+    fishReferenceId,
+    elevenlabsApiKey,
+    elevenlabsApiKeys,
+    elevenlabsVoiceId,
+    elevenlabsModelId,
+    ttsProviderOrder,
+    vocabulary,
+  };
+}
+
+function decryptBackupKeyArray(enc: string | null | undefined, primary: string): string[] {
+  const plain = decryptSecret(enc);
+  if (!plain) return [];
+  try {
+    const parsed = JSON.parse(plain);
+    if (Array.isArray(parsed)) {
+      return cleanGeminiKeys(
+        parsed.filter((k): k is string => typeof k === 'string'),
+        primary
+      );
+    }
+  } catch {
+    // ignore malformed backup key payload
+  }
+  return [];
 }
 
 export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
@@ -164,9 +339,21 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
     gemini_model: string | null;
     gemini_tts_model: string | null;
     gemini_voice: string | null;
+    fish_api_key_enc: string | null;
+    fish_api_keys_enc: string | null;
+    fish_model: string | null;
+    fish_reference_id: string | null;
+    elevenlabs_api_key_enc: string | null;
+    elevenlabs_api_keys_enc: string | null;
+    elevenlabs_voice_id: string | null;
+    elevenlabs_model_id: string | null;
+    tts_provider_order: unknown;
     vocabulary: string | null;
   }>(
-    `SELECT gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice, vocabulary
+    `SELECT gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice,
+            fish_api_key_enc, fish_api_keys_enc, fish_model, fish_reference_id,
+            elevenlabs_api_key_enc, elevenlabs_api_keys_enc, elevenlabs_voice_id, elevenlabs_model_id,
+            tts_provider_order, vocabulary
      FROM system_transcription_settings WHERE id = 1`
   );
   const row = res.rows[0];
@@ -177,28 +364,36 @@ export async function getTranscriptionConfig(): Promise<TranscriptionConfig> {
       geminiModel: DEFAULT_GEMINI_TRANSCRIBE_MODEL,
       geminiTtsModel: DEFAULT_GEMINI_TTS_MODEL,
       geminiVoice: DEFAULT_GEMINI_VOICE,
+      fishApiKey: '',
+      fishApiKeys: [],
+      fishModel: DEFAULT_FISH_TTS_MODEL,
+      fishReferenceId: '',
+      elevenlabsApiKey: '',
+      elevenlabsApiKeys: [],
+      elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
+      elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
+      ttsProviderOrder: [...DEFAULT_TTS_PROVIDER_ORDER],
       vocabulary: '',
     };
   }
   const primary = decryptSecret(row.gemini_api_key_enc).trim();
-  let backups: string[] = [];
-  const backupsPlain = decryptSecret(row.gemini_api_keys_enc);
-  if (backupsPlain) {
-    try {
-      const parsed = JSON.parse(backupsPlain);
-      if (Array.isArray(parsed)) {
-        backups = parsed.filter((k): k is string => typeof k === 'string');
-      }
-    } catch {
-      // ignore malformed backup key payload
-    }
-  }
+  const fishPrimary = decryptSecret(row.fish_api_key_enc).trim();
+  const elevenPrimary = decryptSecret(row.elevenlabs_api_key_enc).trim();
   return {
     geminiApiKey: primary,
-    geminiApiKeys: cleanGeminiKeys(backups, primary),
+    geminiApiKeys: decryptBackupKeyArray(row.gemini_api_keys_enc, primary),
     geminiModel: normalizeGeminiModel(row.gemini_model),
     geminiTtsModel: normalizeGeminiTtsModel(row.gemini_tts_model),
     geminiVoice: normalizeGeminiVoice(row.gemini_voice),
+    fishApiKey: fishPrimary,
+    fishApiKeys: decryptBackupKeyArray(row.fish_api_keys_enc, fishPrimary),
+    fishModel: normalizeFishTtsModel(row.fish_model),
+    fishReferenceId: normalizeFishReferenceId(row.fish_reference_id),
+    elevenlabsApiKey: elevenPrimary,
+    elevenlabsApiKeys: decryptBackupKeyArray(row.elevenlabs_api_keys_enc, elevenPrimary),
+    elevenlabsVoiceId: normalizeElevenLabsVoiceId(row.elevenlabs_voice_id),
+    elevenlabsModelId: normalizeElevenLabsModel(row.elevenlabs_model_id),
+    ttsProviderOrder: normalizeTtsProviderOrder(row.tts_provider_order),
     vocabulary: row.vocabulary || '',
   };
 }
@@ -210,17 +405,38 @@ export async function saveTranscriptionConfig(input: TranscriptionConfigInput): 
   const keyEncrypted = merged.geminiApiKey ? encryptSecret(merged.geminiApiKey) : null;
   const backupKeysEncrypted =
     merged.geminiApiKeys.length > 0 ? encryptSecret(JSON.stringify(merged.geminiApiKeys)) : null;
+  const fishKeyEncrypted = merged.fishApiKey ? encryptSecret(merged.fishApiKey) : null;
+  const fishBackupKeysEncrypted =
+    (merged.fishApiKeys?.length ?? 0) > 0 ? encryptSecret(JSON.stringify(merged.fishApiKeys)) : null;
+  const elevenlabsKeyEncrypted = merged.elevenlabsApiKey ? encryptSecret(merged.elevenlabsApiKey) : null;
+  const elevenlabsBackupKeysEncrypted =
+    (merged.elevenlabsApiKeys?.length ?? 0) > 0
+      ? encryptSecret(JSON.stringify(merged.elevenlabsApiKeys))
+      : null;
+  const providerOrder = normalizeTtsProviderOrder(merged.ttsProviderOrder);
 
   await getPool().query(
     `INSERT INTO system_transcription_settings
-       (id, gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice, vocabulary, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, now())
+       (id, gemini_api_key_enc, gemini_api_keys_enc, gemini_model, gemini_tts_model, gemini_voice,
+        fish_api_key_enc, fish_api_keys_enc, fish_model, fish_reference_id,
+        elevenlabs_api_key_enc, elevenlabs_api_keys_enc, elevenlabs_voice_id, elevenlabs_model_id,
+        tts_provider_order, vocabulary, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, now())
      ON CONFLICT (id) DO UPDATE SET
        gemini_api_key_enc = EXCLUDED.gemini_api_key_enc,
        gemini_api_keys_enc = EXCLUDED.gemini_api_keys_enc,
        gemini_model = EXCLUDED.gemini_model,
        gemini_tts_model = EXCLUDED.gemini_tts_model,
        gemini_voice = EXCLUDED.gemini_voice,
+       fish_api_key_enc = EXCLUDED.fish_api_key_enc,
+       fish_api_keys_enc = EXCLUDED.fish_api_keys_enc,
+       fish_model = EXCLUDED.fish_model,
+       fish_reference_id = EXCLUDED.fish_reference_id,
+       elevenlabs_api_key_enc = EXCLUDED.elevenlabs_api_key_enc,
+       elevenlabs_api_keys_enc = EXCLUDED.elevenlabs_api_keys_enc,
+       elevenlabs_voice_id = EXCLUDED.elevenlabs_voice_id,
+       elevenlabs_model_id = EXCLUDED.elevenlabs_model_id,
+       tts_provider_order = EXCLUDED.tts_provider_order,
        vocabulary = EXCLUDED.vocabulary,
        updated_at = now()`,
     [
@@ -229,8 +445,17 @@ export async function saveTranscriptionConfig(input: TranscriptionConfigInput): 
       merged.geminiModel,
       merged.geminiTtsModel,
       merged.geminiVoice,
+      fishKeyEncrypted,
+      fishBackupKeysEncrypted,
+      merged.fishModel || DEFAULT_FISH_TTS_MODEL,
+      merged.fishReferenceId || '',
+      elevenlabsKeyEncrypted,
+      elevenlabsBackupKeysEncrypted,
+      merged.elevenlabsVoiceId || DEFAULT_ELEVENLABS_VOICE_ID,
+      merged.elevenlabsModelId || DEFAULT_ELEVENLABS_MODEL,
+      JSON.stringify(providerOrder),
       merged.vocabulary,
     ]
   );
-  return merged;
+  return { ...merged, ttsProviderOrder: providerOrder };
 }

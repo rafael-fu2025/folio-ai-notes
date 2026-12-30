@@ -247,6 +247,19 @@ export const transcriptionConfigSchema = z.object({
   geminiModel: z.string().trim().max(100).optional(),
   geminiTtsModel: z.string().trim().max(100).optional(),
   geminiVoice: z.string().trim().max(40).optional(),
+  fishApiKey: z.string().max(4000).optional(),
+  clearFishApiKey: z.boolean().optional(),
+  fishApiKeys: z.array(z.string().max(4000)).max(20).optional(),
+  clearFishApiKeys: z.boolean().optional(),
+  fishModel: z.string().trim().max(64).optional(),
+  fishReferenceId: z.string().trim().max(128).optional(),
+  elevenlabsApiKey: z.string().max(4000).optional(),
+  clearElevenlabsApiKey: z.boolean().optional(),
+  elevenlabsApiKeys: z.array(z.string().max(4000)).max(20).optional(),
+  clearElevenlabsApiKeys: z.boolean().optional(),
+  elevenlabsVoiceId: z.string().trim().max(100).optional(),
+  elevenlabsModelId: z.string().trim().max(100).optional(),
+  ttsProviderOrder: z.array(z.enum(['gemini', 'fish', 'elevenlabs'])).max(6).optional(),
   vocabulary: z.string().max(20_000).optional(),
 });
 
@@ -405,6 +418,7 @@ export const aiStudyTtsSchema = z.object({
   text: z.string().trim().min(1).max(8000),
   voice: z.string().trim().max(40).optional(),
   noteId: uuidSchema.optional(),
+  provider: z.enum(['auto', 'gemini', 'fish', 'elevenlabs']).optional(),
 });
 
 export const aiRecipeRunSchema = z.object({

@@ -11,20 +11,49 @@ import {
   Clock,
   Eye,
   EyeOff,
+  FileSearch,
+  Filter,
   Flag,
+  Globe,
   Loader2,
+  Mic,
+  MoreHorizontal,
   RefreshCw,
   Search,
   Send,
+  Settings,
   ShieldCheck,
   UserCheck,
+  Volume2,
 } from 'lucide-react';
 import type { AiConfig } from '@/lib/types';
 import type { ServiceKey } from '@/lib/services';
+import type { AdminSection } from '@/lib/workspaceRoutes';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/DropdownMenu';
 import { Modal } from '@/components/ui/Modal';
+import { VoiceCreditsCard } from '@/components/admin/VoiceCreditsCard';
 
 interface MonitoringSummary {
+  totalRequests: number;
+  llmRequests?: number;
+  serviceRequests?: number;
+  okCount: number;
+  emptyCount: number;
+  errorCount: number;
+  timeoutCount: number;
+  successRate: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+}
+
+interface ServiceHealthRow {
+  serviceKey: 'tts' | 'web_search' | 'web_fetch' | 'transcription';
+  label: string;
+  provider: string;
+  configured: boolean;
+  configSummary: string;
+  configSection: 'transcription' | 'websearch';
   totalRequests: number;
   okCount: number;
   emptyCount: number;
@@ -33,6 +62,11 @@ interface MonitoringSummary {
   successRate: number;
   avgLatencyMs: number | null;
   p95LatencyMs: number | null;
+  lastError: string;
+  lastErrorAt: number | null;
+  lastRequestAt: number | null;
+  lastModelId: string;
+  health: 'healthy' | 'degraded' | 'failing' | 'idle';
 }
 
 interface ModelHealthRow {
@@ -85,6 +119,7 @@ interface RecentRequestRow {
   userEmail: string;
   feature: string;
   modelId: string;
+  provider?: string;
   modelLabel: string;
   outcome: 'ok' | 'empty' | 'error' | 'timeout';
   httpStatus: number | null;
@@ -105,6 +140,7 @@ interface MonitoringPayload {
   window: '24h' | '7d' | '30d';
   windowLabel: string;
   summary: MonitoringSummary;
+  services?: ServiceHealthRow[];
   models: ModelHealthRow[];
   users: UserUsageRow[];
   usersPagination: PaginationInfo;
@@ -184,6 +220,7 @@ function PaginationBar({
 interface Props {
   onAiConfigUpdated: (aiConfig: AiConfig) => void;
   onUserUpdated?: () => void;
+  onNavigateSection?: (section: AdminSection) => void;
   onToast: (msg: string, ok?: boolean) => void;
 }
 
@@ -227,8 +264,57 @@ function formatTimeAgo(ts: number | null | undefined): string {
   return new Date(ts).toLocaleDateString();
 }
 
-export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }: Props) {
+function serviceIcon(serviceKey: ServiceHealthRow['serviceKey']) {
+  switch (serviceKey) {
+    case 'tts':
+      return <Volume2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />;
+    case 'web_search':
+      return <Globe className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />;
+    case 'web_fetch':
+      return <FileSearch className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />;
+    case 'transcription':
+      return <Mic className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />;
+  }
+}
+
+function featureBadgeInfo(feature: string): { label: string; className: string } {
+  switch (feature) {
+    case 'tts':
+      return {
+        label: 'Gemini TTS',
+        className: 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300',
+      };
+    case 'web_search':
+      return {
+        label: 'Web Search',
+        className: 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300',
+      };
+    case 'web_fetch':
+      return {
+        label: 'Web Fetch',
+        className: 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300',
+      };
+    case 'transcription':
+      return {
+        label: 'Live Transcribe',
+        className: 'bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300',
+      };
+    default:
+      return {
+        label: feature,
+        className: 'bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300',
+      };
+  }
+}
+
+export function AiMonitoringPanel({
+  onAiConfigUpdated,
+  onUserUpdated,
+  onNavigateSection,
+  onToast,
+}: Props) {
   const [windowKey, setWindowKey] = useState<'24h' | '7d' | '30d'>('24h');
+  const [serviceFilter, setServiceFilter] = useState<string>('all');
   const [modelFilter, setModelFilter] = useState<string>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [userFilter, setUserFilter] = useState<{ id: string; label: string } | null>(null);
@@ -278,6 +364,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         userPage: String(userPage),
         userPageSize: String(userPageSize),
       });
+      if (serviceFilter !== 'all') qs.set('service', serviceFilter);
       if (modelFilter !== 'all') qs.set('model', modelFilter);
       if (outcomeFilter !== 'all') qs.set('outcome', outcomeFilter);
       if (userFilter) qs.set('userId', userFilter.id);
@@ -300,6 +387,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
     }
   }, [
     windowKey,
+    serviceFilter,
     modelFilter,
     outcomeFilter,
     userFilter,
@@ -415,9 +503,13 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
   };
 
   const summary = data?.summary;
-  const unhealthyCount = (data?.models || []).filter(
+  const unhealthyModelCount = (data?.models || []).filter(
     (m) => !m.disabled && (m.health === 'failing' || m.health === 'degraded')
   ).length;
+  const unhealthyServiceCount = (data?.services || []).filter(
+    (s) => s.health === 'failing' || s.health === 'degraded'
+  ).length;
+  const unhealthyCount = unhealthyModelCount + unhealthyServiceCount;
   const disabledModelCount = (data?.models || []).filter((m) => m.disabled).length;
 
   const modelFilterOptions = [
@@ -453,9 +545,9 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">AI Request Monitoring</h1>
+          <h1 className="text-lg font-semibold tracking-tight">AI &amp; External API Monitoring</h1>
           <p className="text-xs text-ink-500 dark:text-ink-400">
-            Track model response health, latency, and per-user request volume. Metadata only — prompts and note contents are never stored.
+            Track LLM models, Gemini TTS, Web Search (Serper), Live Transcription, and per-user request volume. Metadata only — prompts and note contents are never stored.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -505,7 +597,11 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
           </div>
           <div className="text-[10px] text-ink-500 dark:text-ink-400 mt-1">
             {summary
-              ? `${summary.okCount} ok · ${summary.emptyCount} empty · ${summary.errorCount + summary.timeoutCount} failed`
+              ? `${summary.okCount} ok · ${summary.emptyCount} empty · ${summary.errorCount + summary.timeoutCount} failed${
+                  typeof summary.serviceRequests === 'number' && summary.serviceRequests > 0
+                    ? ` · ${summary.serviceRequests} TTS/Web/Live`
+                    : ''
+                }`
               : 'Loading…'}
           </div>
         </div>
@@ -544,7 +640,7 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         </div>
 
         <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
-          <div className="text-[11px] text-ink-500 dark:text-ink-400">Model Health</div>
+          <div className="text-[11px] text-ink-500 dark:text-ink-400">API &amp; Model Health</div>
           <div className="text-2xl font-semibold tabular-nums mt-1">
             {unhealthyCount > 0 ? (
               <span className="text-red-600 dark:text-red-400">{unhealthyCount} degraded</span>
@@ -557,6 +653,164 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
           </div>
         </div>
       </div>
+
+      {/* External APIs: Gemini TTS, Web Search (Serper), Web Page Reader, Live Transcription */}
+      {data?.services && data.services.length > 0 && (
+        <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
+          <div className="px-4 py-3 border-b border-paper-200 dark:border-ink-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-accent-600 dark:text-emerald-400" />
+                Voice, Web Search &amp; External APIs
+              </h2>
+              <p className="text-[11px] text-ink-500 dark:text-ink-400">
+                Real-time health, success rates, and latency for Gemini TTS, Serper Web Search, Web Page Reader, and Live Transcription.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 divide-y md:divide-y-0 md:gap-px bg-paper-200/70 dark:bg-ink-800/70">
+            {data.services.map((svc) => {
+              const isSelected = serviceFilter === svc.serviceKey;
+              const failedCount = svc.errorCount + svc.timeoutCount;
+              return (
+                <div
+                  key={svc.serviceKey}
+                  className={`p-4 bg-white dark:bg-ink-900 flex flex-col justify-between gap-3 ${
+                    isSelected ? 'ring-1 ring-inset ring-accent-600/60 dark:ring-emerald-500/60' : ''
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {serviceIcon(svc.serviceKey)}
+                        <span className="font-semibold text-xs text-ink-900 dark:text-paper-100 truncate">
+                          {svc.label}
+                        </span>
+                      </div>
+                      {!svc.configured ? (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500 whitespace-nowrap">
+                          Not set
+                        </span>
+                      ) : svc.health === 'failing' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 whitespace-nowrap">
+                          <AlertTriangle className="w-3 h-3" />
+                          Failing
+                        </span>
+                      ) : svc.health === 'degraded' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                          <AlertTriangle className="w-3 h-3" />
+                          Degraded
+                        </span>
+                      ) : svc.health === 'healthy' ? (
+                        <span className="inline-flex items-center gap-1 r-tag px-1.5 py-0.5 text-[10px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Healthy
+                        </span>
+                      ) : (
+                        <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500 whitespace-nowrap">
+                          Idle
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="text-[10px] text-ink-500 dark:text-ink-400 truncate"
+                      title={svc.configSummary}
+                    >
+                      {svc.configSummary}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-1">
+                      <div>
+                        <div className="text-[10px] text-ink-500">Requests</div>
+                        <div className="font-semibold tabular-nums text-sm">
+                          {svc.totalRequests.toLocaleString()}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-ink-500">Success</div>
+                        <div
+                          className={`font-semibold tabular-nums text-sm ${
+                            svc.totalRequests === 0
+                              ? 'text-ink-400'
+                              : svc.successRate >= 95
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : svc.successRate >= 85
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {svc.totalRequests > 0 ? `${svc.successRate}%` : '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-ink-500">Avg / P95</div>
+                        <div className="font-semibold tabular-nums text-[11px] leading-tight mt-0.5">
+                          {formatLatency(svc.avgLatencyMs)}
+                        </div>
+                        <div className="text-[9px] text-ink-500 tabular-nums">
+                          p95 {formatLatency(svc.p95LatencyMs)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {svc.lastError ? (
+                      <div
+                        className="text-[10px] text-red-700 dark:text-red-300 bg-red-50/70 dark:bg-red-950/30 px-2 py-1 r-control truncate"
+                        title={svc.lastError}
+                      >
+                        {svc.lastError}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-ink-500 dark:text-ink-400">
+                        {svc.lastRequestAt
+                          ? `Last call ${formatTimeAgo(svc.lastRequestAt)}${
+                              failedCount > 0 ? ` · ${failedCount} failed` : ''
+                            }`
+                          : `No calls in ${data.windowLabel}`}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-paper-200/70 dark:border-ink-800/70">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServiceFilter((cur) => (cur === svc.serviceKey ? 'all' : svc.serviceKey));
+                        setModelFilter('all');
+                        setRecentPage(1);
+                      }}
+                      className={`text-[11px] font-medium hover:underline ${
+                        isSelected
+                          ? 'text-accent-700 dark:text-emerald-300'
+                          : 'text-ink-700 dark:text-paper-200'
+                      }`}
+                    >
+                      {isSelected ? 'Showing logs ✓' : 'Filter logs'}
+                    </button>
+                    {onNavigateSection && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateSection(svc.configSection)}
+                        className="inline-flex items-center gap-1 text-[11px] text-ink-500 hover:text-ink-900 dark:hover:text-paper-100"
+                      >
+                        <Settings className="w-3 h-3" />
+                        <span>Configure</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Voice Provider Credits & Limits (Gemini, Fish Audio, ElevenLabs) */}
+      <VoiceCreditsCard
+        onConfigure={onNavigateSection ? () => onNavigateSection('transcription') : undefined}
+      />
 
       {/* Model Health Table */}
       <section className="r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 overflow-hidden">
@@ -587,16 +841,18 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full table-fixed text-left border-collapse">
             <thead>
               <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 text-[10px] uppercase tracking-wider text-ink-500">
-                <th className="py-2 px-4 font-semibold">Model</th>
-                <th className="py-2 px-3 font-semibold">Status</th>
-                <th className="py-2 px-3 font-semibold text-right">Requests</th>
-                <th className="py-2 px-3 font-semibold text-right">Success</th>
-                <th className="py-2 px-3 font-semibold text-right">Avg / P95</th>
-                <th className="py-2 px-3 font-semibold">Last Error</th>
-                <th className="py-2 px-4 font-semibold text-right">Selector</th>
+                <th className="py-2 px-4 font-semibold w-[26%]">Model</th>
+                <th className="py-2 px-2.5 font-semibold w-[12%]">Status</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[10%]">Requests</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[9%]">Success</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[12%]">Avg / P95</th>
+                <th className="py-2 px-2.5 font-semibold w-[24%]">Last Error</th>
+                <th className="py-2 px-3 font-semibold text-right w-[7%]">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
@@ -607,134 +863,182 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                   </td>
                 </tr>
               ) : (
-                pagedModels.map((m) => (
-                  <tr
-                    key={m.modelId}
-                    className={`hover:bg-paper-50/60 dark:hover:bg-ink-950/40 ${
-                      m.disabled ? 'opacity-65' : ''
-                    }`}
-                  >
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {m.logo ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={m.logo}
-                            alt=""
-                            className="w-5 h-5 rounded object-contain shrink-0"
-                          />
-                        ) : null}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setModelFilter((cur) => (cur === m.modelId ? 'all' : m.modelId));
-                                setRecentPage(1);
-                              }}
-                              className="font-semibold hover:underline text-left truncate max-w-[220px]"
-                              title="Click to filter recent requests by this model"
-                            >
-                              {m.displayName || m.modelId}
-                            </button>
-                            {m.isDefault && (
-                              <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300">
-                                Default
-                              </span>
-                            )}
-                            {m.disabled && (
-                              <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
-                                Hidden
-                              </span>
+                pagedModels.map((m) => {
+                  const actionItems: DropdownMenuItem[] = [
+                    ...(m.configured
+                      ? [
+                          {
+                            id: 'toggle',
+                            label: m.disabled ? 'Re-enable in selector' : 'Disable & hide in selector',
+                            description: m.disabled
+                              ? 'Make this model visible to workspace users again'
+                              : 'Hide this model from workspace model picker',
+                            icon: m.disabled ? (
+                              <Eye className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ),
+                            danger: !m.disabled,
+                            disabled: togglingModelId === m.modelId,
+                            onClick: () => void handleToggleModel(m),
+                          } as DropdownMenuItem,
+                        ]
+                      : []),
+                    {
+                      id: 'filter-logs',
+                      label:
+                        modelFilter === m.modelId
+                          ? 'Clear recent logs filter'
+                          : 'Filter recent logs by model',
+                      icon: <Filter className="w-3.5 h-3.5" />,
+                      dividerBefore: m.configured,
+                      onClick: () => {
+                        setModelFilter((cur) => {
+                          const next = cur === m.modelId ? 'all' : m.modelId;
+                          if (next !== 'all') setServiceFilter('llm');
+                          return next;
+                        });
+                        setRecentPage(1);
+                      },
+                    },
+                  ];
+
+                  return (
+                    <tr
+                      key={m.modelId}
+                      className={`hover:bg-paper-50/60 dark:hover:bg-ink-950/40 ${
+                        m.disabled ? 'opacity-65' : ''
+                      }`}
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {m.logo ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={m.logo}
+                              alt=""
+                              className="w-5 h-5 rounded object-contain shrink-0"
+                            />
+                          ) : null}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setModelFilter((cur) => {
+                                    const next = cur === m.modelId ? 'all' : m.modelId;
+                                    if (next !== 'all') setServiceFilter('llm');
+                                    return next;
+                                  });
+                                  setRecentPage(1);
+                                }}
+                                className="font-semibold hover:underline text-left truncate max-w-full"
+                                title="Click to filter recent requests by this model"
+                              >
+                                {m.displayName || m.modelId}
+                              </button>
+                              {m.isDefault && (
+                                <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300 shrink-0">
+                                  Default
+                                </span>
+                              )}
+                              {m.disabled && (
+                                <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-paper-200 dark:bg-ink-800 text-ink-600 dark:text-ink-300 shrink-0">
+                                  Hidden
+                                </span>
+                              )}
+                            </div>
+                            {m.displayName && (
+                              <div
+                                className="text-[10px] font-mono text-ink-500 truncate"
+                                title={m.modelId}
+                              >
+                                {m.modelId}
+                              </div>
                             )}
                           </div>
-                          {m.displayName && (
-                            <div className="text-[10px] font-mono text-ink-500 truncate max-w-[240px]">
-                              {m.modelId}
-                            </div>
-                          )}
                         </div>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      {m.health === 'failing' ? (
-                        <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Failing
-                        </span>
-                      ) : m.health === 'degraded' ? (
-                        <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Degraded
-                        </span>
-                      ) : m.health === 'healthy' ? (
-                        <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
-                          <CheckCircle2 className="w-3 h-3" />
-                          Healthy
-                        </span>
-                      ) : (
-                        <span className="r-tag px-2 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500">
-                          No traffic
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums">
-                      <div className="font-medium">{m.totalRequests.toLocaleString()}</div>
-                      {(m.emptyCount > 0 || m.errorCount + m.timeoutCount > 0) && (
+                      </td>
+                      <td className="py-2.5 px-2.5 whitespace-nowrap">
+                        {m.health === 'failing' ? (
+                          <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Failing
+                          </span>
+                        ) : m.health === 'degraded' ? (
+                          <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Degraded
+                          </span>
+                        ) : m.health === 'healthy' ? (
+                          <span className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[10px] font-medium bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            Healthy
+                          </span>
+                        ) : (
+                          <span className="r-tag px-2 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-500">
+                            Idle
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right tabular-nums">
+                        <div className="font-medium">{m.totalRequests.toLocaleString()}</div>
+                        {(m.emptyCount > 0 || m.errorCount + m.timeoutCount > 0) && (
+                          <div className="text-[10px] text-ink-500 truncate">
+                            {m.emptyCount > 0 ? `${m.emptyCount} empty` : ''}
+                            {m.emptyCount > 0 && m.errorCount + m.timeoutCount > 0 ? ' · ' : ''}
+                            {m.errorCount + m.timeoutCount > 0
+                              ? `${m.errorCount + m.timeoutCount} err`
+                              : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right tabular-nums font-medium">
+                        {m.totalRequests > 0 ? `${m.successRate}%` : '—'}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-right tabular-nums whitespace-nowrap">
+                        <div>{formatLatency(m.avgLatencyMs)}</div>
                         <div className="text-[10px] text-ink-500">
-                          {m.emptyCount > 0 ? `${m.emptyCount} empty` : ''}
-                          {m.emptyCount > 0 && m.errorCount + m.timeoutCount > 0 ? ' · ' : ''}
-                          {m.errorCount + m.timeoutCount > 0
-                            ? `${m.errorCount + m.timeoutCount} err`
-                            : ''}
+                          p95 {formatLatency(m.p95LatencyMs)}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums font-medium">
-                      {m.totalRequests > 0 ? `${m.successRate}%` : '—'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
-                      <div>{formatLatency(m.avgLatencyMs)}</div>
-                      <div className="text-[10px] text-ink-500">
-                        p95 {formatLatency(m.p95LatencyMs)}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 max-w-[220px]">
-                      {m.lastError ? (
-                        <div className="text-[11px] text-red-700 dark:text-red-300 truncate" title={m.lastError}>
-                          {m.lastError}
-                        </div>
-                      ) : (
-                        <span className="text-ink-400">—</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      {m.configured ? (
-                        <button
-                          type="button"
-                          disabled={togglingModelId === m.modelId}
-                          onClick={() => void handleToggleModel(m)}
-                          className={`h-7 px-2.5 r-control text-[11px] font-medium inline-flex items-center gap-1.5 border transition-colors disabled:opacity-50 ${
-                            m.disabled
-                              ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                              : 'border-paper-300 dark:border-ink-700 text-ink-700 dark:text-paper-200 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-700 dark:hover:text-red-300 hover:border-red-300 dark:hover:border-red-800'
-                          }`}
-                        >
-                          {togglingModelId === m.modelId ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : m.disabled ? (
-                            <Eye className="w-3 h-3" />
-                          ) : (
-                            <EyeOff className="w-3 h-3" />
-                          )}
-                          <span>{m.disabled ? 'Re-enable' : 'Disable & Hide'}</span>
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-ink-400">Removed</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td className="py-2.5 px-2.5">
+                        {m.lastError ? (
+                          <div
+                            className="text-[11px] text-red-700 dark:text-red-300 truncate"
+                            title={m.lastError}
+                          >
+                            {m.lastError}
+                          </div>
+                        ) : (
+                          <span className="text-ink-400">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        {togglingModelId === m.modelId ? (
+                          <span className="inline-flex h-7 w-7 items-center justify-center text-ink-400">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          </span>
+                        ) : (
+                          <DropdownMenu
+                            align="right"
+                            widthClass="w-56"
+                            ariaLabel={`Actions for ${m.displayName || m.modelId}`}
+                            items={actionItems}
+                            trigger={
+                              <span
+                                className="inline-flex h-7 w-7 items-center justify-center r-control border border-paper-300/80 dark:border-ink-700/80 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-ink-600 dark:text-paper-300 transition-colors"
+                                title="Model actions"
+                              >
+                                <MoreHorizontal className="w-3.5 h-3.5" />
+                              </span>
+                            }
+                          />
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -784,16 +1088,18 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full table-fixed text-left border-collapse">
             <thead>
               <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 text-[10px] uppercase tracking-wider text-ink-500">
-                <th className="py-2 px-4 font-semibold">User</th>
-                <th className="py-2 px-3 font-semibold text-right">Requests</th>
-                <th className="py-2 px-3 font-semibold text-right">Success</th>
-                <th className="py-2 px-3 font-semibold">Top Model</th>
-                <th className="py-2 px-3 font-semibold">Last Request</th>
-                <th className="py-2 px-3 font-semibold text-right">Warnings</th>
-                <th className="py-2 px-4 font-semibold text-right">Actions</th>
+                <th className="py-2 px-4 font-semibold w-[28%]">User</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[10%]">Requests</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[10%]">Success</th>
+                <th className="py-2 px-2.5 font-semibold w-[21%]">Top Model</th>
+                <th className="py-2 px-2.5 font-semibold w-[14%]">Last Request</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[10%]">Warnings</th>
+                <th className="py-2 px-3 font-semibold text-right w-[7%]">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
@@ -808,6 +1114,50 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
               ) : (
                 data.users.map((u) => {
                   const aiBlocked = u.disabledServices.includes('ai');
+                  const userActionItems: DropdownMenuItem[] = [
+                    {
+                      id: 'warn',
+                      label: 'Send fair-use warning email',
+                      icon: <Flag className="w-3.5 h-3.5" />,
+                      onClick: () => {
+                        setWarnTarget(u);
+                        setWarnReason(WARNING_REASONS[0].value);
+                        setWarnMessage('');
+                      },
+                    },
+                    ...(u.role !== 'owner'
+                      ? [
+                          {
+                            id: 'toggle-ai',
+                            label: aiBlocked ? 'Restore AI access' : 'Block AI access',
+                            icon: aiBlocked ? (
+                              <UserCheck className="w-3.5 h-3.5" />
+                            ) : (
+                              <Ban className="w-3.5 h-3.5" />
+                            ),
+                            danger: !aiBlocked,
+                            disabled: togglingUserId === u.userId,
+                            onClick: () => void handleToggleUserAiService(u),
+                          } as DropdownMenuItem,
+                        ]
+                      : []),
+                    {
+                      id: 'filter-user',
+                      label:
+                        userFilter?.id === u.userId
+                          ? 'Clear recent logs filter'
+                          : 'Filter recent logs by user',
+                      icon: <Filter className="w-3.5 h-3.5" />,
+                      dividerBefore: true,
+                      onClick: () => {
+                        setUserFilter((cur) =>
+                          cur?.id === u.userId ? null : { id: u.userId, label: u.email }
+                        );
+                        setRecentPage(1);
+                      },
+                    },
+                  ];
+
                   return (
                     <tr
                       key={u.userId}
@@ -823,32 +1173,34 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                               );
                               setRecentPage(1);
                             }}
-                            className="font-semibold hover:underline text-left"
+                            className="font-semibold hover:underline text-left truncate max-w-full"
                             title="Click to filter recent requests by this user"
                           >
                             {u.name}
                           </button>
                           {aiBlocked && (
-                            <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+                            <span className="r-tag px-1.5 py-0.5 text-[9px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 shrink-0">
                               AI Revoked
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-ink-500">{u.email}</div>
+                        <div className="text-[10px] text-ink-500 truncate" title={u.email}>
+                          {u.email}
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums font-semibold">
+                      <td className="py-2.5 px-2.5 text-right tabular-nums font-semibold">
                         {u.totalRequests.toLocaleString()}
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums">
+                      <td className="py-2.5 px-2.5 text-right tabular-nums">
                         {u.successRate}%
                       </td>
-                      <td className="py-2.5 px-3 max-w-[180px] truncate" title={u.topModelId}>
+                      <td className="py-2.5 px-2.5 truncate" title={u.topModelId}>
                         {u.topModelLabel || '—'}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap text-ink-500">
+                      <td className="py-2.5 px-2.5 whitespace-nowrap text-ink-500">
                         {formatTimeAgo(u.lastRequestAt)}
                       </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums">
+                      <td className="py-2.5 px-2.5 text-right tabular-nums">
                         {u.warningsSent > 0 ? (
                           <span className="r-tag px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
                             {u.warningsSent}
@@ -857,42 +1209,27 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                           <span className="text-ink-400">0</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWarnTarget(u);
-                              setWarnReason(WARNING_REASONS[0].value);
-                              setWarnMessage('');
-                            }}
-                            className="h-7 px-2.5 r-control border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-medium inline-flex items-center gap-1"
-                          >
-                            <Flag className="w-3 h-3" />
-                            <span>Warn</span>
-                          </button>
-                          {u.role !== 'owner' && (
-                            <button
-                              type="button"
-                              disabled={togglingUserId === u.userId}
-                              onClick={() => void handleToggleUserAiService(u)}
-                              className={`h-7 px-2.5 r-control border text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-50 ${
-                                aiBlocked
-                                  ? 'border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                                  : 'border-red-300 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40'
-                              }`}
-                            >
-                              {togglingUserId === u.userId ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : aiBlocked ? (
-                                <UserCheck className="w-3 h-3" />
-                              ) : (
-                                <Ban className="w-3 h-3" />
-                              )}
-                              <span>{aiBlocked ? 'Restore AI' : 'Block AI'}</span>
-                            </button>
-                          )}
-                        </div>
+                      <td className="py-2.5 px-3 text-right">
+                        {togglingUserId === u.userId ? (
+                          <span className="inline-flex h-7 w-7 items-center justify-center text-ink-400">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          </span>
+                        ) : (
+                          <DropdownMenu
+                            align="right"
+                            widthClass="w-56"
+                            ariaLabel={`Actions for ${u.email}`}
+                            items={userActionItems}
+                            trigger={
+                              <span
+                                className="inline-flex h-7 w-7 items-center justify-center r-control border border-paper-300/80 dark:border-ink-700/80 bg-white dark:bg-ink-900 hover:bg-paper-100 dark:hover:bg-ink-800 text-ink-600 dark:text-paper-300 transition-colors"
+                                title="User actions"
+                              >
+                                <MoreHorizontal className="w-3.5 h-3.5" />
+                              </span>
+                            }
+                          />
+                        )}
                       </td>
                     </tr>
                   );
@@ -946,12 +1283,32 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <CustomSelect
+              ariaLabel="Filter by service"
+              size="sm"
+              align="right"
+              value={serviceFilter}
+              onChange={(v) => {
+                setServiceFilter(v);
+                if (v !== 'all' && v !== 'llm') setModelFilter('all');
+                setRecentPage(1);
+              }}
+              options={[
+                { value: 'all', label: 'All services' },
+                { value: 'llm', label: 'LLM / Chat models' },
+                { value: 'tts', label: 'Voice / TTS (Gemini, Fish, ElevenLabs)' },
+                { value: 'web_search', label: 'Web Search (Serper)' },
+                { value: 'web_fetch', label: 'Web Page Reader' },
+                { value: 'transcription', label: 'Live Transcription' },
+              ]}
+            />
+            <CustomSelect
               ariaLabel="Filter by model"
               size="sm"
               align="right"
               value={modelFilter}
               onChange={(v) => {
                 setModelFilter(v);
+                if (v !== 'all') setServiceFilter('llm');
                 setRecentPage(1);
               }}
               options={modelFilterOptions}
@@ -977,16 +1334,16 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full table-fixed text-left border-collapse">
             <thead>
               <tr className="border-b border-paper-200 dark:border-ink-800 bg-paper-50/70 dark:bg-ink-950/60 text-[10px] uppercase tracking-wider text-ink-500">
-                <th className="py-2 px-4 font-semibold">Time</th>
-                <th className="py-2 px-3 font-semibold">User</th>
-                <th className="py-2 px-3 font-semibold">Feature</th>
-                <th className="py-2 px-3 font-semibold">Model</th>
-                <th className="py-2 px-3 font-semibold">Outcome</th>
-                <th className="py-2 px-3 font-semibold text-right">Latency</th>
-                <th className="py-2 px-4 font-semibold">Detail</th>
+                <th className="py-2 px-4 font-semibold w-[9%]">Time</th>
+                <th className="py-2 px-2.5 font-semibold w-[14%]">User</th>
+                <th className="py-2 px-2.5 font-semibold w-[13%]">Feature</th>
+                <th className="py-2 px-2.5 font-semibold w-[22%]">Model</th>
+                <th className="py-2 px-2.5 font-semibold w-[10%]">Outcome</th>
+                <th className="py-2 px-2.5 font-semibold text-right w-[9%]">Latency</th>
+                <th className="py-2 px-4 font-semibold w-[23%]">Detail</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-paper-200/70 dark:divide-ink-800/70">
@@ -1006,9 +1363,14 @@ export function AiMonitoringPanel({ onAiConfigUpdated, onUserUpdated, onToast }:
                       {r.userName}
                     </td>
                     <td className="py-2 px-3 whitespace-nowrap">
-                      <span className="r-tag px-1.5 py-0.5 text-[10px] bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-ink-300">
-                        {r.feature}
-                      </span>
+                      {(() => {
+                        const badge = featureBadgeInfo(r.feature);
+                        return (
+                          <span className={`r-tag px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="py-2 px-3 max-w-[180px] truncate" title={r.modelId}>
                       {r.modelLabel}

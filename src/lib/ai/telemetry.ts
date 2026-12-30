@@ -3,6 +3,35 @@ import { getPool } from '@/lib/db';
 
 export type AiRequestOutcome = 'ok' | 'empty' | 'error' | 'timeout';
 
+export const SERVICE_API_FEATURES = [
+  'tts',
+  'web_search',
+  'web_fetch',
+  'transcription',
+] as const;
+
+export type ServiceApiFeature = (typeof SERVICE_API_FEATURES)[number];
+
+export function isServiceApiFeature(
+  feature: string | null | undefined
+): feature is ServiceApiFeature {
+  return (
+    feature === 'tts' ||
+    feature === 'web_search' ||
+    feature === 'web_fetch' ||
+    feature === 'transcription'
+  );
+}
+
+export function formatServiceModelLabel(modelId: string, configuredDisplayName?: string): string {
+  if (configuredDisplayName) return configuredDisplayName;
+  if (modelId === 'serper-search') return 'Serper Search API';
+  if (modelId === 'web-fetch') return 'Web Page Reader';
+  if (modelId.startsWith('fish:')) return `Fish Audio (${modelId.slice(5)})`;
+  if (modelId.startsWith('elevenlabs:')) return `ElevenLabs (${modelId.slice(11)})`;
+  return modelId;
+}
+
 export interface AiTelemetryContext {
   userId?: string | null;
   feature: string;

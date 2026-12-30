@@ -58,7 +58,7 @@ export async function PUT(req: Request) {
 export async function POST(req: Request) {
   try {
     assertSameOrigin(req);
-    await requireAdminUser();
+    const admin = await requireAdminUser();
     const body = await readJson(req, webSearchConfigSchema, 100_000);
     const typed = typeof body.serperApiKey === 'string' ? body.serperApiKey.trim() : '';
     const typedBackups = (body.serperApiKeys || []).map((k) => k.trim()).filter(Boolean);
@@ -82,6 +82,7 @@ export async function POST(req: Request) {
       const override = getSerperEndpointOverride();
       const res = await searchWeb('test', 1, {
         apiKeys: keys,
+        telemetry: { userId: admin.id, feature: 'web_search' },
         ...(override ? override : {}),
       });
       const first = res.results[0];

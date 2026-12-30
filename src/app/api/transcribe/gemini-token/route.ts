@@ -11,6 +11,7 @@ import {
 } from '@/lib/geminiLive';
 import { orderItemsWithAvoidHint } from '@/lib/geminiReconnect';
 import { requireServiceUser } from '@/lib/serviceGuards';
+import { recordAiRequest } from '@/lib/ai/telemetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -126,11 +127,30 @@ export async function POST(req: Request) {
       model: cfg.geminiModel,
     });
 
+    const startedAt = Date.now();
+    const recordLiveTelemetry = (
+      outcome: 'ok' | 'error' | 'timeout',
+      httpStatus: number | null,
+      errorSummary?: string
+    ) => {
+      recordAiRequest({
+        userId: user.id,
+        feature: 'transcription',
+        modelId: cfg.geminiModel,
+        provider: 'gemini-live',
+        outcome,
+        httpStatus,
+        latencyMs: Date.now() - startedAt,
+        errorSummary: errorSummary || '',
+      });
+    };
+
     for (let i = 0; i < orderedKeys.length; i++) {
       const { key, keyId } = orderedKeys[i];
       const result = await mintEphemeralToken(key, body);
       if (result.ok) {
         keyCooldowns.delete(keyId);
+        recordLiveTelemetry('ok', 200);
         return NextResponse.json({
           token: result.token,
           keyId,
@@ -145,11 +165,13 @@ export async function POST(req: Request) {
       if (result.kind === 'timeout') {
         console.error(`[api/transcribe/gemini-token] key attempt ${i + 1}/${orderedKeys.length} timed out`);
         if (hasMoreKeys) continue;
+        recordLiveTelemetry('timeout', 504, 'Gemini Live token request timed out.');
         throw new HttpError(504, 'Gemini Live token request timed out.');
       }
 
       if (result.kind === 'network') {
         console.error('[api/transcribe/gemini-token] network error:', result.message);
+        recordLiveTelemetry('error', 502, 'Could not reach the Gemini Live service.');
         throw new HttpError(502, 'Could not reach the Gemini Live service.');
       }
 
@@ -164,6 +186,8 @@ export async function POST(req: Request) {
 
       const failover = isGeminiAuthFailoverError(status, upstreamMsg);
       if (failover && hasMoreKeys) continue;
+
+      recordLiveTelemetry('error', status, upstreamMsg || `Gemini Live failed (HTTP ${status}).`);
 
       if (status === 404) {
         throw new HttpError(502, 'The configured Gemini transcription model is not available for this API key.');

@@ -1806,7 +1806,12 @@ async function handleWebSearch(args: Record<string, unknown>, ctx: AgentToolCont
   const { query, limit = 6, gl, hl } = parsed.data;
   const settings = await resolveWebSettings(ctx);
   try {
-    const res = await searchWeb(query, limit, { ...settings, gl, hl });
+    const res = await searchWeb(query, limit, {
+      ...settings,
+      gl,
+      hl,
+      telemetry: { userId: ctx.user.id, feature: 'web_search' },
+    });
     if (res.results.length === 0) {
       return ok({ query, results: [], message: 'No web results found for that query.' });
     }
@@ -1850,7 +1855,10 @@ async function handleFetchWebPage(args: Record<string, unknown>, ctx: AgentToolC
     const allowLocal =
       process.env.NODE_ENV !== 'production' &&
       process.env.FOLIO_TEST_ALLOW_LOCAL_FETCH === 'true';
-    const page = await fetchWebPage(parsed.data.url, { allowLocal });
+    const page = await fetchWebPage(parsed.data.url, {
+      allowLocal,
+      telemetry: { userId: ctx.user.id, feature: 'web_fetch' },
+    });
     const num = ctx.registerWebSources?.([
       { title: page.title, url: page.url, snippet: page.content.slice(0, 240), via: 'page' as const },
     ])?.[0];

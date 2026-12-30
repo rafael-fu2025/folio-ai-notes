@@ -1117,6 +1117,57 @@ const userFeedbackMigration: Migration = {
   },
 };
 
+/**
+ * Version 30: backup TTS providers (Fish Audio & ElevenLabs) for Study Mode
+ * audio overviews when Gemini TTS is out of quota or unavailable.
+ */
+const backupTtsProvidersMigration: Migration = {
+  version: 30,
+  name: 'backup-tts-providers',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS fish_api_key_enc TEXT,
+        ADD COLUMN IF NOT EXISTS fish_model TEXT NOT NULL DEFAULT 's1',
+        ADD COLUMN IF NOT EXISTS fish_reference_id TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS elevenlabs_api_key_enc TEXT,
+        ADD COLUMN IF NOT EXISTS elevenlabs_voice_id TEXT NOT NULL DEFAULT '21m00Tcm4TlvDq8ikWAM',
+        ADD COLUMN IF NOT EXISTS elevenlabs_model_id TEXT NOT NULL DEFAULT 'eleven_multilingual_v2';
+    `);
+  },
+};
+
+/**
+ * Version 31: multiple backup API keys for Fish Audio and ElevenLabs TTS
+ * providers so each provider rotates keys automatically on quota/429/auth failure.
+ */
+const backupTtsMultiKeysMigration: Migration = {
+  version: 31,
+  name: 'backup-tts-multi-keys',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS fish_api_keys_enc TEXT,
+        ADD COLUMN IF NOT EXISTS elevenlabs_api_keys_enc TEXT;
+    `);
+  },
+};
+
+/**
+ * Version 32: admin-configurable TTS provider priority/failover order
+ * (e.g. ["fish","elevenlabs","gemini"] to make Fish Audio primary).
+ */
+const ttsProviderOrderMigration: Migration = {
+  version: 32,
+  name: 'tts-provider-order',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS tts_provider_order JSONB NOT NULL DEFAULT '["gemini","fish","elevenlabs"]'::jsonb;
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1147,6 +1198,9 @@ export const MIGRATIONS: Migration[] = [
   userOAuthAccountsMigration,
   siteVisitsMigration,
   userFeedbackMigration,
+  backupTtsProvidersMigration,
+  backupTtsMultiKeysMigration,
+  ttsProviderOrderMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
