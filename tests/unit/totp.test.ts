@@ -7,6 +7,7 @@ import {
   generateRecoveryCodes,
   generateTotpCode,
   generateTotpCodeForStep,
+  generateTotpQrDataUrl,
   generateTotpSecret,
   getTotpStep,
   hashRecoveryCode,
@@ -71,11 +72,15 @@ describe('TOTP two-factor authentication helpers', () => {
     });
   });
 
-  it('builds a valid otpauth:// URI', () => {
+  it('builds a valid otpauth:// URI and generates a local PNG QR code data URL', async () => {
     const uri = buildOtpAuthUri('Alice+Work@Example.com', rfcSecret, 'Folio');
     expect(uri).toBe(
       `otpauth://totp/Folio:alice%2Bwork%40example.com?secret=${rfcSecret}&issuer=Folio&algorithm=SHA1&digits=6&period=30`
     );
+
+    const qrDataUrl = await generateTotpQrDataUrl(uri);
+    expect(qrDataUrl.startsWith('data:image/png;base64,')).toBe(true);
+    expect(qrDataUrl.length).toBeGreaterThan(200);
   });
 
   it('generates unique recovery codes and matches SHA-256 hashes in constant time', () => {

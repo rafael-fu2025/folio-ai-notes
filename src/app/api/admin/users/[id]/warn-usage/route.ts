@@ -12,6 +12,7 @@ import { writeAuditLog } from '@/lib/auditLog';
 import { requireAdminUser } from '@/lib/auth';
 import { ensureDatabaseReady, getPool } from '@/lib/db';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { usageWarningEmail } from '@/lib/email/templates';
 import { EmailError, sendEmail } from '@/lib/email/transport';
 import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
@@ -42,6 +43,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     const body = await readJson(req, warnUsageSchema, 16_384);
 
     if (!isEmailConfigured()) {
+      await recordEmailDelivery({
+        category: 'usage_warning',
+        status: 'skipped',
+        recipient: '',
+        subject: 'Notice regarding your Folio AI usage',
+        errorCode: 'NOT_CONFIGURED',
+        errorSummary: 'Email is not configured. Configure SMTP credentials to send usage warnings.',
+        actorUserId: admin.id,
+        targetUserId: targetId,
+      });
       throw new HttpError(
         503,
         'Email is not configured. Configure SMTP credentials to send usage warnings.'
@@ -78,6 +89,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         html: rendered.html,
         text: rendered.text,
         attachments: rendered.attachments,
+        category: 'usage_warning',
+        actorUserId: admin.id,
+        targetUserId: target.id,
       });
     } catch (mailErr) {
       console.warn(

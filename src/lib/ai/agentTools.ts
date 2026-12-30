@@ -1226,7 +1226,12 @@ async function handleCreateNote(args: Record<string, unknown>, ctx: AgentToolCon
       [ctx.userId, notebookId, title, type, content, tags]
     );
     const row = res.rows[0];
-    await syncNoteDerivedTables(client, row.id, content, title, ctx.userId);
+    // Never make blocking network embedding calls inside an interactive tool transaction:
+    // keep full-text chunks, tasks, and wiki-links fresh in ~50ms.
+    await syncNoteDerivedTables(client, row.id, content, title, ctx.userId, {
+      isPrivate: false,
+      skipEmbeddings: true,
+    });
     return { id: row.id, title: row.title, folder: targetFolder };
   });
   publishWorkspaceEvent(ctx.userId, { resource: 'note', id: created.id });
@@ -1260,7 +1265,10 @@ async function handleAppendToNote(args: Record<string, unknown>, ctx: AgentToolC
         noteId,
         ctx.userId,
       ]);
-      await syncNoteDerivedTables(client, noteId, nextContent, existing.title, ctx.userId);
+      await syncNoteDerivedTables(client, noteId, nextContent, existing.title, ctx.userId, {
+        isPrivate: existing.is_private,
+        skipEmbeddings: true,
+      });
       return { title: existing.title || 'Untitled' };
     });
     publishWorkspaceEvent(ctx.userId, { resource: 'note', id: noteId });
@@ -1338,7 +1346,10 @@ async function handleReplaceNoteContent(
         `UPDATE notes SET content_md = $1, updated_at = now() WHERE id = $2 AND user_id = $3`,
         [content, noteId, ctx.userId]
       );
-      await syncNoteDerivedTables(client, noteId, content, existing.title, ctx.userId);
+      await syncNoteDerivedTables(client, noteId, content, existing.title, ctx.userId, {
+        isPrivate: existing.is_private,
+        skipEmbeddings: true,
+      });
       return { title: existing.title || 'Untitled' };
     });
     publishWorkspaceEvent(ctx.userId, { resource: 'note', id: noteId });
@@ -1446,7 +1457,10 @@ async function handleUpdateNote(
             ctx.userId,
           ]
         );
-        await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, ctx.userId);
+        await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, ctx.userId, {
+          isPrivate: existing.is_private,
+          skipEmbeddings: true,
+        });
       } else {
         await client.query(
           `UPDATE notes
@@ -1456,7 +1470,10 @@ async function handleUpdateNote(
           [nextTitle, nextNotebookId, nextType, nextTags, nextPinned, nextArchived, noteId, ctx.userId]
         );
         if (titleChanged) {
-          await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, ctx.userId);
+          await syncNoteDerivedTables(client, noteId, nextContent, nextTitle, ctx.userId, {
+            isPrivate: existing.is_private,
+            skipEmbeddings: true,
+          });
         }
       }
 

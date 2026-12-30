@@ -11,6 +11,7 @@ import {
 import { ensureDatabaseReady, getPool, withTransaction } from '@/lib/db';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
 import { welcomeEmail } from '@/lib/email/templates';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { sendEmail } from '@/lib/email/transport';
 import {
   exchangeOAuthCodeForProfile,
@@ -191,15 +192,31 @@ export async function GET(
       .catch(() => {});
     void pruneExpiredSessions().catch(() => {});
 
-    if (outcome.isNew && isEmailConfigured()) {
-      const rendered = welcomeEmail({ name: outcome.user.name, appUrl: origin });
-      void sendEmail({
-        to: outcome.user.email,
-        subject: rendered.subject,
-        html: rendered.html,
-        text: rendered.text,
-        attachments: rendered.attachments,
-      }).catch(() => {});
+    if (outcome.isNew) {
+      if (isEmailConfigured()) {
+        const rendered = welcomeEmail({ name: outcome.user.name, appUrl: origin });
+        await sendEmail({
+          to: outcome.user.email,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          attachments: rendered.attachments,
+          category: 'welcome',
+          actorUserId: outcome.user.id,
+          targetUserId: outcome.user.id,
+        }).catch(() => {});
+      } else {
+        await recordEmailDelivery({
+          category: 'welcome',
+          status: 'skipped',
+          recipient: outcome.user.email,
+          subject: 'Welcome to Folio',
+          errorCode: 'NOT_CONFIGURED',
+          errorSummary: 'SMTP email is not configured (set SMTP_USER and SMTP_PASS).',
+          actorUserId: outcome.user.id,
+          targetUserId: outcome.user.id,
+        });
+      }
     }
 
     const res = NextResponse.redirect(`${origin}/`);

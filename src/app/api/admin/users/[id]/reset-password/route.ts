@@ -5,6 +5,7 @@ import { isPlaceholderUser } from '@/lib/serviceGuards';
 import { writeAuditLog } from '@/lib/auditLog';
 import { enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { sendEmail, EmailError } from '@/lib/email/transport';
 import { passwordResetEmail } from '@/lib/email/templates';
 import {
@@ -37,6 +38,16 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     const targetId = parseUuidParam((await context.params).id);
 
     if (!isEmailConfigured()) {
+      await recordEmailDelivery({
+        category: 'admin_password_reset',
+        status: 'skipped',
+        recipient: '',
+        subject: 'Reset your Folio password',
+        errorCode: 'NOT_CONFIGURED',
+        errorSummary: 'Email is not configured. Add SMTP credentials in .env.local.',
+        actorUserId: admin.id,
+        targetUserId: targetId,
+      });
       throw new HttpError(503, 'Email is not configured. Add SMTP credentials in .env.local.');
     }
 
@@ -86,6 +97,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         html: rendered.html,
         text: rendered.text,
         attachments: rendered.attachments,
+        category: 'admin_password_reset',
+        actorUserId: admin.id,
+        targetUserId: target.id,
       });
     } catch (mailErr) {
       console.warn(

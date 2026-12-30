@@ -81,6 +81,8 @@ import {
 } from '@/components/admin/AdminOverviewPanel';
 import { TrafficPanel } from '@/components/admin/TrafficPanel';
 import { FeedbackPanel } from '@/components/admin/FeedbackPanel';
+import { EmailDeliveryLogPanel } from '@/components/admin/EmailDeliveryLogPanel';
+import { WebSearchCreditsSection } from '@/components/admin/WebSearchCreditsCard';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 import {
@@ -628,6 +630,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [emailTestTo, setEmailTestTo] = useState('');
   const [testingEmail, setTestingEmail] = useState(false);
   const [emailTest, setEmailTest] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [emailLogRefresh, setEmailLogRefresh] = useState(0);
+  const [wsCreditsRefresh, setWsCreditsRefresh] = useState(0);
 
   // User provisioning state
   const [newName, setNewName] = useState('');
@@ -968,6 +972,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setClearSerperKey(false);
         setClearSerperBackupKeys(false);
         setRemoveSerperBackupIndices([]);
+        setWsCreditsRefresh((n) => n + 1);
         showToast('Web search settings saved.');
       } else {
         showToast(extractError(data, 'Failed to save web search settings.'), false);
@@ -1006,6 +1011,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       setWebSearchTest({ ok: false, msg: 'Could not reach the server to test the key.' });
     } finally {
       setTestingWebSearch(false);
+      setWsCreditsRefresh((n) => n + 1);
     }
   };
 
@@ -1033,6 +1039,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       setEmailTest({ ok: false, msg: 'Could not reach the server to send the test email.' });
     } finally {
       setTestingEmail(false);
+      setEmailLogRefresh((n) => n + 1);
     }
   };
 
@@ -5234,6 +5241,8 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   </p>
                 </form>
               </div>
+
+              <EmailDeliveryLogPanel refreshSignal={emailLogRefresh} />
             </div>
           )}
 
@@ -5250,6 +5259,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                 </p>
               </div>
 
+              <WebSearchCreditsSection refreshSignal={wsCreditsRefresh}>
               <form
                 onSubmit={handleSaveWebSearch}
                 className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-4 shadow-sm"
@@ -5483,6 +5493,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                   </p>
                 )}
               </form>
+              </WebSearchCreditsSection>
             </div>
           )}
 

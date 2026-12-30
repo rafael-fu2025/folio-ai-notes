@@ -6,6 +6,7 @@ import {
   loginSchema,
   notePatchSchema,
   registerSchema,
+  resetPasswordSchema,
   transcriptBodySchema,
   transcriptCorrectionsApplySchema,
   transformModeSchema,
@@ -23,6 +24,18 @@ describe('validation schemas', () => {
   it('caps login lengths', () => {
     expect(loginSchema.safeParse({ email: 'a@b.com', password: 'x'.repeat(129) }).success).toBe(false);
     expect(loginSchema.safeParse({ email: 'a@b.com', password: 'x' }).success).toBe(true);
+  });
+
+  it('validates reset password payload with optional 2FA code', () => {
+    const token = 'a'.repeat(32);
+    expect(
+      resetPasswordSchema.safeParse({ token, password: 'new-strong-password', totpCode: ' 123456 ' })
+    ).toMatchObject({ success: true, data: { totpCode: '123456' } });
+    expect(resetPasswordSchema.safeParse({ token, password: 'short9999' }).success).toBe(false);
+    expect(
+      resetPasswordSchema.safeParse({ token, password: 'new-strong-password', totpCode: 'x'.repeat(40) })
+        .success
+    ).toBe(false);
   });
 
   it('validates note patch fields', () => {

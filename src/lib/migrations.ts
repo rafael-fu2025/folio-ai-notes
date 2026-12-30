@@ -1168,6 +1168,40 @@ const ttsProviderOrderMigration: Migration = {
   },
 };
 
+/**
+ * Version 33: outgoing email delivery logs (metadata only — never stores
+ * email bodies, reset tokens, share URLs, or SMTP credentials) so admins
+ * can see sent, failed, and skipped emails in Admin Console -> Email.
+ */
+const emailDeliveryLogsMigration: Migration = {
+  version: 33,
+  name: 'email-delivery-logs',
+  up: async (client) => {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS email_delivery_logs (
+        id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        category       TEXT NOT NULL DEFAULT 'other',
+        status         TEXT NOT NULL CHECK (status IN ('sent', 'failed', 'skipped')),
+        recipient      TEXT NOT NULL DEFAULT '',
+        subject        TEXT NOT NULL DEFAULT '',
+        message_id     TEXT NOT NULL DEFAULT '',
+        error_code     TEXT NOT NULL DEFAULT '',
+        error_summary  TEXT NOT NULL DEFAULT '',
+        latency_ms     INT NOT NULL DEFAULT 0,
+        actor_user_id  UUID REFERENCES users(id) ON DELETE SET NULL,
+        target_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_created
+        ON email_delivery_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_status_created
+        ON email_delivery_logs (status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_category_created
+        ON email_delivery_logs (category, created_at DESC);
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1201,6 +1235,7 @@ export const MIGRATIONS: Migration[] = [
   backupTtsProvidersMigration,
   backupTtsMultiKeysMigration,
   ttsProviderOrderMigration,
+  emailDeliveryLogsMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

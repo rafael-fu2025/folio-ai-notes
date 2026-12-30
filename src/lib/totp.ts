@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import QRCode from 'qrcode';
 
 /**
  * Zero-dependency RFC 6238 TOTP (Time-based One-Time Password) and single-use
@@ -127,6 +128,24 @@ export function buildOtpAuthUri(email: string, secretBase32: string, issuer = 'F
   const cleanIssuer = encodeURIComponent(issuer);
   const label = `${cleanIssuer}:${encodeURIComponent(email.trim().toLowerCase())}`;
   return `otpauth://totp/${label}?secret=${encodeURIComponent(secretBase32)}&issuer=${cleanIssuer}&algorithm=SHA1&digits=${TOTP_DIGITS}&period=${TOTP_PERIOD_SECONDS}`;
+}
+
+/**
+ * Generate a local PNG data URL QR code for an otpauth:// URI.
+ * Generated strictly server-side so the TOTP secret never leaves Folio to any
+ * third-party QR image service.
+ */
+export async function generateTotpQrDataUrl(otpauthUri: string): Promise<string> {
+  return QRCode.toDataURL(otpauthUri, {
+    type: 'image/png',
+    width: 220,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: {
+      dark: '#111827',
+      light: '#ffffff',
+    },
+  });
 }
 
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

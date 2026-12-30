@@ -4,6 +4,7 @@ import { assertSameOrigin, apiError, readJson } from '@/lib/api';
 import { forgotPasswordSchema } from '@/lib/validation';
 import { enforceRateLimitAsync, enforceRateLimitKeyAsync } from '@/lib/rateLimit';
 import { getAppOrigin, isEmailConfigured } from '@/lib/email/config';
+import { recordEmailDelivery } from '@/lib/email/logs';
 import { sendEmail, EmailError } from '@/lib/email/transport';
 import { passwordResetEmail } from '@/lib/email/templates';
 import {
@@ -31,14 +32,14 @@ export async function POST(req: Request) {
     });
 
     const configured = isEmailConfigured();
+    await ensureDatabaseReady();
+    const pool = getPool();
+    const found = await pool.query<{ id: string; email: string; name: string }>(
+      `SELECT id, email, name FROM users WHERE lower(email) = $1 AND disabled_at IS NULL LIMIT 1`,
+      [email]
+    );
+    const user = found.rows[0];
     if (configured) {
-      await ensureDatabaseReady();
-      const pool = getPool();
-      const found = await pool.query<{ id: string; email: string; name: string }>(
-        `SELECT id, email, name FROM users WHERE lower(email) = $1 AND disabled_at IS NULL LIMIT 1`,
-        [email]
-      );
-      const user = found.rows[0];
       if (user) {
         const rawToken = generateResetToken();
         const tokenHash = hashResetToken(rawToken);
@@ -73,6 +74,9 @@ export async function POST(req: Request) {
             html: rendered.html,
             text: rendered.text,
             attachments: rendered.attachments,
+            category: 'password_reset',
+            actorUserId: user.id,
+            targetUserId: user.id,
           });
         } catch (mailErr) {
           // Never reveal delivery failures to anonymous callers; log for admins.
@@ -83,6 +87,18 @@ export async function POST(req: Request) {
         }
       }
     } else {
+      if (user) {
+        await recordEmailDelivery({
+          category: 'password_reset',
+          status: 'skipped',
+          recipient: user.email,
+          subject: 'Reset your Folio password',
+          errorCode: 'NOT_CONFIGURED',
+          errorSummary: 'SMTP email is not configured (set SMTP_USER and SMTP_PASS).',
+          actorUserId: user.id,
+          targetUserId: user.id,
+        });
+      }
       console.warn(
         '[auth/forgot-password] Password reset requested but SMTP email is not configured (set SMTP_USER and SMTP_PASS).'
       );

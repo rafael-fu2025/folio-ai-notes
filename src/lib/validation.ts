@@ -51,6 +51,7 @@ export const forgotPasswordSchema = z.object({
 export const resetPasswordSchema = z.object({
   token: z.string().trim().min(20, 'This reset link is invalid or has expired.').max(200),
   password: z.string().min(10, 'Password must be at least 10 characters.').max(128),
+  totpCode: z.string().trim().max(32).optional(),
 });
 
 // ---------- Email ----------

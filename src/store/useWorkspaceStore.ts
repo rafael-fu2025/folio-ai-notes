@@ -2315,12 +2315,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })),
   decideAgentToolApproval: async (threadId, messageIndex, toolCallId, approvalId, decision) => {
     try {
+      const existingCall = get()
+        .aiThreadsById[threadId]?.messages[messageIndex]?.toolCalls?.find(
+          (c) => c.id === toolCallId
+        );
       const res = await fetch(`/api/ai/chat/approvals/${approvalId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision }),
       });
       const data = (await res.json().catch(() => ({}))) as {
+        name?: string;
         output?: string;
         error?: boolean;
         errorMessage?: string;
@@ -2394,6 +2399,103 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             : call
         ),
       }));
+
+      // Reconcile local workspace state immediately after an approved write tool
+      // succeeds — critical on serverless deployments where SSE push is disabled.
+      if (approved && !data.error) {
+        lastWorkspaceEtag = null;
+        const toolName = data.name || existingCall?.name || '';
+        const callArgs = existingCall?.arguments ?? {};
+        let parsedOutput: Record<string, unknown> | null = null;
+        if (typeof data.output === 'string' && data.output.trim()) {
+          try {
+            const parsed = JSON.parse(data.output) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              parsedOutput = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // ignore non-JSON output
+          }
+        }
+        const targetNoteId =
+          (typeof parsedOutput?.noteId === 'string' && parsedOutput.noteId) ||
+          (typeof callArgs.noteId === 'string' && callArgs.noteId) ||
+          null;
+
+        const clearPendingForNote = (noteId: string) => {
+          const timer = pendingTimers.get(noteId);
+          if (timer) {
+            clearTimeout(timer);
+            pendingTimers.delete(noteId);
+          }
+        };
+
+        const refreshSingleNote = async (noteId: string) => {
+          try {
+            const noteRes = await fetch(`/api/notes/${encodeURIComponent(noteId)}`, {
+              cache: 'no-store',
+            });
+            if (!noteRes.ok) return;
+            const freshNote = (await noteRes.json()) as Note;
+            if (!freshNote || !freshNote.id) return;
+            set((state) => {
+              const exists = state.notes.some((n) => n.id === freshNote.id);
+              const nextNotes = exists
+                ? state.notes.map((n) => (n.id === freshNote.id ? freshNote : n))
+                : [freshNote, ...state.notes];
+              return { notes: nextNotes };
+            });
+          } catch {
+            // fallback to full sync if single-note refresh fails
+            void get().syncFromServer();
+          }
+        };
+
+        if (toolName === 'replace_note_content' && targetNoteId) {
+          clearPendingForNote(targetNoteId);
+          if (typeof callArgs.content === 'string') {
+            const nextContent = callArgs.content;
+            const nowMs = Date.now();
+            set((state) => ({
+              notes: state.notes.map((n) =>
+                n.id === targetNoteId ? { ...n, content: nextContent, updatedAt: nowMs } : n
+              ),
+            }));
+          }
+          void refreshSingleNote(targetNoteId);
+        } else if ((toolName === 'append_to_note' || toolName === 'update_note') && targetNoteId) {
+          clearPendingForNote(targetNoteId);
+          await refreshSingleNote(targetNoteId);
+          if (toolName === 'update_note' && typeof callArgs.folder === 'string') {
+            void get().refreshNotebooks();
+          }
+        } else if (toolName === 'delete_note' && targetNoteId) {
+          clearPendingForNote(targetNoteId);
+          set((state) => {
+            const remaining = state.notes.filter((n) => n.id !== targetNoteId);
+            const nextActive =
+              state.activeNoteId === targetNoteId
+                ? resolveActiveNoteId(null, remaining, {
+                    view: state.view,
+                    notebooks: state.notebooks,
+                    rememberedByView: lastActiveNoteByView,
+                    sortBy: state.sortBy,
+                  })
+                : state.activeNoteId;
+            return { notes: remaining, activeNoteId: nextActive };
+          });
+          void get().refreshTrash();
+        } else if (
+          toolName === 'create_calendar_event' ||
+          toolName === 'update_calendar_event' ||
+          toolName === 'delete_calendar_event'
+        ) {
+          void get().refreshCalendarEvents();
+        } else if (toolName === 'create_note' || toolName === 'add_flashcards') {
+          void get().syncFromServer();
+        }
+      }
+
       return { ok: true, output: data.output, error: Boolean(data.error) };
     } catch {
       return { ok: false, message: 'Network error while applying the decision.' };

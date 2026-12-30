@@ -7,6 +7,10 @@ import {
   serperKeyFormatError,
   type WebSearchConfig,
 } from '@/lib/webSearchConfig';
+import {
+  aggregateSerperCredits,
+  parseSerperAccountPayload,
+} from '@/lib/webSearchCredits';
 
 const KEY_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const KEY_B = 'b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3';
@@ -162,5 +166,92 @@ describe('webSearchConfig helpers', () => {
 
     // Blank primary keeps stored key
     expect(mergeWebSearchConfig({ serperApiKey: '   ' }, existing).serperApiKey).toBe('stored-key');
+  });
+});
+
+describe('webSearchCredits helpers', () => {
+  it('parses Serper /account payloads across standard and fallback field names', () => {
+    expect(parseSerperAccountPayload({ balance: 2480, rateLimit: 5 })).toEqual({
+      balance: 2480,
+      rateLimit: 5,
+    });
+    expect(parseSerperAccountPayload({ credits: '1250', qps: '50' })).toEqual({
+      balance: 1250,
+      rateLimit: 50,
+    });
+    expect(parseSerperAccountPayload({ account: { remainingCredits: 900, rate_limit: 10 } })).toEqual({
+      balance: 900,
+      rateLimit: 10,
+    });
+    expect(parseSerperAccountPayload(null)).toEqual({ balance: null, rateLimit: null });
+    expect(parseSerperAccountPayload({ balance: -5 })).toEqual({ balance: null, rateLimit: null });
+  });
+
+  it('aggregates total remaining credits and QPS across multiple keys', () => {
+    const summary = aggregateSerperCredits(
+      [
+        {
+          keyHint: '…1111',
+          role: 'primary',
+          ok: true,
+          balance: 2100,
+          rateLimit: 5,
+          statusCode: 200,
+          exhausted: false,
+        },
+        {
+          keyHint: '…2222',
+          role: 'backup',
+          backupIndex: 1,
+          ok: true,
+          balance: 2500,
+          rateLimit: 50,
+          statusCode: 200,
+          exhausted: false,
+        },
+        {
+          keyHint: '…3333',
+          role: 'backup',
+          backupIndex: 2,
+          ok: false,
+          balance: null,
+          rateLimit: null,
+          statusCode: 403,
+          exhausted: true,
+          error: 'Not enough credits',
+        },
+      ],
+      'admin'
+    );
+
+    expect(summary.configured).toBe(true);
+    expect(summary.totalKeys).toBe(3);
+    expect(summary.validKeys).toBe(2);
+    expect(summary.errorKeys).toBe(1);
+    expect(summary.exhaustedKeys).toBe(1);
+    expect(summary.balanceReportingKeys).toBe(2);
+    expect(summary.totalRemainingCredits).toBe(4600);
+    expect(summary.totalRateLimit).toBe(55);
+  });
+
+  it('returns null totals when no keys report live balances', () => {
+    const summary = aggregateSerperCredits(
+      [
+        {
+          keyHint: '…9999',
+          role: 'primary',
+          ok: false,
+          balance: null,
+          rateLimit: null,
+          statusCode: 404,
+          exhausted: false,
+          error: 'Unavailable',
+        },
+      ],
+      'admin'
+    );
+    expect(summary.totalRemainingCredits).toBeNull();
+    expect(summary.totalRateLimit).toBeNull();
+    expect(summary.balanceReportingKeys).toBe(0);
   });
 });
