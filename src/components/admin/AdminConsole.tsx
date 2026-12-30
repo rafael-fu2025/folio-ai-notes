@@ -63,6 +63,10 @@ import { Modal } from '@/components/ui/Modal';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { ModelOptionsEditor } from '@/components/admin/ModelOptionsEditor';
 import { AiMonitoringPanel } from '@/components/admin/AiMonitoringPanel';
+import {
+  AdminOverviewPanel,
+  type OverviewInsights,
+} from '@/components/admin/AdminOverviewPanel';
 import { TrafficPanel } from '@/components/admin/TrafficPanel';
 import { FeedbackPanel } from '@/components/admin/FeedbackPanel';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
@@ -341,6 +345,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
 
   const [adminUser, setAdminUser] = useState<AuthUser | null>(null);
   const [stats, setStats] = useState<AdminStats | null>(null);
+  const [insights, setInsights] = useState<OverviewInsights | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
 
   // Global AI configuration state (draft never holds stored plaintext keys)
@@ -602,6 +607,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           missing?: string[];
         };
         stats: AdminStats;
+        insights?: OverviewInsights;
         users: AdminUserRow[];
         error?: string;
         message?: string;
@@ -613,6 +619,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       setForbidden(false);
       setAdminUser(data.admin);
       setStats(data.stats);
+      setInsights(data.insights ?? null);
       setUsers(Array.isArray(data.users) ? data.users : []);
       const profiles = Array.isArray(data.aiProfiles) ? data.aiProfiles : [];
       setAiProfiles(profiles);
@@ -2172,190 +2179,36 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           {section === 'feedback' && <FeedbackPanel onToast={showToast} />}
 
           {section === 'overview' && stats && (
-            <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h1 className="text-lg font-semibold tracking-tight">System Overview</h1>
-                  <p className="text-xs text-ink-500 dark:text-ink-400">
-                    Centralized health and usage across all Folio accounts.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSection('ai')}
-                    className="h-8 px-3 r-control bg-ink-900 dark:bg-paper-100 text-paper-50 dark:text-ink-950 text-xs font-medium inline-flex items-center gap-1.5"
-                  >
-                    <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Configure Global AI</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-ink-500 dark:text-ink-400">
-                    <span>Global AI Model</span>
-                    <Cpu className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
-                  </div>
-                  <div className="text-sm font-semibold truncate" title={savedAi.model}>
-                    {savedAi.endpointUrl
-                      ? savedAi.modelDisplayName || savedAi.model || 'Configured'
-                      : 'Not configured'}
-                  </div>
-                  <div className="text-[11px] text-ink-500 dark:text-ink-400 truncate">
-                    {savedAi.modelDisplayName && savedAi.model ? (
-                      <>
-                        <span className="font-mono">{savedAi.model}</span> ·{' '}
-                        {savedAi.provider === 'custom' ? 'Custom HTTPS' : 'Local Endpoint'}
-                      </>
-                    ) : (
-                      <>{savedAi.provider === 'custom' ? 'Custom HTTPS' : 'Local Endpoint'}</>
-                    )}
-                  </div>
-                </div>
-
-                <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-ink-500 dark:text-ink-400">
-                    <span>Registered Accounts</span>
-                    <Users className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
-                  </div>
-                  <div className="text-xl font-semibold tabular-nums">{stats.totalUsers}</div>
-                  <div className="text-[11px] text-ink-500 dark:text-ink-400">Managed centrally</div>
-                </div>
-
-                <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-ink-500 dark:text-ink-400">
-                    <span>Total Notes</span>
-                    <FileText className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
-                  </div>
-                  <div className="text-xl font-semibold tabular-nums">{stats.totalNotes}</div>
-                  <div className="text-[11px] text-ink-500 dark:text-ink-400">
-                    Across {stats.totalNotebooks} notebook(s)
-                  </div>
-                </div>
-
-                <div className="p-4 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-ink-500 dark:text-ink-400">
-                    <span>Search Index</span>
-                    <Activity className="w-3.5 h-3.5 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
-                  </div>
-                  <div className="text-xl font-semibold tabular-nums">{stats.totalChunks}</div>
-                  <div className="text-[11px] text-ink-500 dark:text-ink-400">
-                    {stats.totalEmbeddings} vector embedding(s)
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold">Global AI Status</h2>
-                    <span
-                      className={`r-tag px-2 py-0.5 text-[10px] font-medium ${
-                        savedAi.endpointUrl
-                          ? 'bg-accent-50 dark:bg-accent-900/40 text-accent-700 dark:text-emerald-300'
-                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                      }`}
-                    >
-                      {savedAi.endpointUrl ? 'Active for All Users' : 'Setup Needed'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-ink-600 dark:text-paper-200 leading-relaxed">
-                    Every workspace account automatically uses the AI provider configured here. Individual accounts cannot view your API key or modify endpoint settings.
-                  </p>
-                  <div className="p-3 r-control bg-paper-50 dark:bg-ink-950 border border-paper-200 dark:border-ink-800 text-[11px] font-mono space-y-1">
-                    <div className="truncate">
-                      <span className="text-ink-500 dark:text-ink-400">Endpoint: </span>
-                      <span>{savedAi.endpointUrl || 'Not set'}</span>
-                    </div>
-                    <div className="truncate">
-                      <span className="text-ink-500 dark:text-ink-400">Model: </span>
-                      <span>
-                        {savedAi.modelDisplayName
-                          ? `${savedAi.modelDisplayName}${savedAi.model ? ` (${savedAi.model})` : ''}`
-                          : savedAi.model || 'Not set'}
-                      </span>
-                    </div>
-                    <div className="truncate">
-                      <span className="text-ink-500 dark:text-ink-400">Keys: </span>
-                      <span>
-                        {savedAi.hasApiKey
-                          ? `Primary stored${savedAi.apiKeyHint ? ` (${savedAi.apiKeyHint})` : ''}`
-                          : 'No primary key'}
-                        {(savedAi.backupKeyCount ?? 0) > 0
-                          ? ` · ${savedAi.backupKeyCount} backup${savedAi.backupKeyCount === 1 ? '' : 's'} stored`
-                          : ''}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleTestConnection}
-                      disabled={testing}
-                      aria-busy={testing}
-                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-                    >
-                      {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
-                      <span>{testing ? 'Testing' : 'Test Connection'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleReindexAll}
-                      disabled={reindexing}
-                      aria-busy={reindexing}
-                      className="h-8 px-3 r-control border border-paper-300 dark:border-ink-700 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
-                    >
-                      {reindexing && (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      )}
-                      <span>{reindexing ? 'Indexing' : 'Re-index All Workspaces'}</span>
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-ink-500 dark:text-ink-400">
-                    Tests the current draft configuration (stored keys are used if left blank).
-                  </p>
-                  {testState && (
-                    <div
-                      role={testState.ok ? 'status' : 'alert'}
-                      className={`p-2.5 r-control border text-[11px] ${
-                        testState.ok
-                          ? 'border-accent-600/30 bg-accent-50 dark:bg-accent-900/30 text-accent-700 dark:text-emerald-300'
-                          : 'border-amber-300 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200'
-                      }`}
-                    >
-                      {testState.msg}
-                    </div>
-                  )}
-                  {reindexMsg && (
-                    <div
-                      role="status"
-                      className="p-2.5 r-control border border-paper-200 dark:border-ink-700 bg-paper-50 dark:bg-ink-950 text-[11px] text-ink-600 dark:text-paper-300"
-                    >
-                      {reindexMsg}
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-5 r-panel bg-white dark:bg-ink-900 border border-paper-200 dark:border-ink-800 space-y-3">
-                  <h2 className="text-sm font-semibold">Storage &amp; Activity</h2>
-                  <div className="divide-y divide-paper-200/70 dark:divide-ink-800 text-xs">
-                    {[
-                      ['Uploaded Attachments', stats.totalAttachments],
-                      ['Calendar Events', stats.totalCalendarEvents],
-                      ['Saved AI Recipes', stats.totalRecipes],
-                      ['Audio Recordings', stats.totalAudioRecordings],
-                    ].map(([label, val]) => (
-                      <div key={String(label)} className="py-2.5 flex items-center justify-between">
-                        <span className="text-ink-600 dark:text-paper-200">{label}</span>
-                        <span className="font-semibold tabular-nums">{val}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <AdminOverviewPanel
+              stats={stats}
+              insights={insights}
+              savedAi={savedAi}
+              transcription={{
+                configured: trDraft.configured,
+                keyCount: trDraft.keyCount,
+                geminiModel: trDraft.geminiModel,
+                geminiTtsModel: trDraft.geminiTtsModel,
+                geminiVoice: trDraft.geminiVoice,
+              }}
+              webSearch={{
+                configured: wsDraft.configured,
+                keyCount: wsDraft.keyCount,
+                source: wsDraft.source,
+                keyWarning: wsDraft.keyWarning,
+              }}
+              email={{
+                configured: emailDraft.configured,
+                host: emailDraft.host,
+              }}
+              testing={testing}
+              testState={testState}
+              reindexing={reindexing}
+              reindexMsg={reindexMsg}
+              onTestConnection={() => void handleTestConnection()}
+              onReindexAll={() => void handleReindexAll()}
+              onRefresh={() => loadOverview({ silent: true })}
+              onNavigateSection={(sec) => setSection(sec)}
+            />
           )}
 
           {section === 'ai' && (
