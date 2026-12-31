@@ -88,25 +88,45 @@ describe('transcriptionConfig helpers', () => {
     const existing: TranscriptionConfig = {
       geminiApiKey: 'stored-key',
       geminiApiKeys: ['backup-1', 'backup-2'],
+      geminiKeyStrategy: 'failover',
       geminiModel: 'gemini-transcribe-live-1',
       geminiTtsModel: 'gemini-2.5-flash-preview-tts',
       geminiVoice: 'Kore',
       fishApiKey: '',
       fishApiKeys: [],
+      fishKeyStrategy: 'failover',
       fishModel: 's1',
       fishReferenceId: '',
       elevenlabsApiKey: '',
       elevenlabsApiKeys: [],
+      elevenlabsKeyStrategy: 'failover',
       elevenlabsVoiceId: '21m00Tcm4TlvDq8ikWAM',
       elevenlabsModelId: 'eleven_multilingual_v2',
       ttsProviderOrder: ['gemini', 'fish', 'elevenlabs'],
       vocabulary: 'Folio',
     };
 
-    // Omitted fields preserve stored primary + backups
+    // Omitted fields preserve stored primary + backups + strategies
     expect(mergeTranscriptionConfig({ geminiModel: 'gemini-transcribe-live-1' }, existing)).toEqual(
       existing
     );
+
+    // Updating strategies preserves stored secrets
+    expect(
+      mergeTranscriptionConfig(
+        {
+          geminiKeyStrategy: 'round_robin',
+          fishKeyStrategy: 'sticky',
+          elevenlabsKeyStrategy: 'least_used',
+        },
+        existing
+      )
+    ).toMatchObject({
+      geminiKeyStrategy: 'round_robin',
+      fishKeyStrategy: 'sticky',
+      elevenlabsKeyStrategy: 'least_used',
+      geminiApiKey: 'stored-key',
+    });
 
     // Replacing the primary dedupes it out of the stored backups
     expect(mergeTranscriptionConfig({ geminiApiKey: 'backup-1' }, existing)).toEqual({

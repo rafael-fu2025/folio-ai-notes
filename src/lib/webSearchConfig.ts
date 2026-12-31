@@ -1,6 +1,11 @@
 import { ensureDatabaseReady, getPool } from './db';
 import { decryptSecret, encryptSecret } from './crypto';
 import { maskKeyHint } from './aiConfigMask';
+import {
+  DEFAULT_KEY_ROTATION_STRATEGY,
+  normalizeKeyRotationStrategy,
+  type KeyRotationStrategy,
+} from './keyRotationOptions';
 
 /**
  * Web search settings for the assistant's web tools. Serper API keys are
@@ -18,6 +23,8 @@ export interface WebSearchConfig {
   serperApiKey: string;
   /** Additional backup keys tried in order after the primary. */
   serperApiKeys: string[];
+  /** Strategy used to pick among primary + backup keys. */
+  keyStrategy?: KeyRotationStrategy;
 }
 
 /**
@@ -45,6 +52,7 @@ export interface WebSearchConfigInput {
   serperApiKeys?: string[];
   clearSerperApiKeys?: boolean;
   removeSerperBackupIndices?: number[];
+  keyStrategy?: KeyRotationStrategy;
 }
 
 export interface MaskedWebSearchConfig {
@@ -57,6 +65,8 @@ export interface MaskedWebSearchConfig {
   backupKeyHints: string[];
   /** Total active keys: primary + backups (from the Admin Console or the env fallback). */
   keyCount: number;
+  /** Active key selection strategy. */
+  keyStrategy: KeyRotationStrategy;
   /** Where the active key came from: admin console, env, or none. */
   source: 'admin' | 'env' | 'none';
   /** Set when a key clearly belongs to another provider (e.g. a Groq key). */
@@ -144,6 +154,7 @@ export function maskWebSearchConfig(config: WebSearchConfig): MaskedWebSearchCon
     backupKeyCount: Math.max(0, active.length - 1),
     backupKeyHints: storedBackups.map((k) => maskKeyHint(k) || '••••'),
     keyCount: active.length,
+    keyStrategy: normalizeKeyRotationStrategy(config.keyStrategy),
     source,
     keyWarning: warningKey ? serperKeyFormatError(warningKey) : null,
   };
@@ -186,21 +197,32 @@ export function mergeWebSearchConfig(
     }
   }
   serperApiKeys = cleanSerperKeys(serperApiKeys, serperApiKey);
+  const keyStrategy =
+    input.keyStrategy !== undefined
+      ? normalizeKeyRotationStrategy(input.keyStrategy)
+      : normalizeKeyRotationStrategy(existing.keyStrategy);
 
-  return { serperApiKey, serperApiKeys };
+  return { serperApiKey, serperApiKeys, keyStrategy };
 }
 
 interface StoredKeysRow {
   serper_api_key_enc: string | null;
   serper_api_keys_enc: string | null;
+  key_strategy: string | null;
 }
 
 async function readStoredRow(): Promise<StoredKeysRow> {
   await ensureDatabaseReady();
   const res = await getPool().query<StoredKeysRow>(
-    `SELECT serper_api_key_enc, serper_api_keys_enc FROM system_web_search_settings WHERE id = 1`
+    `SELECT serper_api_key_enc, serper_api_keys_enc, key_strategy FROM system_web_search_settings WHERE id = 1`
   );
-  return res.rows[0] ?? { serper_api_key_enc: null, serper_api_keys_enc: null };
+  return (
+    res.rows[0] ?? {
+      serper_api_key_enc: null,
+      serper_api_keys_enc: null,
+      key_strategy: DEFAULT_KEY_ROTATION_STRATEGY,
+    }
+  );
 }
 
 function decodeBackups(stored: string | null | undefined): string[] {
@@ -219,7 +241,11 @@ export async function getStoredWebSearchConfig(): Promise<WebSearchConfig> {
   const row = await readStoredRow();
   const serperApiKey = decryptSecret(row.serper_api_key_enc).trim();
   const serperApiKeys = cleanSerperKeys(decodeBackups(row.serper_api_keys_enc), serperApiKey);
-  return { serperApiKey, serperApiKeys };
+  return {
+    serperApiKey,
+    serperApiKeys,
+    keyStrategy: normalizeKeyRotationStrategy(row.key_strategy),
+  };
 }
 
 /**
@@ -229,7 +255,11 @@ export async function getStoredWebSearchConfig(): Promise<WebSearchConfig> {
 export async function getWebSearchConfig(): Promise<WebSearchConfig> {
   const stored = await getStoredWebSearchConfig();
   if (stored.serperApiKey || stored.serperApiKeys.length > 0) return stored;
-  return { serperApiKey: (process.env.SERPER_API_KEY || '').trim(), serperApiKeys: [] };
+  return {
+    serperApiKey: (process.env.SERPER_API_KEY || '').trim(),
+    serperApiKeys: [],
+    keyStrategy: stored.keyStrategy ?? DEFAULT_KEY_ROTATION_STRATEGY,
+  };
 }
 
 export async function saveWebSearchConfig(input: WebSearchConfigInput): Promise<WebSearchConfig> {
@@ -239,16 +269,18 @@ export async function saveWebSearchConfig(input: WebSearchConfigInput): Promise<
   const keyEncrypted = merged.serperApiKey ? encryptSecret(merged.serperApiKey) : null;
   const backupKeysEncrypted =
     merged.serperApiKeys.length > 0 ? encryptSecret(JSON.stringify(merged.serperApiKeys)) : null;
+  const keyStrategy = normalizeKeyRotationStrategy(merged.keyStrategy);
   await getPool().query(
-    `INSERT INTO system_web_search_settings (id, serper_api_key_enc, serper_api_keys_enc, updated_at)
-     VALUES (1, $1, $2, now())
+    `INSERT INTO system_web_search_settings (id, serper_api_key_enc, serper_api_keys_enc, key_strategy, updated_at)
+     VALUES (1, $1, $2, $3, now())
      ON CONFLICT (id) DO UPDATE SET
        serper_api_key_enc = EXCLUDED.serper_api_key_enc,
        serper_api_keys_enc = EXCLUDED.serper_api_keys_enc,
+       key_strategy = EXCLUDED.key_strategy,
        updated_at = now()`,
-    [keyEncrypted, backupKeysEncrypted]
+    [keyEncrypted, backupKeysEncrypted, keyStrategy]
   );
-  return merged;
+  return { ...merged, keyStrategy };
 }
 
 export async function isWebSearchConfigured(): Promise<boolean> {

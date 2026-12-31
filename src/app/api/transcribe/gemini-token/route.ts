@@ -12,6 +12,11 @@ import {
 import { orderItemsWithAvoidHint } from '@/lib/geminiReconnect';
 import { requireServiceUser } from '@/lib/serviceGuards';
 import { recordAiRequest } from '@/lib/ai/telemetry';
+import {
+  orderCandidateKeys,
+  recordKeyFailure,
+  recordKeySuccess,
+} from '@/lib/keyRotation';
 
 export const dynamic = 'force-dynamic';
 
@@ -100,10 +105,11 @@ export async function POST(req: Request) {
     });
 
     const cfg = await getTranscriptionConfig();
-    const keys = getGeminiApiKeys(cfg);
-    if (keys.length === 0) {
+    const rawKeys = getGeminiApiKeys(cfg);
+    if (rawKeys.length === 0) {
       throw new ValidationError('Gemini Live transcription is not configured. Ask an admin to add a Gemini API key in the Admin Console.');
     }
+    const keys = orderCandidateKeys('gemini', rawKeys, cfg.geminiKeyStrategy);
 
     const reqBody = (await req.json().catch(() => ({}))) as { avoidKeyId?: unknown };
     const avoidKeyId =
@@ -150,6 +156,7 @@ export async function POST(req: Request) {
       const result = await mintEphemeralToken(key, body);
       if (result.ok) {
         keyCooldowns.delete(keyId);
+        recordKeySuccess('gemini', key);
         recordLiveTelemetry('ok', 200);
         return NextResponse.json({
           token: result.token,
@@ -182,6 +189,9 @@ export async function POST(req: Request) {
 
       if (status === 429 || status === 401 || status === 403) {
         keyCooldowns.set(keyId, Date.now() + KEY_COOLDOWN_MS);
+        recordKeyFailure('gemini', key, {
+          exhausted: /quota|billing|credit/i.test(upstreamMsg),
+        });
       }
 
       const failover = isGeminiAuthFailoverError(status, upstreamMsg);

@@ -1809,12 +1809,17 @@ async function handleAddFlashcards(args: Record<string, unknown>, ctx: AgentTool
 async function resolveWebSettings(ctx: AgentToolContext): Promise<{
   apiKey: string;
   apiKeys?: string[];
+  keyStrategy?: import('@/lib/keyRotationOptions').KeyRotationStrategy;
   endpointUrl?: string;
   allowLocalEndpoint?: boolean;
 }> {
   if (ctx.webSearch) return ctx.webSearch;
   const cfg = await getWebSearchConfig();
-  return { apiKey: cfg.serperApiKey, apiKeys: cfg.serperApiKeys };
+  return {
+    apiKey: cfg.serperApiKey,
+    apiKeys: cfg.serperApiKeys,
+    keyStrategy: cfg.keyStrategy,
+  };
 }
 
 async function handleWebSearch(args: Record<string, unknown>, ctx: AgentToolContext): Promise<AgentToolExecution> {

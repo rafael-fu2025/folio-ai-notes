@@ -140,9 +140,43 @@ export function EditorToolbar({
     });
   }
 
+  // Mobile collapses the four separate quick-AI buttons and the Tools menu
+  // into one compact "AI" dropdown so the toolbar stays a single row.
+  const mobileAiMenuItems: DropdownMenuItem[] = [
+    {
+      id: 'ai-enhance',
+      label: 'Enhance note with AI',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      disabled: disabled || aiBusyAction !== null,
+      onClick: () => onAiAction('enhance'),
+    },
+    {
+      id: 'ai-summarize',
+      label: 'Summarize selection or note',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      disabled: disabled || aiBusyAction !== null,
+      onClick: () => onAiAction('summarize'),
+    },
+    {
+      id: 'ai-tasks',
+      label: 'Extract tracked action items',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      disabled: disabled || aiBusyAction !== null,
+      onClick: () => onAiAction('tasks'),
+    },
+    {
+      id: 'ai-tighten',
+      label: 'Shorten selection or full note',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+      disabled: disabled || aiBusyAction !== null,
+      onClick: () => onAiAction('tighten'),
+    },
+    ...writingMenuItems,
+  ];
+
   return (
-    <div className="min-h-[40px] px-3 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950 shrink-0">
-      <div className="flex items-center gap-0.5 flex-wrap">
+    <div className="min-h-[40px] px-3 sm:px-4 py-1 flex flex-nowrap md:flex-wrap items-center justify-between gap-2 border-b border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-950 shrink-0">
+      <div className="flex items-center gap-0.5 flex-nowrap min-w-0 overflow-x-auto no-scrollbar md:flex-wrap md:overflow-visible md:shrink">
         <Tooltip label="Undo" shortcut="Ctrl+Z" align="left">
           <button
             type="button"
@@ -289,57 +323,80 @@ export function EditorToolbar({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 flex-wrap">
-        <Tooltip label="Enhance note with AI diff" align="right">
-          <button
-            type="button"
-            disabled={disabled || aiBusyAction !== null}
-            onClick={() => onAiAction('enhance')}
-            className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-50/80 dark:hover:bg-accent-900/70 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
-          >
-            {aiBusyAction === 'enhance' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            <span>Enhance</span>
-          </button>
-        </Tooltip>
-        {([
-          ['summarize', 'Summarize selection or note'],
-          ['tasks', 'Extract tracked action items'],
-          ['tighten', 'Shorten selection or full note'],
-        ] as const).map(([action, tip]) => (
-          <Tooltip key={action} label={tip} align="right">
+      <div className="flex items-center gap-1.5 flex-nowrap shrink-0 md:flex-wrap">
+        {/* Desktop: separate quick-AI buttons + Tools menu */}
+        <div className="hidden md:contents">
+          <Tooltip label="Enhance note with AI diff" align="right">
             <button
               type="button"
               disabled={disabled || aiBusyAction !== null}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onAiAction(action)}
-              className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 capitalize flex items-center gap-1 transition-colors disabled:opacity-50"
+              onClick={() => onAiAction('enhance')}
+              className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 hover:bg-accent-50/80 dark:hover:bg-accent-900/70 text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
-              {aiBusyAction === action && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>{action}</span>
+              {aiBusyAction === 'enhance' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>Enhance</span>
             </button>
           </Tooltip>
-        ))}
+          {([
+            ['summarize', 'Summarize selection or note'],
+            ['tasks', 'Extract tracked action items'],
+            ['tighten', 'Shorten selection or full note'],
+          ] as const).map(([action, tip]) => (
+            <Tooltip key={action} label={tip} align="right">
+              <button
+                type="button"
+                disabled={disabled || aiBusyAction !== null}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onAiAction(action)}
+                className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 capitalize flex items-center gap-1 transition-colors disabled:opacity-50"
+              >
+                {aiBusyAction === action && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>{action}</span>
+              </button>
+            </Tooltip>
+          ))}
 
+          <DropdownMenu
+            ariaLabel="Writing and translation tools"
+            align="right"
+            widthClass="w-64"
+            trigger={
+              <span className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 inline-flex items-center gap-1 cursor-pointer">
+                {aiBusyAction && !['enhance', 'summarize', 'tasks', 'tighten'].includes(aiBusyAction) ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Wand2 className="w-3 h-3" />
+                )}
+                <span>Tools</span>
+                <ChevronDown className="w-3 h-3 opacity-65" />
+              </span>
+            }
+            items={writingMenuItems}
+          />
+        </div>
+
+        {/* Mobile: one compact AI menu replaces the four buttons + Tools */}
         <DropdownMenu
-          ariaLabel="Writing and translation tools"
+          ariaLabel="AI writing tools"
           align="right"
           widthClass="w-64"
+          triggerClassName="md:hidden"
           trigger={
-            <span className="h-7 px-2.5 r-control bg-paper-50 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 hover:bg-paper-100 dark:hover:bg-ink-800 text-xs font-medium text-ink-700 dark:text-paper-200 inline-flex items-center gap-1 cursor-pointer">
-              {aiBusyAction && !['enhance', 'summarize', 'tasks', 'tighten'].includes(aiBusyAction) ? (
+            <span className="h-7 px-2.5 r-control bg-accent-50 dark:bg-accent-900/50 text-accent-700 dark:text-emerald-300 border border-accent-600/25 inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+              {aiBusyAction ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
-                <Wand2 className="w-3 h-3" />
+                <Sparkles className="w-3.5 h-3.5" />
               )}
-              <span>Tools</span>
+              <span>AI</span>
               <ChevronDown className="w-3 h-3 opacity-65" />
             </span>
           }
-          items={writingMenuItems}
+          items={mobileAiMenuItems}
         />
       </div>
     </div>

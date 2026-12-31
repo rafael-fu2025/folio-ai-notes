@@ -35,8 +35,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Flashcard, Note } from '@/lib/types';
-import { CustomSelect } from '@/components/ui/CustomSelect';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import {
   pathnameForStudyTab,
   studyTabFromPathname,
@@ -58,6 +58,9 @@ import {
 interface Props {
   notes: Note[];
   activeNoteId: string | null;
+  /** Study source note, owned by the workspace header selector. */
+  studyNoteId: string;
+  onStudyNoteChange: (id: string) => void;
   /** Model chosen in the AI chat; study generation uses it when set. */
   model?: string;
   onToast: (msg: string) => void;
@@ -247,7 +250,16 @@ const WAVE_HEIGHTS = Array.from({ length: 37 }, (_, i) => {
   return Math.round(6 + envelope * (14 + 10 * Math.abs(Math.cos(dist * Math.PI * 2.2))));
 });
 
-export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
+export function StudyView({
+  notes,
+  activeNoteId,
+  studyNoteId,
+  onStudyNoteChange,
+  model,
+  onToast,
+}: Props) {
+  /** Below the Tailwind `md` breakpoint: compact mobile study layout. */
+  const isMobile = useMediaQuery('(max-width: 767px)');
   const [tab, setTabState] = useState<StudyTab>(() =>
     typeof window !== 'undefined' ? studyTabFromPathname(window.location.pathname) : 'flashcards'
   );
@@ -272,9 +284,6 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
-  const [selectedNoteId, setSelectedNoteId] = useState<string>(
-    activeNoteId || notes.find((n) => !n.archived && !n.isPrivate)?.id || ''
-  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [, setLocalStats] = useState<LocalStudyStats>({
@@ -354,8 +363,8 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   );
 
   const selectedNote = useMemo(
-    () => availableNotes.find((n) => n.id === selectedNoteId) || availableNotes[0] || null,
-    [availableNotes, selectedNoteId]
+    () => availableNotes.find((n) => n.id === studyNoteId) || availableNotes[0] || null,
+    [availableNotes, studyNoteId]
   );
   const selectedNoteKey = selectedNote?.id || '';
 
@@ -406,14 +415,14 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   // Keep the selection valid if notes change.
   useEffect(() => {
     if (availableNotes.length === 0) return;
-    if (!availableNotes.some((n) => n.id === selectedNoteId)) {
+    if (!availableNotes.some((n) => n.id === studyNoteId)) {
       const preferred =
         activeNoteId && availableNotes.some((n) => n.id === activeNoteId)
           ? activeNoteId
           : availableNotes[0].id;
-      setSelectedNoteId(preferred);
+      onStudyNoteChange(preferred);
     }
-  }, [availableNotes, activeNoteId, selectedNoteId]);
+  }, [availableNotes, activeNoteId, studyNoteId, onStudyNoteChange]);
 
   const scopedCards = useMemo(() => {
     if (noteOnly && selectedNote) {
@@ -1471,61 +1480,50 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
   ];
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-paper-50 dark:bg-ink-950">
-      <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
-        <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div
+      className={`min-h-0 flex-1 bg-paper-50 dark:bg-ink-950 ${
+        isMobile && tab === 'tutor' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'
+      }`}
+    >
+      <div
+        className={`mx-auto w-full max-w-5xl p-4 sm:p-6 lg:p-8 ${
+          isMobile && tab === 'tutor' ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3 sm:space-y-5'
+        }`}
+      >
+        <header className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-accent-700 dark:text-emerald-400">
-              Study Mode
-            </p>
-            <h1 className="mt-1 flex items-center gap-2 text-2xl font-semibold tracking-tight text-ink-950 dark:text-paper-50">
-              <GraduationCap className="h-6 w-6 text-accent-600 dark:text-emerald-400" aria-hidden="true" />
+            <h1 className="flex items-center gap-1.5 text-xl font-semibold tracking-tight text-ink-950 dark:text-paper-50 sm:gap-2 sm:text-2xl">
+              <GraduationCap className="h-5 w-5 text-accent-600 dark:text-emerald-400 sm:h-6 sm:w-6" aria-hidden="true" />
               <span>Study desk</span>
             </h1>
-            <p className="mt-1 max-w-xl text-xs leading-relaxed text-ink-500 dark:text-ink-400">
+            <p className="mt-1 hidden max-w-xl text-xs leading-relaxed text-ink-500 dark:text-ink-400 sm:block">
               Review flashcards with spaced repetition, take focused quizzes, practice with a
               tutor, or listen to a spoken overview.
             </p>
           </div>
 
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              className="h-9 w-9 shrink-0 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 text-ink-500 dark:text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800 inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
-            >
-              <Keyboard className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <div className="min-w-0 flex-1 sm:w-64">
-              <CustomSelect
-                value={selectedNote?.id || ''}
-                onChange={(v) => setSelectedNoteId(v)}
-                size="md"
-                fullWidth
-                placeholder="Choose a note..."
-                ariaLabel="Study source note"
-                options={availableNotes.map((n) => ({
-                  value: n.id,
-                  label: n.title || 'Untitled',
-                }))}
-              />
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="hidden h-9 w-9 shrink-0 r-control border border-paper-300 dark:border-ink-700 bg-white dark:bg-ink-900 text-ink-500 dark:text-ink-400 hover:text-ink-900 dark:hover:text-paper-100 hover:bg-paper-100 dark:hover:bg-ink-800 sm:inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600"
+          >
+            <Keyboard className="h-4 w-4" aria-hidden="true" />
+          </button>
         </header>
 
         {/* Compact visual-only Study Desk overview bar */}
-        <section className="rounded-2xl border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 shadow-sm px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4">
+        <section className="rounded-2xl border border-paper-200 dark:border-ink-800 bg-white dark:bg-ink-900 shadow-sm px-3 py-2.5 sm:px-5 sm:py-3">
+          <div className="flex items-center justify-between gap-2 sm:flex-wrap sm:gap-4">
+            <div className="flex items-center gap-3 sm:flex-wrap sm:gap-4">
               <div className="flex items-baseline gap-1.5">
-                <span className="tabular-nums text-3xl font-semibold leading-none tracking-tight text-ink-950 dark:text-paper-50">
+                <span className="tabular-nums text-2xl font-semibold leading-none tracking-tight text-ink-950 dark:text-paper-50 sm:text-3xl">
                   {totalDue}
                 </span>
                 <span className="text-xs font-medium text-ink-500 dark:text-ink-400">due</span>
                 {totalDue > 0 && (
-                  <span className="ml-1 inline-flex items-center gap-1 text-[11px] text-ink-400 dark:text-ink-400">
+                  <span className="ml-0.5 inline-flex items-center gap-1 text-[11px] text-ink-400 dark:text-ink-400 sm:ml-1">
                     <Clock className="h-3 w-3" aria-hidden="true" />
                     ~{estimateReviewMinutes(totalDue)}m
                   </span>
@@ -1540,7 +1538,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     setReviewMode(totalDue > 0 ? 'due' : 'all');
                     resetReviewSession();
                   }}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 text-xs font-semibold text-paper-50 shadow-sm transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3 text-xs font-semibold text-paper-50 shadow-sm transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white sm:px-3.5"
                 >
                   <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                   <span>{totalDue > 0 ? 'Start due review' : 'Open flashcards'}</span>
@@ -1548,7 +1546,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                 <button
                   type="button"
                   onClick={() => setTab('quiz')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3 text-xs font-medium text-ink-700 transition-colors hover:bg-paper-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:border-ink-700 dark:bg-ink-950 dark:text-paper-200 dark:hover:bg-ink-800"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg border border-paper-300 bg-white px-3 text-xs font-medium text-ink-700 transition-colors hover:bg-paper-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:border-ink-700 dark:bg-ink-950 dark:text-paper-200 dark:hover:bg-ink-800 sm:inline-flex"
                 >
                   <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Quiz me</span>
@@ -1556,7 +1554,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
               </div>
             </div>
 
-            <div className="flex items-center gap-4">
+            <div className="hidden items-center gap-4 sm:flex">
               <ProgressRing value={dueRatio} size={62} stroke={6}>
                 <span className="tabular-nums text-xs font-semibold leading-none text-ink-950 dark:text-paper-50">
                   {Math.round(dueRatio * 100)}%
@@ -1629,16 +1627,16 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
           role="tablist"
           aria-label="Study tools"
           onKeyDown={handleTabKeyDown}
-          className="flex gap-1 overflow-x-auto border-b border-paper-200 pb-2 dark:border-ink-800"
+          className="grid grid-cols-4 gap-1 border-b border-paper-200 pb-2 dark:border-ink-800 sm:flex sm:overflow-x-auto"
         >
           {(
             [
-              ['flashcards', `Flashcards`, Layers, cards.length > 0 ? `${cards.length}` : ''],
-              ['quiz', 'Auto Quiz', HelpCircle, ''],
-              ['tutor', 'Study Tutor', BookOpen, ''],
-              ['audio', 'Audio Overview', Headphones, ''],
+              ['flashcards', 'Flashcards', 'Cards', Layers, cards.length > 0 ? `${cards.length}` : ''],
+              ['quiz', 'Auto Quiz', 'Quiz', HelpCircle, ''],
+              ['tutor', 'Study Tutor', 'Tutor', BookOpen, ''],
+              ['audio', 'Audio Overview', 'Audio', Headphones, ''],
             ] as const
-          ).map(([key, label, Icon, badge]) => (
+          ).map(([key, label, shortLabel, Icon, badge]) => (
             <button
               key={key}
               ref={(el) => {
@@ -1649,27 +1647,31 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
               id={`study-tab-${key}`}
               aria-selected={tab === key}
               aria-controls={`study-panel-${key}`}
+              aria-label={label}
               tabIndex={tab === key ? 0 : -1}
               onClick={() => setTab(key)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 ${
+              className={`inline-flex min-w-0 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 sm:flex-row sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs ${
                 tab === key
                   ? 'bg-ink-900 text-paper-50 shadow-sm dark:bg-paper-100 dark:text-ink-950'
                   : 'text-ink-600 hover:bg-paper-200/70 dark:text-ink-400 dark:hover:bg-ink-800'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{label}</span>
-              {badge && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[9px] tabular-nums ${
-                    tab === key
-                      ? 'bg-white/15 text-paper-50 dark:bg-ink-950/10 dark:text-ink-950'
-                      : 'bg-paper-200 text-ink-600 dark:bg-ink-800 dark:text-ink-300'
-                  }`}
-                >
-                  {badge}
-                </span>
-              )}
+              <span className="flex items-center gap-1">
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">{label}</span>
+                {badge && (
+                  <span
+                    className={`rounded-full px-1 py-0.5 text-[9px] tabular-nums sm:px-1.5 ${
+                      tab === key
+                        ? 'bg-white/15 text-paper-50 dark:bg-ink-950/10 dark:text-ink-950'
+                        : 'bg-paper-200 text-ink-600 dark:bg-ink-800 dark:text-ink-300'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </span>
+              <span className="truncate sm:hidden">{shortLabel}</span>
             </button>
           ))}
         </div>
@@ -1718,14 +1720,15 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                 type="button"
                 disabled={generatingCards || !selectedNote}
                 onClick={handleGenerateFlashcards}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 text-[11px] font-medium text-paper-50 transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 disabled:opacity-50 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink-900 px-3.5 text-[11px] font-medium text-paper-50 transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 disabled:opacity-50 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white max-sm:h-8 max-sm:px-2.5"
               >
                 {generatingCards ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>{generatingCards ? 'Generating...' : 'Generate from note'}</span>
+                <span className="sm:hidden">{generatingCards ? 'Generating...' : 'Generate'}</span>
+                <span className="hidden sm:inline">{generatingCards ? 'Generating...' : 'Generate from note'}</span>
               </button>
             </div>
 
@@ -1836,7 +1839,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   <span className="inline-flex items-center gap-1.5">
                     <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                     Card {safeIdx + 1} of {deck.length}
-                    <span className="text-ink-400 dark:text-ink-500">
+                    <span className="hidden text-ink-400 dark:text-ink-500 sm:inline">
                       · {reviewMode === 'all' ? 'reviewing all cards' : 'due today'}
                     </span>
                   </span>
@@ -1919,7 +1922,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                       }`}
                     >
                       <div
-                        className="study-card-face flex min-h-[230px] flex-col rounded-2xl border border-paper-200 bg-white p-6 shadow-sm dark:border-ink-800 dark:bg-ink-900 sm:min-h-[260px] sm:p-8"
+                        className="study-card-face flex min-h-[190px] flex-col rounded-2xl border border-paper-200 bg-white p-4 shadow-sm dark:border-ink-800 dark:bg-ink-900 sm:min-h-[260px] sm:p-8"
                         aria-hidden={flipped}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1927,24 +1930,24 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                             Prompt
                           </span>
                           {currentCard.noteTitle && (
-                            <span className="inline-flex max-w-[60%] items-center gap-1 truncate rounded-full border border-paper-200 bg-paper-50 px-2 py-0.5 text-[10px] text-ink-500 dark:border-ink-800 dark:bg-ink-950 dark:text-ink-400">
+                            <span className="hidden max-w-[60%] items-center gap-1 truncate rounded-full border border-paper-200 bg-paper-50 px-2 py-0.5 text-[10px] text-ink-500 dark:border-ink-800 dark:bg-ink-950 dark:text-ink-400 sm:inline-flex">
                               <BookOpen className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                               <span className="truncate">{currentCard.noteTitle}</span>
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-1 items-center justify-center py-6 text-center">
-                          <p className="whitespace-pre-wrap text-lg font-medium leading-relaxed text-ink-950 dark:text-paper-50 sm:text-xl">
+                        <div className="flex flex-1 items-center justify-center py-4 text-center sm:py-6">
+                          <p className="whitespace-pre-wrap text-base font-medium leading-relaxed text-ink-950 dark:text-paper-50 sm:text-xl">
                             {currentCard.front}
                           </p>
                         </div>
-                        <div className="flex items-center justify-center gap-1.5 text-[10px] text-ink-400 dark:text-ink-500">
+                        <div className="hidden items-center justify-center gap-1.5 text-[10px] text-ink-400 dark:text-ink-500 sm:flex">
                           <KeyCap>Space</KeyCap>
                           <span>to reveal</span>
                         </div>
                       </div>
                       <div
-                        className="study-card-face study-card-back flex min-h-[230px] flex-col rounded-2xl border border-accent-600/30 bg-accent-50/70 p-6 shadow-sm dark:border-emerald-500/20 dark:bg-accent-900/20 sm:min-h-[260px] sm:p-8"
+                        className="study-card-face study-card-back flex min-h-[190px] flex-col rounded-2xl border border-accent-600/30 bg-accent-50/70 p-4 shadow-sm dark:border-emerald-500/20 dark:bg-accent-900/20 sm:min-h-[260px] sm:p-8"
                         aria-hidden={!flipped}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1952,18 +1955,18 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                             Answer
                           </span>
                           {currentCard.noteTitle && (
-                            <span className="inline-flex max-w-[60%] items-center gap-1 truncate rounded-full border border-accent-600/20 bg-white/60 px-2 py-0.5 text-[10px] text-accent-700 dark:bg-ink-950/40 dark:text-emerald-300">
+                            <span className="hidden max-w-[60%] items-center gap-1 truncate rounded-full border border-accent-600/20 bg-white/60 px-2 py-0.5 text-[10px] text-accent-700 dark:bg-ink-950/40 dark:text-emerald-300 sm:inline-flex">
                               <BookOpen className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                               <span className="truncate">{currentCard.noteTitle}</span>
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-1 items-center justify-center py-6 text-center">
-                          <p className="whitespace-pre-wrap text-lg font-medium leading-relaxed text-ink-950 dark:text-paper-50 sm:text-xl">
+                        <div className="flex flex-1 items-center justify-center py-4 text-center sm:py-6">
+                          <p className="whitespace-pre-wrap text-base font-medium leading-relaxed text-ink-950 dark:text-paper-50 sm:text-xl">
                             {currentCard.back}
                           </p>
                         </div>
-                        <div className="flex items-center justify-center gap-1.5 text-[10px] text-accent-700/70 dark:text-emerald-300/70">
+                        <div className="hidden items-center justify-center gap-1.5 text-[10px] text-accent-700/70 dark:text-emerald-300/70 sm:flex">
                           <span>How well did you know it?</span>
                         </div>
                       </div>
@@ -1973,7 +1976,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
 
                 {flipped ? (
                   <div className="study-fade-up space-y-2">
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                       {(
                         [
                           ['again', 'Again', '1', 'border-red-300 bg-red-50/60 text-red-700 hover:bg-red-50 dark:border-red-900 dark:bg-red-950/20 dark:text-red-300 dark:hover:bg-red-950/40'],
@@ -1989,13 +1992,15 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                             type="button"
                             disabled={ratingCardId === currentCard.id}
                             onClick={() => void handleRateCard(currentCard, rating)}
-                            className={`flex h-12 items-center justify-between gap-2 rounded-xl border px-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 disabled:opacity-60 ${cls}`}
+                            className={`flex h-12 flex-col items-center justify-center gap-0 rounded-xl border px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 disabled:opacity-60 sm:flex-row sm:justify-between sm:gap-2 sm:px-3.5 ${cls}`}
                           >
-                            <span className="flex items-center gap-2">
-                              <KeyCap>{key}</KeyCap>
-                              <span className="text-xs font-semibold">{label}</span>
+                            <span className="flex items-center gap-1.5 sm:gap-2">
+                              <span className="hidden sm:inline-flex">
+                                <KeyCap>{key}</KeyCap>
+                              </span>
+                              <span className="text-[11px] font-semibold sm:text-xs">{label}</span>
                             </span>
-                            <span className="inline-flex items-center gap-1.5 text-[10px] opacity-80">
+                            <span className="inline-flex items-center gap-1 text-[10px] opacity-80">
                               {isChosen && (
                                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                               )}
@@ -2005,7 +2010,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                         );
                       })}
                     </div>
-                    <div className="flex items-center justify-center gap-1.5 text-[10px] text-ink-400 dark:text-ink-500">
+                    <div className="hidden items-center justify-center gap-1.5 text-[10px] text-ink-400 dark:text-ink-500 sm:flex">
                       <span>Use</span>
                       <KeyCap>1</KeyCap>
                       <KeyCap>2</KeyCap>
@@ -2023,7 +2028,9 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                       className="inline-flex h-10 items-center gap-2 rounded-xl bg-ink-900 px-5 text-xs font-semibold text-paper-50 shadow-sm transition-colors hover:bg-ink-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-600 dark:bg-paper-100 dark:text-ink-950 dark:hover:bg-white"
                     >
                       <span>Show answer</span>
-                      <KeyCap>Space</KeyCap>
+                      <span className="hidden sm:inline-flex">
+                        <KeyCap>Space</KeyCap>
+                      </span>
                     </button>
                   </div>
                 )}
@@ -2169,7 +2176,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                 <div className="font-semibold text-sm text-ink-900 dark:text-paper-100">
                   Test your understanding
                 </div>
-                <div className="text-[11px] text-ink-500 dark:text-ink-400">
+                <div className="hidden text-[11px] text-ink-500 dark:text-ink-400 sm:block">
                   Questions are generated from &ldquo;{selectedNote?.title || 'selected note'}&rdquo;.
                 </div>
               </div>
@@ -2228,8 +2235,8 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                 </div>
               </div>
             ) : questions.length === 0 ? (
-              <div className="space-y-4 rounded-2xl border border-dashed border-paper-300 bg-white/70 p-8 text-center dark:border-ink-700 dark:bg-ink-900/50">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-accent-50 text-accent-600 dark:bg-accent-900/30 dark:text-emerald-400">
+              <div className="space-y-3 rounded-2xl border border-dashed border-paper-300 bg-white/70 p-4 text-center dark:border-ink-700 dark:bg-ink-900/50 sm:space-y-4 sm:p-8">
+                <div className="mx-auto hidden h-12 w-12 items-center justify-center rounded-full bg-accent-50 text-accent-600 dark:bg-accent-900/30 dark:text-emerald-400 sm:flex">
                   <HelpCircle className="h-6 w-6" aria-hidden="true" />
                 </div>
                 <div className="space-y-1">
@@ -2523,9 +2530,11 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             role="tabpanel"
             id="study-panel-tutor"
             aria-labelledby="study-tab-tutor"
-            className="overflow-hidden rounded-2xl border border-paper-200 bg-white text-xs shadow-sm dark:border-ink-800 dark:bg-ink-900"
+            className={`overflow-hidden rounded-2xl border border-paper-200 bg-white text-xs shadow-sm dark:border-ink-800 dark:bg-ink-900 ${
+              isMobile ? 'flex min-h-0 flex-1 flex-col' : ''
+            }`}
           >
-            <div className="flex items-center justify-between gap-3 border-b border-paper-200 px-4 py-3 dark:border-ink-800">
+            <div className="flex items-center justify-between gap-3 border-b border-paper-200 px-4 py-2.5 dark:border-ink-800 sm:py-3">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-50 text-accent-600 dark:bg-accent-900/30 dark:text-emerald-400">
                   <GraduationCap className="h-4 w-4" aria-hidden="true" />
@@ -2556,11 +2565,15 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
 
             <div
               ref={tutorScrollRef}
-              className="h-[min(520px,calc(100vh-360px))] min-h-[340px] space-y-4 overflow-y-auto p-4"
+              className={`space-y-4 overflow-y-auto p-4 ${
+                isMobile
+                  ? 'min-h-0 flex-1'
+                  : 'h-[min(520px,calc(100vh-360px))] min-h-[340px]'
+              }`}
             >
               {tutorMessages.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-50 text-accent-600 dark:bg-accent-900/30 dark:text-emerald-400">
+                <div className="flex h-full flex-col items-center justify-center gap-3 text-center sm:gap-4">
+                  <div className="hidden h-12 w-12 items-center justify-center rounded-full bg-accent-50 text-accent-600 dark:bg-accent-900/30 dark:text-emerald-400 sm:flex">
                     <MessageCircle className="h-6 w-6" aria-hidden="true" />
                   </div>
                   <div className="space-y-1">
@@ -2660,7 +2673,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                 e.preventDefault();
                 void sendTutorQuestion();
               }}
-              className="border-t border-paper-200 p-3 dark:border-ink-800"
+              className="border-t border-paper-200 p-2.5 dark:border-ink-800 sm:p-3"
             >
               <div className="flex items-end gap-2 rounded-xl border border-paper-300 bg-paper-50 p-1.5 focus-within:border-accent-600 focus-within:ring-2 focus-within:ring-accent-600/20 dark:border-ink-700 dark:bg-ink-950">
                 <textarea
@@ -2696,7 +2709,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   )}
                 </button>
               </div>
-              <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-ink-400 dark:text-ink-500">
+              <div className="mt-1.5 hidden items-center justify-between px-1 text-[10px] text-ink-400 dark:text-ink-500 sm:flex">
                 <span>Enter to send · Shift+Enter for a new line</span>
                 <span>Grounded in your note</span>
               </div>
@@ -2713,12 +2726,17 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
             className="space-y-4 text-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="hidden sm:block">
                 <div className="font-semibold text-sm text-ink-900 dark:text-paper-100">
                   Spoken audio overview
                 </div>
                 <div className="text-[11px] text-ink-500 dark:text-ink-400">
                   A conversational recap you can listen to hands-free, with transcript and speed controls.
+                </div>
+              </div>
+              <div className="sm:hidden">
+                <div className="font-semibold text-sm text-ink-900 dark:text-paper-100">
+                  Spoken audio overview
                 </div>
               </div>
               {audioScript && (
@@ -2827,7 +2845,8 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     }}
                   />
                 )}
-                <div className="flex flex-wrap items-center gap-4">
+                <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+                  <div className="flex shrink-0 items-center gap-2 sm:gap-4">
                   <button
                     type="button"
                     onClick={toggleSpeech}
@@ -2879,13 +2898,38 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   >
                     <SkipBack className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                   </button>
-                  <div className="min-w-0 flex-1">
+                  </div>
+                  {/* Mobile: inline waveform fills the space beside play/restart */}
+                  {isMobile && (
+                    <div
+                      className="flex h-10 min-w-0 flex-1 items-center justify-center gap-[2px] overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      {WAVE_HEIGHTS.map((h, i) => (
+                        <span
+                          key={`m-${i}`}
+                          ref={(el) => {
+                            waveBarsRef.current[i] = el;
+                          }}
+                          className={`max-w-[4px] min-w-0 flex-1 rounded-full ${
+                            speaking && !paused
+                              ? 'bg-accent-600/80 dark:bg-emerald-400/80'
+                              : 'bg-paper-300 dark:bg-ink-700'
+                          }`}
+                          style={{
+                            height: `${Math.max(4, Math.round(h * 0.75))}px`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1 basis-full sm:basis-auto">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-ink-500 dark:text-ink-400">
                       <span className="inline-flex items-center gap-1.5">
-                        <Volume2 className="h-3 w-3" aria-hidden="true" />
-                        Spoken overview
+                        <Volume2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">Spoken overview</span>
                       </span>
-                      <span className="tabular-nums">
+                      <span className="shrink-0 whitespace-nowrap tabular-nums">
                         {formatDurationSeconds(audioElapsedSeconds)} /{' '}
                         {formatDurationSeconds(audioDisplayDuration)}
                       </span>
@@ -2898,7 +2942,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                     </div>
                   </div>
                   <div
-                    className="inline-flex items-center gap-0.5 rounded-lg bg-paper-100 p-0.5 dark:bg-ink-800"
+                    className="inline-flex w-full items-center justify-between gap-0.5 rounded-lg bg-paper-100 p-0.5 dark:bg-ink-800 sm:w-auto sm:justify-start"
                     role="group"
                     aria-label="Playback speed"
                   >
@@ -2909,7 +2953,7 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                         onClick={() => handleRateChange(r)}
                         aria-pressed={speechRate === r}
                         aria-label={`Playback speed ${r}x`}
-                        className={`rounded-md px-2 py-1 text-[11px] tabular-nums transition-colors ${
+                        className={`flex-1 rounded-md px-2 py-1 text-[11px] tabular-nums transition-colors sm:flex-none ${
                           speechRate === r
                             ? 'bg-white font-semibold text-ink-900 shadow-sm dark:bg-ink-900 dark:text-paper-50'
                             : 'text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-paper-100'
@@ -2921,28 +2965,30 @@ export function StudyView({ notes, activeNoteId, model, onToast }: Props) {
                   </div>
                 </div>
 
-                <div className="flex h-10 items-center justify-center gap-[3px] overflow-hidden" aria-hidden="true">
-                  {WAVE_HEIGHTS.map((h, i) => (
-                    <span
-                      key={i}
-                      ref={(el) => {
-                        waveBarsRef.current[i] = el;
-                      }}
-                      className={`w-1 rounded-full ${
-                        speaking && !paused
-                          ? 'bg-accent-600/80 dark:bg-emerald-400/80'
-                          : 'bg-paper-300 dark:bg-ink-700'
-                      }`}
-                      style={{
-                        height: `${Math.max(4, Math.round(h * 0.75))}px`,
-                      }}
-                    />
-                  ))}
-                </div>
+                {!isMobile && (
+                  <div className="flex h-10 items-center justify-center gap-[3px] overflow-hidden" aria-hidden="true">
+                    {WAVE_HEIGHTS.map((h, i) => (
+                      <span
+                        key={i}
+                        ref={(el) => {
+                          waveBarsRef.current[i] = el;
+                        }}
+                        className={`w-1 rounded-full ${
+                          speaking && !paused
+                            ? 'bg-accent-600/80 dark:bg-emerald-400/80'
+                            : 'bg-paper-300 dark:bg-ink-700'
+                        }`}
+                        style={{
+                          height: `${Math.max(4, Math.round(h * 0.75))}px`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 <div
                   ref={transcriptRef}
-                  className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-paper-200 bg-paper-50 p-2.5 dark:border-ink-800 dark:bg-ink-950"
+                  className="space-y-1 rounded-xl border border-paper-200 bg-paper-50 p-2.5 dark:border-ink-800 dark:bg-ink-950 sm:max-h-72 sm:overflow-y-auto"
                 >
                   {audioSegments.map((segment, i) => (
                     <button

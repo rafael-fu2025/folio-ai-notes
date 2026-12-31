@@ -30,6 +30,11 @@ import {
 import { aiStudyTtsSchema } from '@/lib/validation';
 import { requireServiceUser } from '@/lib/serviceGuards';
 import { recordAiRequest } from '@/lib/ai/telemetry';
+import {
+  orderCandidateKeys,
+  recordKeyFailure,
+  recordKeySuccess,
+} from '@/lib/keyRotation';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -139,9 +144,13 @@ export async function POST(req: Request) {
     }
 
     const cfg = await getTranscriptionConfig();
-    const keys = getGeminiApiKeys(cfg);
-    const fishKeys = getFishApiKeys(cfg);
-    const elevenlabsKeys = getElevenLabsApiKeys(cfg);
+    const keys = orderCandidateKeys('gemini', getGeminiApiKeys(cfg), cfg.geminiKeyStrategy);
+    const fishKeys = orderCandidateKeys('fish', getFishApiKeys(cfg), cfg.fishKeyStrategy);
+    const elevenlabsKeys = orderCandidateKeys(
+      'elevenlabs',
+      getElevenLabsApiKeys(cfg),
+      cfg.elevenlabsKeyStrategy
+    );
     const requestedProvider = body.provider || 'auto';
     const configuredOrder = normalizeTtsProviderOrder(cfg.ttsProviderOrder);
     const hasProvider: Record<TtsProviderId, boolean> = {
@@ -246,6 +255,7 @@ export async function POST(req: Request) {
                   geminiEmpty = true;
                   break outerGemini;
                 }
+                recordKeySuccess('gemini', key);
                 recordAiRequest({
                   userId: user.id,
                   feature: 'tts',
@@ -284,10 +294,11 @@ export async function POST(req: Request) {
                 `[api/ai/study/tts] gemini model ${model} key ${i + 1}/${keys.length} failed: HTTP ${res.status} ${upstreamMessage.slice(0, 160)}`
               );
 
-              if (isGeminiTtsFailoverError(res.status, upstreamMessage) && hasMoreKeys) {
-                continue;
-              }
               if (isGeminiTtsFailoverError(res.status, upstreamMessage)) {
+                recordKeyFailure('gemini', key, {
+                  exhausted: res.status === 402 || /quota|credit|billing/i.test(upstreamMessage),
+                });
+                if (hasMoreKeys) continue;
                 break;
               }
               break outerGemini;
@@ -348,6 +359,7 @@ export async function POST(req: Request) {
           });
 
           if (fishRes.ok) {
+            recordKeySuccess('fish', fishKeys[i]);
             recordAiRequest({
               userId: user.id,
               feature: 'tts',
@@ -382,6 +394,11 @@ export async function POST(req: Request) {
           console.error(
             `[api/ai/study/tts] fish-audio (${fishModel}) key ${i + 1}/${fishKeys.length} failed: HTTP ${fishRes.status} ${fishRes.message.slice(0, 160)}`
           );
+          if (fishRes.status === 401 || fishRes.status === 402 || fishRes.status === 403 || fishRes.status === 429) {
+            recordKeyFailure('fish', fishKeys[i], {
+              exhausted: fishRes.status === 402 || /credit|balance|quota/i.test(fishRes.message),
+            });
+          }
           lastFishErr = fishRes;
         }
 
@@ -418,6 +435,7 @@ export async function POST(req: Request) {
           });
 
           if (elevenRes.ok) {
+            recordKeySuccess('elevenlabs', elevenlabsKeys[i]);
             recordAiRequest({
               userId: user.id,
               feature: 'tts',
@@ -452,6 +470,17 @@ export async function POST(req: Request) {
           console.error(
             `[api/ai/study/tts] elevenlabs (${elevenModel}) key ${i + 1}/${elevenlabsKeys.length} failed: HTTP ${elevenRes.status} ${elevenRes.message.slice(0, 160)}`
           );
+          if (
+            elevenRes.status === 401 ||
+            elevenRes.status === 402 ||
+            elevenRes.status === 403 ||
+            elevenRes.status === 429
+          ) {
+            recordKeyFailure('elevenlabs', elevenlabsKeys[i], {
+              exhausted:
+                elevenRes.status === 402 || /quota|credit|character/i.test(elevenRes.message),
+            });
+          }
           lastElevenErr = elevenRes;
         }
 

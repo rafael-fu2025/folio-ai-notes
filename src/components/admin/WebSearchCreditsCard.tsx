@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CustomSelect } from '@/components/ui/CustomSelect';
+import { getKeyRotationOption } from '@/lib/keyRotationOptions';
 import type {
   SerperCreditsSummary,
   WebSearchActivityItem,
@@ -166,8 +167,15 @@ export function WebSearchCreditsSection({
           <div className="flex items-center gap-2 min-w-0">
             <Coins className="w-4 h-4 text-accent-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="font-semibold text-ink-950 dark:text-paper-50">
-                Serper Credits &amp; Key Pool
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-ink-950 dark:text-paper-50">
+                  Serper Credits &amp; Key Pool
+                </span>
+                {credits?.configured && (
+                  <span className="r-tag px-1.5 py-0.5 text-[10px] font-mono bg-paper-100 dark:bg-ink-800 text-ink-600 dark:text-paper-300 border border-paper-200 dark:border-ink-700">
+                    {getKeyRotationOption(credits.keyStrategy).shortLabel}
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-ink-500 dark:text-ink-400">
                 Live remaining search credits summed across all configured keys, plus Folio web tool usage.

@@ -83,6 +83,12 @@ import { TrafficPanel } from '@/components/admin/TrafficPanel';
 import { FeedbackPanel } from '@/components/admin/FeedbackPanel';
 import { EmailDeliveryLogPanel } from '@/components/admin/EmailDeliveryLogPanel';
 import { WebSearchCreditsSection } from '@/components/admin/WebSearchCreditsCard';
+import { KeyStrategySelect } from '@/components/admin/KeyStrategySelect';
+import {
+  DEFAULT_KEY_ROTATION_STRATEGY,
+  normalizeKeyRotationStrategy,
+  type KeyRotationStrategy,
+} from '@/lib/keyRotationOptions';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { SERVICE_CATALOG, type ServiceKey } from '@/lib/services';
 import {
@@ -238,6 +244,7 @@ function toMaskedDraft(config: AiConfig): AiConfig {
     models: getAvailableModelOptions(config),
     apiKey: '',
     apiKeys: [],
+    apiKeyStrategy: normalizeKeyRotationStrategy(config.apiKeyStrategy),
     temperature,
     tone:
       config.tone === 'executive' || config.tone === 'detailed'
@@ -266,6 +273,7 @@ function profileToDraft(profile: AiProviderProfile, activeProfileId: string | nu
     models: getAvailableModelOptions(profile),
     apiKey: '',
     apiKeys: [],
+    apiKeyStrategy: normalizeKeyRotationStrategy(profile.apiKeyStrategy),
     temperature: profile.temperature,
     tone: profile.tone,
     systemPrompt: profile.systemPrompt,
@@ -355,6 +363,7 @@ function buildAiConfigPayload(
     modelDisplayName: (config.modelDisplayName || '').trim(),
     modelLogo: config.modelLogo || '',
     models: sanitizeModelOptions(config.models),
+    apiKeyStrategy: normalizeKeyRotationStrategy(config.apiKeyStrategy),
     temperature: config.temperature,
     tone: config.tone,
     systemPrompt: config.systemPrompt,
@@ -473,11 +482,13 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   const [trDraft, setTrDraft] = useState<{
     geminiApiKey: string;
     geminiApiKeys: string[];
+    geminiKeyStrategy: KeyRotationStrategy;
     geminiModel: string;
     geminiTtsModel: string;
     geminiVoice: string;
     fishApiKey: string;
     fishApiKeys: string[];
+    fishKeyStrategy: KeyRotationStrategy;
     fishModel: string;
     fishReferenceId: string;
     hasFishApiKey: boolean;
@@ -487,6 +498,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     fishKeyCount: number;
     elevenlabsApiKey: string;
     elevenlabsApiKeys: string[];
+    elevenlabsKeyStrategy: KeyRotationStrategy;
     elevenlabsVoiceId: string;
     elevenlabsModelId: string;
     hasElevenlabsApiKey: boolean;
@@ -505,11 +517,13 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
   }>({
     geminiApiKey: '',
     geminiApiKeys: [],
+    geminiKeyStrategy: DEFAULT_KEY_ROTATION_STRATEGY,
     geminiModel: 'gemini-transcribe-live-1',
     geminiTtsModel: DEFAULT_GEMINI_TTS_MODEL,
     geminiVoice: DEFAULT_GEMINI_VOICE,
     fishApiKey: '',
     fishApiKeys: [],
+    fishKeyStrategy: DEFAULT_KEY_ROTATION_STRATEGY,
     fishModel: DEFAULT_FISH_TTS_MODEL,
     fishReferenceId: '',
     hasFishApiKey: false,
@@ -519,6 +533,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     fishKeyCount: 0,
     elevenlabsApiKey: '',
     elevenlabsApiKeys: [],
+    elevenlabsKeyStrategy: DEFAULT_KEY_ROTATION_STRATEGY,
     elevenlabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
     elevenlabsModelId: DEFAULT_ELEVENLABS_MODEL,
     hasElevenlabsApiKey: false,
@@ -579,6 +594,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     backupKeyCount: number;
     backupKeyHints: string[];
     keyCount: number;
+    keyStrategy: KeyRotationStrategy;
     configured: boolean;
     source: 'admin' | 'env' | 'none';
     keyWarning: string | null;
@@ -590,6 +606,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     backupKeyCount: 0,
     backupKeyHints: [],
     keyCount: 0,
+    keyStrategy: DEFAULT_KEY_ROTATION_STRATEGY,
     configured: false,
     source: 'none',
     keyWarning: null,
@@ -742,6 +759,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           fishBackupKeyCount?: number;
           fishBackupKeyHints?: string[];
           fishKeyCount?: number;
+          fishKeyStrategy?: KeyRotationStrategy;
           fishModel?: string;
           fishReferenceId?: string;
           hasElevenlabsApiKey?: boolean;
@@ -749,8 +767,10 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           elevenlabsBackupKeyCount?: number;
           elevenlabsBackupKeyHints?: string[];
           elevenlabsKeyCount?: number;
+          elevenlabsKeyStrategy?: KeyRotationStrategy;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
+          geminiKeyStrategy?: KeyRotationStrategy;
           ttsProviderOrder?: TtsProviderId[];
           vocabulary?: string;
         };
@@ -761,6 +781,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           backupKeyCount?: number;
           backupKeyHints?: string[];
           keyCount?: number;
+          keyStrategy?: KeyRotationStrategy;
           source?: 'admin' | 'env' | 'none';
           keyWarning?: string | null;
         };
@@ -831,11 +852,13 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
       setTrDraft({
         geminiApiKey: '',
         geminiApiKeys: [],
+        geminiKeyStrategy: normalizeKeyRotationStrategy(tr?.geminiKeyStrategy),
         geminiModel: tr?.geminiModel || 'gemini-transcribe-live-1',
         geminiTtsModel: tr?.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
         geminiVoice: tr?.geminiVoice || DEFAULT_GEMINI_VOICE,
         fishApiKey: '',
         fishApiKeys: [],
+        fishKeyStrategy: normalizeKeyRotationStrategy(tr?.fishKeyStrategy),
         fishModel: tr?.fishModel || DEFAULT_FISH_TTS_MODEL,
         fishReferenceId: tr?.fishReferenceId || '',
         hasFishApiKey: Boolean(tr?.hasFishApiKey),
@@ -845,6 +868,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         fishKeyCount: typeof tr?.fishKeyCount === 'number' ? tr.fishKeyCount : 0,
         elevenlabsApiKey: '',
         elevenlabsApiKeys: [],
+        elevenlabsKeyStrategy: normalizeKeyRotationStrategy(tr?.elevenlabsKeyStrategy),
         elevenlabsVoiceId: tr?.elevenlabsVoiceId || DEFAULT_ELEVENLABS_VOICE_ID,
         elevenlabsModelId: tr?.elevenlabsModelId || DEFAULT_ELEVENLABS_MODEL,
         hasElevenlabsApiKey: Boolean(tr?.hasElevenlabsApiKey),
@@ -882,6 +906,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         backupKeyCount: typeof ws?.backupKeyCount === 'number' ? ws.backupKeyCount : 0,
         backupKeyHints: Array.isArray(ws?.backupKeyHints) ? ws.backupKeyHints : [],
         keyCount: typeof ws?.keyCount === 'number' ? ws.keyCount : 0,
+        keyStrategy: normalizeKeyRotationStrategy(ws?.keyStrategy),
         configured: Boolean(ws?.configured),
         source: ws?.source === 'admin' || ws?.source === 'env' ? ws.source : 'none',
         keyWarning: typeof ws?.keyWarning === 'string' ? ws.keyWarning : null,
@@ -917,7 +942,9 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     setSavingWebSearch(true);
     setWebSearchTest(null);
     try {
-      const payload: Record<string, unknown> = {};
+      const payload: Record<string, unknown> = {
+        keyStrategy: wsDraft.keyStrategy,
+      };
       const typedKey = wsDraft.serperApiKey.trim();
       if (typedKey) {
         payload.serperApiKey = typedKey;
@@ -949,6 +976,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           backupKeyCount?: number;
           backupKeyHints?: string[];
           keyCount?: number;
+          keyStrategy?: KeyRotationStrategy;
           source?: 'admin' | 'env' | 'none';
           keyWarning?: string | null;
         };
@@ -965,6 +993,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           backupKeyCount: typeof ws.backupKeyCount === 'number' ? ws.backupKeyCount : 0,
           backupKeyHints: Array.isArray(ws.backupKeyHints) ? ws.backupKeyHints : [],
           keyCount: typeof ws.keyCount === 'number' ? ws.keyCount : 0,
+          keyStrategy: normalizeKeyRotationStrategy(ws.keyStrategy),
           configured: Boolean(ws.configured),
           source: ws.source === 'admin' || ws.source === 'env' ? ws.source : 'none',
           keyWarning: typeof ws.keyWarning === 'string' ? ws.keyWarning : null,
@@ -1048,11 +1077,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
     setSavingTranscription(true);
     try {
       const payload: Record<string, unknown> = {
+        geminiKeyStrategy: trDraft.geminiKeyStrategy,
         geminiModel: trDraft.geminiModel.trim() || 'gemini-transcribe-live-1',
         geminiTtsModel: trDraft.geminiTtsModel.trim() || DEFAULT_GEMINI_TTS_MODEL,
         geminiVoice: trDraft.geminiVoice || DEFAULT_GEMINI_VOICE,
+        fishKeyStrategy: trDraft.fishKeyStrategy,
         fishModel: trDraft.fishModel.trim() || DEFAULT_FISH_TTS_MODEL,
         fishReferenceId: trDraft.fishReferenceId.trim(),
+        elevenlabsKeyStrategy: trDraft.elevenlabsKeyStrategy,
         elevenlabsVoiceId: trDraft.elevenlabsVoiceId.trim() || DEFAULT_ELEVENLABS_VOICE_ID,
         elevenlabsModelId: trDraft.elevenlabsModelId.trim() || DEFAULT_ELEVENLABS_MODEL,
         ttsProviderOrder: normalizeTtsProviderOrder(trDraft.ttsProviderOrder),
@@ -1119,6 +1151,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           backupKeyCount?: number;
           backupKeyHints?: string[];
           keyCount?: number;
+          geminiKeyStrategy?: KeyRotationStrategy;
           geminiModel?: string;
           geminiTtsModel?: string;
           geminiVoice?: string;
@@ -1127,6 +1160,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           fishBackupKeyCount?: number;
           fishBackupKeyHints?: string[];
           fishKeyCount?: number;
+          fishKeyStrategy?: KeyRotationStrategy;
           fishModel?: string;
           fishReferenceId?: string;
           hasElevenlabsApiKey?: boolean;
@@ -1134,6 +1168,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           elevenlabsBackupKeyCount?: number;
           elevenlabsBackupKeyHints?: string[];
           elevenlabsKeyCount?: number;
+          elevenlabsKeyStrategy?: KeyRotationStrategy;
           elevenlabsVoiceId?: string;
           elevenlabsModelId?: string;
           ttsProviderOrder?: TtsProviderId[];
@@ -1147,11 +1182,13 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
         setTrDraft({
           geminiApiKey: '',
           geminiApiKeys: [],
+          geminiKeyStrategy: normalizeKeyRotationStrategy(tr.geminiKeyStrategy),
           geminiModel: tr.geminiModel || 'gemini-transcribe-live-1',
           geminiTtsModel: tr.geminiTtsModel || DEFAULT_GEMINI_TTS_MODEL,
           geminiVoice: tr.geminiVoice || DEFAULT_GEMINI_VOICE,
           fishApiKey: '',
           fishApiKeys: [],
+          fishKeyStrategy: normalizeKeyRotationStrategy(tr.fishKeyStrategy),
           fishModel: tr.fishModel || DEFAULT_FISH_TTS_MODEL,
           fishReferenceId: tr.fishReferenceId || '',
           hasFishApiKey: Boolean(tr.hasFishApiKey),
@@ -1161,6 +1198,7 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
           fishKeyCount: typeof tr.fishKeyCount === 'number' ? tr.fishKeyCount : 0,
           elevenlabsApiKey: '',
           elevenlabsApiKeys: [],
+          elevenlabsKeyStrategy: normalizeKeyRotationStrategy(tr.elevenlabsKeyStrategy),
           elevenlabsVoiceId: tr.elevenlabsVoiceId || DEFAULT_ELEVENLABS_VOICE_ID,
           elevenlabsModelId: tr.elevenlabsModelId || DEFAULT_ELEVENLABS_MODEL,
           hasElevenlabsApiKey: Boolean(tr.hasElevenlabsApiKey),
@@ -3161,6 +3199,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                         ))}
                       </div>
                     )}
+                    <KeyStrategySelect
+                      id="admin-ai-key-strategy"
+                      value={normalizeKeyRotationStrategy(draft.apiKeyStrategy)}
+                      onChange={(next) =>
+                        setDraft((prev) => ({ ...prev, apiKeyStrategy: next }))
+                      }
+                      compact
+                    />
                   </div>
                 </div>
 
@@ -4120,6 +4166,15 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                       ))}
                     </div>
                   )}
+                  <KeyStrategySelect
+                    id="admin-gemini-key-strategy"
+                    label="Gemini Key Routing Strategy"
+                    value={trDraft.geminiKeyStrategy}
+                    onChange={(next) =>
+                      setTrDraft((prev) => ({ ...prev, geminiKeyStrategy: next }))
+                    }
+                    compact
+                  />
                 </div>
 
                 <div className="pt-2 border-t border-paper-200 dark:border-ink-800 space-y-3">
@@ -4697,6 +4752,15 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             ))}
                           </div>
                         )}
+                        <KeyStrategySelect
+                          id="admin-fish-key-strategy"
+                          label="Fish Key Routing Strategy"
+                          value={trDraft.fishKeyStrategy}
+                          onChange={(next) =>
+                            setTrDraft((prev) => ({ ...prev, fishKeyStrategy: next }))
+                          }
+                          compact
+                        />
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -5003,6 +5067,15 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                             ))}
                           </div>
                         )}
+                        <KeyStrategySelect
+                          id="admin-elevenlabs-key-strategy"
+                          label="ElevenLabs Key Routing Strategy"
+                          value={trDraft.elevenlabsKeyStrategy}
+                          onChange={(next) =>
+                            setTrDraft((prev) => ({ ...prev, elevenlabsKeyStrategy: next }))
+                          }
+                          compact
+                        />
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -5426,6 +5499,14 @@ export function AdminConsole({ initialSection }: { initialSection?: AdminSection
                       ))}
                     </div>
                   )}
+                  <KeyStrategySelect
+                    id="admin-serper-key-strategy"
+                    label="Serper Key Routing Strategy"
+                    value={wsDraft.keyStrategy}
+                    onChange={(next) =>
+                      setWsDraft((prev) => ({ ...prev, keyStrategy: next }))
+                    }
+                  />
                 </div>
 
                 {wsDraft.keyWarning && !wsDraft.serperApiKey.trim() && (

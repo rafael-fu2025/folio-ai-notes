@@ -270,7 +270,9 @@ export async function GET(req: Request) {
       {
         fetchedAt: Date.now(),
         range,
-        ...(keyBalances !== null ? { credits: aggregateSerperCredits(keyBalances, source) } : {}),
+        ...(keyBalances !== null
+          ? { credits: aggregateSerperCredits(keyBalances, source, stored.keyStrategy) }
+          : {}),
         usage: {
           totalSearches,
           okSearches,

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 
-import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
@@ -141,7 +141,8 @@ import {
 import { ChatThread } from '@/components/workspace/chat/ChatThread';
 import { ChatComposer } from '@/components/workspace/chat/ChatComposer';
 import { CustomSelect } from '@/components/ui/CustomSelect';
-import { DropdownMenu } from '@/components/ui/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/DropdownMenu';
+import { useMediaQuery } from '@/lib/useMediaQuery';
 import { TurnstileWidget } from '@/components/auth/TurnstileWidget';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, ContextMenuState, type ContextMenuItem } from '@/components/ui/ContextMenu';
@@ -945,6 +946,8 @@ export function FolioWorkspace() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   /** Note whose public share link is being emailed via the Email Share Link modal. */
   const [emailShareNoteId, setEmailShareNoteId] = useState<string | null>(null);
+  /** Study source note, chosen from the workspace header while in Study Mode. */
+  const [studyNoteId, setStudyNoteId] = useState('');
   const [liveSpeaker, setLiveSpeaker] = useState('You');
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
   const [editingSpeakerVal, setEditingSpeakerVal] = useState('');
@@ -970,6 +973,11 @@ export function FolioWorkspace() {
   const [leftDrawer, setLeftDrawer] = useState(false);
   const [aiDrawer, setAiDrawer] = useState(false);
   const [mobileListOpen, setMobileListOpen] = useState(false);
+  /** Below the Tailwind `md` breakpoint: single-column mobile layout. */
+  const isMobile = useMediaQuery('(max-width: 767px)');
+  /** Mobile note header: tags are collapsed to a few chips until tapped. */
+  const [mobileTagsExpanded, setMobileTagsExpanded] = useState(false);
+  const mobileTitleRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [newTag, setNewTag] = useState('');
   const [newNotebookName, setNewNotebookName] = useState('');
@@ -1498,6 +1506,7 @@ export function FolioWorkspace() {
     setBriefError(null);
     setRecipeOutput(null);
     setMobileListOpen(false);
+    setMobileTagsExpanded(false);
   }, [store.activeNoteId]);
 
   // Remove ?auth=required once the user is authenticated
@@ -1554,6 +1563,14 @@ export function FolioWorkspace() {
     }
     return found;
   }, [store.notes, store.activeNoteId, store.view, store.notebooks, tasksByNote]);
+
+  // Grow the mobile title textarea to fit its wrapped text (desktop keeps a single-line input).
+  useLayoutEffect(() => {
+    const el = mobileTitleRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [activeNote?.title, isMobile, store.activeNoteId]);
   const enhanceDraftReplaces = Boolean(
     store.enhanceDraft?.some((b) => b.kind === 'ai' && b.applyMode === 'replace')
   );
@@ -3471,6 +3488,118 @@ export function FolioWorkspace() {
     setFocusMode(false);
   };
 
+  const noteTypeOptions = [
+    { value: 'Note', label: 'Note', icon: <FileText className="w-3.5 h-3.5" /> },
+    { value: 'Meeting', label: 'Meeting', icon: <Users className="w-3.5 h-3.5" /> },
+    { value: 'Spec', label: 'Spec', icon: <FileCode2 className="w-3.5 h-3.5" /> },
+    { value: 'Research', label: 'Research', icon: <BookOpen className="w-3.5 h-3.5" /> },
+    { value: 'Daily', label: 'Daily', icon: <CalendarDays className="w-3.5 h-3.5" /> },
+    { value: 'Web Clip', label: 'Web Clip', icon: <Globe className="w-3.5 h-3.5" /> },
+    { value: 'Person', label: 'Person', icon: <User className="w-3.5 h-3.5" /> },
+    { value: 'Book', label: 'Book', icon: <BookMarked className="w-3.5 h-3.5" /> },
+    { value: 'Project', label: 'Project', icon: <Briefcase className="w-3.5 h-3.5" /> },
+  ];
+
+  const transcriptionToggle = () => {
+    if (transcriptionRevoked && !transcription.isRecording) {
+      showToast(serviceBlockedMessage('transcription'));
+      return;
+    }
+    if (!transcription.isRecording) {
+      transcriptStickToBottomRef.current = true;
+      setTranscriptOpen(true);
+    }
+    transcription.toggle();
+  };
+
+  const togglePrivacyLock = () => {
+    if (!activeNote) return;
+    const next = !activeNote.isPrivate;
+    store.updateNote(activeNote.id, { isPrivate: next }, true);
+    showToast(
+      next
+        ? 'Privacy lock enabled — hidden from AI & search'
+        : 'Privacy lock removed'
+    );
+  };
+
+  // Mobile note header: title, meta and tags. It is rendered inside the
+  // editor's own scroll area on mobile so it scrolls away as you read.
+  const mobileNoteHeader = activeNote ? (
+    <div className="pt-3 pb-2">
+      <textarea
+        ref={mobileTitleRef}
+        rows={1}
+        value={activeNote.title}
+        onChange={(e) => handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { title: e.target.value })}
+        placeholder="Untitled note"
+        aria-label="Note title"
+        className="w-full text-xl font-semibold tracking-tight bg-transparent focus:outline-none resize-none overflow-hidden leading-snug"
+      />
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11px] text-ink-500">
+        <span>Updated {formatRelativeTime(activeNote.updatedAt)}</span>
+        <span className="tabular-nums">{getWordCount(activeNote.content)} words</span>
+        <CustomSelect
+          value={activeNote.type}
+          onChange={(v) => store.updateNote(activeNote.id, { type: v as NoteType }, true)}
+          variant="pill"
+          menuWidthClass="min-w-[160px]"
+          ariaLabel="Note type"
+          options={noteTypeOptions}
+        />
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {(mobileTagsExpanded ? activeNote.tags : activeNote.tags.slice(0, 3)).map((t) => (
+          <span key={t} className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[11px] bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+            #{t}
+            <button
+              aria-label={`Remove tag ${t}`}
+              onClick={() => store.updateNote(activeNote.id, { tags: activeNote.tags.filter((x) => x !== t) }, true)}
+            >
+              <X className="w-2.5 h-2.5" />
+            </button>
+          </span>
+        ))}
+        {!mobileTagsExpanded && activeNote.tags.length > 3 && (
+          <button
+            type="button"
+            onClick={() => setMobileTagsExpanded(true)}
+            className="r-tag px-2 py-0.5 text-[11px] font-medium bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800 text-ink-600 dark:text-paper-300"
+          >
+            +{activeNote.tags.length - 3}
+          </button>
+        )}
+        {mobileTagsExpanded && activeNote.tags.length > 3 && (
+          <button
+            type="button"
+            onClick={() => setMobileTagsExpanded(false)}
+            className="r-tag px-2 py-0.5 text-[11px] font-medium text-ink-500"
+          >
+            Show less
+          </button>
+        )}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const clean = newTag.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+            if (clean && !activeNote.tags.includes(clean)) {
+              store.updateNote(activeNote.id, { tags: [...activeNote.tags, clean] }, true);
+            }
+            setNewTag('');
+          }}
+        >
+          <input
+            value={newTag}
+            onChange={(e) => setNewTag(e.target.value)}
+            placeholder="+ Add tag"
+            aria-label="Add tag"
+            className="w-20 h-6 px-1.5 text-[11px] bg-transparent focus:outline-none"
+          />
+        </form>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div className="flex h-full w-full overflow-hidden relative">
       {(leftDrawer || aiDrawer) && (
@@ -4289,7 +4418,7 @@ export function FolioWorkspace() {
               <Menu className="w-4 h-4" />
             </button>
             {!['tasks', 'graph', 'calendar', 'database', 'whiteboard', 'study'].includes(store.view) && (
-              <div className="min-w-0 max-w-[190px] overflow-hidden">
+              <div className="min-w-0 flex-1 md:flex-none md:max-w-[190px] overflow-hidden">
                   <CustomSelect
                     value={
                       store.view === 'all'
@@ -4352,6 +4481,26 @@ export function FolioWorkspace() {
                   />
               </div>
             )}
+            {store.view === 'study' && (
+              <div className="min-w-0 flex-1 md:flex-none md:max-w-[260px] overflow-hidden">
+                <CustomSelect
+                  value={studyNoteId}
+                  onChange={(v) => setStudyNoteId(v)}
+                  variant="ghost"
+                  fullWidth
+                  leadingIcon={<BookOpen className="w-3.5 h-3.5" />}
+                  menuWidthClass="min-w-[220px]"
+                  ariaLabel="Study source note"
+                  placeholder="Choose a note..."
+                  options={store.notes
+                    .filter((n) => !n.archived && !n.isPrivate)
+                    .map((n) => ({
+                      value: n.id,
+                      label: n.title || 'Untitled',
+                    }))}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -4372,18 +4521,8 @@ export function FolioWorkspace() {
                     disabled={
                       (Boolean(activeNote?.isPrivate) || transcriptionRevoked) && !transcription.isRecording
                     }
-                    onClick={() => {
-                      if (transcriptionRevoked && !transcription.isRecording) {
-                        showToast(serviceBlockedMessage('transcription'));
-                        return;
-                      }
-                      if (!transcription.isRecording) {
-                        transcriptStickToBottomRef.current = true;
-                        setTranscriptOpen(true);
-                      }
-                      transcription.toggle();
-                    }}
-                    className={`h-8 px-2.5 r-control border text-xs font-medium flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    onClick={transcriptionToggle}
+                    className={`${transcription.isRecording ? 'flex' : 'hidden md:flex'} h-8 px-2.5 r-control border text-xs font-medium items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                       transcription.isRecording
                         ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-700 dark:text-red-300'
                         : 'bg-white dark:bg-ink-900 border-paper-200 dark:border-ink-800 text-ink-700 dark:text-paper-200 hover:bg-paper-100 dark:hover:bg-ink-800'
@@ -4406,7 +4545,7 @@ export function FolioWorkspace() {
                 <Tooltip label={transcriptOpen ? 'Hide transcript' : 'Speaker transcript'}>
                   <button
                     onClick={() => setTranscriptOpen((v) => !v)}
-                    className={`p-1.5 r-control transition-colors ${
+                    className={`hidden md:flex p-1.5 r-control transition-colors ${
                       transcriptOpen
                         ? 'bg-paper-200 dark:bg-ink-800 text-ink-950 dark:text-paper-50'
                         : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
@@ -4425,16 +4564,8 @@ export function FolioWorkspace() {
                   }
                 >
                   <button
-                    onClick={() => {
-                      const next = !activeNote.isPrivate;
-                      store.updateNote(activeNote.id, { isPrivate: next }, true);
-                      showToast(
-                        next
-                          ? 'Privacy lock enabled — hidden from AI & search'
-                          : 'Privacy lock removed'
-                      );
-                    }}
-                    className={`p-1.5 r-control transition-colors ${
+                    onClick={togglePrivacyLock}
+                    className={`hidden md:flex p-1.5 r-control transition-colors ${
                       activeNote.isPrivate
                         ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50'
                         : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
@@ -4448,7 +4579,7 @@ export function FolioWorkspace() {
                 <Tooltip label={activeNote.pinned ? 'Unpin note' : 'Pin note'}>
                   <button
                     onClick={() => store.updateNote(activeNote.id, { pinned: !activeNote.pinned }, true)}
-                    className={`p-1.5 r-control transition-colors ${
+                    className={`hidden md:flex p-1.5 r-control transition-colors ${
                       activeNote.pinned
                         ? 'text-accent-600 bg-accent-50 dark:bg-accent-900/40'
                         : 'text-ink-500 hover:bg-paper-100 dark:hover:bg-ink-800'
@@ -4484,6 +4615,54 @@ export function FolioWorkspace() {
                     </span>
                   }
                   items={[
+                    // Mobile-only: the header collapses these into the overflow menu.
+                    ...(isMobile
+                      ? ([
+                          {
+                            id: 'mobile-transcribe',
+                            label: transcription.isRecording
+                              ? `Stop transcription (${transcription.elapsedFormatted})`
+                              : 'Start live transcription',
+                            icon: transcription.isRecording ? (
+                              <Square className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Mic className="w-3.5 h-3.5" />
+                            ),
+                            disabled:
+                              (Boolean(activeNote.isPrivate) || transcriptionRevoked) &&
+                              !transcription.isRecording,
+                            onClick: transcriptionToggle,
+                          },
+                          {
+                            id: 'mobile-transcript',
+                            label: transcriptOpen ? 'Hide speaker transcript' : 'Show speaker transcript',
+                            icon: <AudioLines className="w-3.5 h-3.5" />,
+                            selected: transcriptOpen,
+                            onClick: () => setTranscriptOpen((v) => !v),
+                          },
+                          {
+                            id: 'mobile-privacy',
+                            label: activeNote.isPrivate
+                              ? 'Remove privacy lock'
+                              : 'Lock note from AI & search',
+                            icon: activeNote.isPrivate ? (
+                              <Lock className="w-3.5 h-3.5" />
+                            ) : (
+                              <Unlock className="w-3.5 h-3.5" />
+                            ),
+                            selected: activeNote.isPrivate,
+                            onClick: togglePrivacyLock,
+                          },
+                          {
+                            id: 'mobile-pin',
+                            label: activeNote.pinned ? 'Unpin note' : 'Pin note',
+                            icon: <Pin className="w-3.5 h-3.5" />,
+                            selected: activeNote.pinned,
+                            onClick: () =>
+                              store.updateNote(activeNote.id, { pinned: !activeNote.pinned }, true),
+                          },
+                        ] satisfies DropdownMenuItem[])
+                      : []),
                     {
                       id: 'history',
                       label: 'Version History',
@@ -4848,6 +5027,8 @@ export function FolioWorkspace() {
             <StudyView
               notes={store.notes}
               activeNoteId={store.activeNoteId}
+              studyNoteId={studyNoteId}
+              onStudyNoteChange={setStudyNoteId}
               model={activeChatModelId || undefined}
               onToast={showToast}
             />
@@ -5059,69 +5240,61 @@ export function FolioWorkspace() {
           </div>
         ) : activeNote ? (
           <div className="flex-1 flex flex-col min-h-0 relative">
-            <div className="px-6 pt-5 pb-3 max-w-4xl w-full mx-auto shrink-0">
-              <input
-                type="text"
-                value={activeNote.title}
-                onChange={(e) => handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { title: e.target.value })}
-                placeholder="Untitled note"
-                aria-label="Note title"
-                className="w-full text-2xl font-semibold tracking-tight bg-transparent focus:outline-none"
-              />
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-500">
-                <span>Updated {formatRelativeTime(activeNote.updatedAt)}</span>
-                <span className="tabular-nums">{getWordCount(activeNote.content)} words</span>
-                <CustomSelect
-                  value={activeNote.type}
-                  onChange={(v) => store.updateNote(activeNote.id, { type: v as NoteType }, true)}
-                  variant="pill"
-                  menuWidthClass="min-w-[160px]"
-                  ariaLabel="Note type"
-                  options={[
-                    { value: 'Note', label: 'Note', icon: <FileText className="w-3.5 h-3.5" /> },
-                    { value: 'Meeting', label: 'Meeting', icon: <Users className="w-3.5 h-3.5" /> },
-                    { value: 'Spec', label: 'Spec', icon: <FileCode2 className="w-3.5 h-3.5" /> },
-                    { value: 'Research', label: 'Research', icon: <BookOpen className="w-3.5 h-3.5" /> },
-                    { value: 'Daily', label: 'Daily', icon: <CalendarDays className="w-3.5 h-3.5" /> },
-                    { value: 'Web Clip', label: 'Web Clip', icon: <Globe className="w-3.5 h-3.5" /> },
-                    { value: 'Person', label: 'Person', icon: <User className="w-3.5 h-3.5" /> },
-                    { value: 'Book', label: 'Book', icon: <BookMarked className="w-3.5 h-3.5" /> },
-                    { value: 'Project', label: 'Project', icon: <Briefcase className="w-3.5 h-3.5" /> },
-                  ]}
+            {!isMobile && (
+              <div className="px-6 pt-5 pb-3 max-w-4xl w-full mx-auto shrink-0">
+                <input
+                  type="text"
+                  value={activeNote.title}
+                  onChange={(e) => handleTypingEdit(activeNote.id, activeNote.title, activeNote.content, { title: e.target.value })}
+                  placeholder="Untitled note"
+                  aria-label="Note title"
+                  className="w-full text-2xl font-semibold tracking-tight bg-transparent focus:outline-none"
                 />
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                {activeNote.tags.map((t) => (
-                  <span key={t} className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[11px] bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
-                    #{t}
-                    <button onClick={() => store.updateNote(activeNote.id, { tags: activeNote.tags.filter((x) => x !== t) }, true)}>
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  </span>
-                ))}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const clean = newTag.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
-                    if (clean && !activeNote.tags.includes(clean)) {
-                      store.updateNote(activeNote.id, { tags: [...activeNote.tags, clean] }, true);
-                    }
-                    setNewTag('');
-                  }}
-                >
-                  <input
-                    value={newTag}
-                    onChange={(e) => setNewTag(e.target.value)}
-                    placeholder="+ Add tag"
-                    className="w-20 h-6 px-1.5 text-[11px] bg-transparent focus:outline-none"
+                <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-ink-500">
+                  <span>Updated {formatRelativeTime(activeNote.updatedAt)}</span>
+                  <span className="tabular-nums">{getWordCount(activeNote.content)} words</span>
+                  <CustomSelect
+                    value={activeNote.type}
+                    onChange={(v) => store.updateNote(activeNote.id, { type: v as NoteType }, true)}
+                    variant="pill"
+                    menuWidthClass="min-w-[160px]"
+                    ariaLabel="Note type"
+                    options={noteTypeOptions}
                   />
-                </form>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {activeNote.tags.map((t) => (
+                    <span key={t} className="inline-flex items-center gap-1 r-tag px-2 py-0.5 text-[11px] bg-paper-100 dark:bg-ink-900 border border-paper-200 dark:border-ink-800">
+                      #{t}
+                      <button onClick={() => store.updateNote(activeNote.id, { tags: activeNote.tags.filter((x) => x !== t) }, true)}>
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = newTag.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+                      if (clean && !activeNote.tags.includes(clean)) {
+                        store.updateNote(activeNote.id, { tags: [...activeNote.tags, clean] }, true);
+                      }
+                      setNewTag('');
+                    }}
+                  >
+                    <input
+                      value={newTag}
+                      onChange={(e) => setNewTag(e.target.value)}
+                      placeholder="+ Add tag"
+                      className="w-20 h-6 px-1.5 text-[11px] bg-transparent focus:outline-none"
+                    />
+                  </form>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Granola-Style Enhance / Transform Diff Panel */}
             {store.enhanceDraft && (
-              <div className="mx-6 mb-3 max-w-4xl lg:mx-auto w-[calc(100%-3rem)] r-panel border border-accent-600/30 bg-paper-50 dark:bg-ink-900 overflow-hidden shrink-0 animate-panel-in">
+              <div className="mx-4 sm:mx-6 mb-3 max-w-4xl lg:mx-auto w-[calc(100%-2rem)] sm:w-[calc(100%-3rem)] r-panel border border-accent-600/30 bg-paper-50 dark:bg-ink-900 overflow-hidden shrink-0 animate-panel-in">
                 <div className="px-3.5 py-2 bg-accent-50/80 dark:bg-accent-900/40 border-b border-accent-600/20 flex items-center justify-between text-xs">
                   <span className="font-medium text-accent-700 dark:text-emerald-300">AI Output Preview</span>
                   <div className="flex gap-1.5">
@@ -5158,12 +5331,13 @@ export function FolioWorkspace() {
               </div>
             )}
 
-            <div className="flex-1 min-h-0 px-6 pb-5 max-w-4xl w-full mx-auto overflow-hidden flex flex-col">
+            <div className="flex-1 min-h-0 px-4 sm:px-6 pb-5 max-w-4xl w-full mx-auto overflow-hidden flex flex-col">
               <NoteEditor
                 key={activeNote.id}
                 ref={editorRef}
                 content={activeNote.content}
                 notes={activeNoteOptions}
+                scrollHeader={isMobile ? mobileNoteHeader : null}
                 onChange={(md) => {
                   const latest =
                     useWorkspaceStore.getState().notes.find((n) => n.id === activeNote.id) ??

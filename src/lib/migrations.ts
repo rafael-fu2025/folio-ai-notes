@@ -1202,6 +1202,30 @@ const emailDeliveryLogsMigration: Migration = {
   },
 };
 
+/**
+ * Version 34: configurable multi-key routing strategies (failover, sticky,
+ * round_robin, random, least_used) for Web Search (Serper), AI Provider,
+ * and Transcription/Voice (Gemini, Fish Audio, ElevenLabs).
+ */
+const apiKeyRotationStrategiesMigration: Migration = {
+  version: 34,
+  name: 'api-key-rotation-strategies',
+  up: async (client) => {
+    await client.query(`
+      ALTER TABLE system_web_search_settings
+        ADD COLUMN IF NOT EXISTS key_strategy TEXT NOT NULL DEFAULT 'failover';
+      ALTER TABLE system_ai_settings
+        ADD COLUMN IF NOT EXISTS api_key_strategy TEXT NOT NULL DEFAULT 'failover';
+      ALTER TABLE system_ai_profiles
+        ADD COLUMN IF NOT EXISTS api_key_strategy TEXT NOT NULL DEFAULT 'failover';
+      ALTER TABLE system_transcription_settings
+        ADD COLUMN IF NOT EXISTS gemini_key_strategy TEXT NOT NULL DEFAULT 'failover',
+        ADD COLUMN IF NOT EXISTS fish_key_strategy TEXT NOT NULL DEFAULT 'failover',
+        ADD COLUMN IF NOT EXISTS elevenlabs_key_strategy TEXT NOT NULL DEFAULT 'failover';
+    `);
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   baselineMigration,
   ragChunkHashingMigration,
@@ -1236,6 +1260,7 @@ export const MIGRATIONS: Migration[] = [
   backupTtsMultiKeysMigration,
   ttsProviderOrderMigration,
   emailDeliveryLogsMigration,
+  apiKeyRotationStrategiesMigration,
 ];
 
 export const LATEST_MIGRATION_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
